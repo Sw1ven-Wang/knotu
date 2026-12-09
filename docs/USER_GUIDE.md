@@ -31,11 +31,34 @@
 4. 审核节点设置为只读，将产物字段绑定为输入，并声明布尔输出 `approved`。只读 Agent 会收到相对运行基准的差异，长差异会截断。大改动可把审核节点也放到隔离工作区，让它查看确切提交的文件。令牌经过的审核节点至少有一个明确通过了最终交付的 SHA，且该 SHA 的审核没有拒绝，结束节点才能发布 Git 产物。
 5. 将结束节点的交付物设置为该版本。Weave 创建 `weave/result/<运行短 ID>`。在结果面板查看 SHA、统计和差异。确认后可点击「合并到当前分支」，选择快进或合并提交。合并要求当前工作区干净，冲突会中止。创建合并提交时使用当前项目 Git 身份，可用 git config 设置 user.name 和 user.email。
 
+**隔离项目的位置。** 请勿将使用隔离模式的项目放在 `/tmp` 下。Codex 的 `workspace-write` 沙箱默认允许写入 `/tmp`。如果仓库位于这里，登记的 Git 元数据目录（gitdir）也可能落在沙箱可写范围内。
+
+**合并到当前分支前请查看 diff。** Agent 提交的 `.gitattributes` 可以选用你已经配置的 Git 过滤器或合并驱动，例如 Git LFS。若 Git 配置通过 `include.path` 引用了仓库内的文件，该文件被修改后也可能影响你之后亲自执行的 Git 命令。合并任何来源的代码都有这些风险，请在审核流程中检查相关改动，再确认合并。
+
 ## 清理历史 Git 引用
 
 打开「我的工作流」，点击「清理本工作流的历史运行引用」。默认保留结果分支。可显式勾选同时删除结果分支，已签出或已被移动的结果分支会跳过。已结束运行的记录和文件产物会保留，删除 Git 引用后，失去其他引用的旧提交可能被 Git 回收。
 
 停止服务后，可执行 `npx weave gc --workspace "/path/to/project"` 清理该工作区所有已结束运行的内部引用。可用 `--workflow <ID>` 指定工作流，`--include-results` 同时处理结果分支。
+
+### 清理旧版本遗留分支
+
+M6.1 之前的版本可能在 `refs/heads` 下留下 `weave/<run>/<node>` 节点分支。`weave gc` 无法证明这些分支归 Weave 所有，因此会保留它们。
+
+进入项目仓库，列出候选分支并排除 `weave/result/*`。
+
+```sh
+git branch --list 'weave/*' | grep -v 'weave/result/'
+```
+
+检查每个候选分支的提交，确认它确实是旧节点分支且内容不再需要后，再逐个删除。下面的分支名请替换为实际名称。`-D` 可以删除尚未合并的分支。
+
+```sh
+git log --oneline --decorate weave/abc123/build
+git branch -D -- weave/abc123/build
+```
+
+结果分支 `weave/result/*` 由 `weave gc --include-results` 管理。
 
 ## 常见问题与排障
 
