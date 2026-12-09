@@ -17,7 +17,8 @@ export function describe(condition: Condition): string {
 }
 
 export function conditionIssue(from: Node, condition: Condition): string {
-  const { op, value = '' } = condition;
+  const { op } = condition;
+  const value = String(condition.value ?? '');
   if (op === 'custom') {
     try { compileCondition(condition.expr || '', schema(from)); return ''; }
     catch (error) { return error instanceof Error ? error.message : String(error); }

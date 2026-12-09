@@ -43,3 +43,8 @@ test('binding defaults, explicit renames, missing outputs, and field-map precede
     messageFields: [{ name: 'message', type: 'string' }] };
   expect(envelope(graph, link, data).fields).toEqual({ message: '结果' });
 });
+
+test('condition validation safely diagnoses untyped values from external graphs', () => {
+  expect(conditionIssue(node, { op: 'gte', value: 80 } as unknown as Condition)).toBe('');
+  expect(conditionIssue(node, { op: 'gte', value: null } as unknown as Condition)).toContain('数字');
+});
