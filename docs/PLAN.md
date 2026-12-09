@@ -20,3 +20,6 @@
 - M0–M2 已完成基线、核心状态机、本机执行服务与恢复。
 - M3–M5 已完成 CLI 适配、会话、委托通信、讨论和共享摘要。
 - M6 实现 Git worktree、产物快照、冲突处理和审核后发布。实机验证范围与 Windows 待办见 [验证清单](windows-verification.md)。
+
+
+M6.1 完成第一阶段返工，包括 Git 调用约束、Antigravity 命令验证、子目录 cwd、持久 worktree 互斥、历史引用回收及默认隔离。Windows 的实现仍需按实机清单验证。后续项目包括问答工具 ask、远程 Runner、共享任务池、A2A、Windows 实机验收与 macOS 支持。

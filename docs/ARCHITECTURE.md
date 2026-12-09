@@ -71,7 +71,7 @@ Agent 节点（原 `type:'cli'`）新增：
   sessionPolicy: 'fresh' | 'run' | 'persistent',   // 默认 'fresh'
   shareContext: 'none' | 'summary',  // 默认 'none'
   summaryLimit?: number,           // 默认 1500 字
-  workspace: 'shared' | 'worktree',  // 默认 'shared'；并行改代码时用 'worktree'
+  workspace: 'shared' | 'worktree',  // 须考虑分支、委托和讨论；可显式覆盖
   prompt, inputs, fields, delivery
 }
 ```
@@ -165,3 +165,12 @@ server 为每个 CLI 回合签发随机能力令牌，由进程私有目录中�
 - `artifacts` 记录产物 ID、运行、节点、派发、类型、SHA、tree、父版本和文件元数据。Git 快照另挂在 `refs/weave/artifacts/`，文件副本按内容的 SHA-256 存储。流程只传 JSON 引用，下游引用必须在当前运行中存在。入参包含唯一 Git 版本时，隔离节点从该版本开始。
 - 配置合并的汇合节点按入边顺序合并版本。`artifact_conflicts` 保存冲突工作区和暂停令牌。解决 Agent 在该目录运行，可由用户暂存后重试，也可由 Agent 暂存并结束，继续运行时验证冲突全部处理。
 - `artifact_reviews` 绑定审核节点的输入 SHA、提交产生的令牌版本与 `approved`。结束节点沿当前令牌的祖先节点检查该 SHA 至少有一次通过且没有适用的拒绝。`releases` 记录结果分支指向的 SHA。另一个明确的用户请求才可将固定 SHA 合入当前分支。发布后 Git 工件留在本地，无网络推送。
+
+
+### M6.1 隔离与 Git 边界
+
+服务端在运行开始确定工作区默认值。Git 项目的可写并行分支、委托目标和讨论成员默认隔离。显式配置优先，非 Git 项目和只读节点默认共享。隔离副本包含整个仓库；CLI cwd 保留相对子目录，审核差异、合并和快照覆盖整个仓库。占用 persistent 目录的运行结束前，服务拒绝新的竞争运行。
+
+Weave 调用 Git 时禁用 fsmonitor、hooks、分页器、外部 diff、凭据 helper 和子模块递归；status 忽略子模块。服务在数据库中记录 worktree 登记，从相同内容核对 .git 文件后显式指定 gitdir 和 worktree。快照拒绝 gitlink 的增加、删除和更新。仓库和用户原有 Git 配置中的过滤器仍可作为正常 Git 配置生效。
+
+新建隔离副本使用 detached HEAD，运行锚点在 refs/weave/runs，产物在 refs/weave/artifacts。用户可清理已结束运行的内部引用，默认保留结果分支；显式删除结果时检查 SHA 和 checkout 状态。旧版本遗留、未登记为当前内部引用的 refs/heads 分支保留，需用户自行检查。
