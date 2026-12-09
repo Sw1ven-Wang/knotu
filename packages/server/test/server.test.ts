@@ -529,3 +529,13 @@ test('refuses persistent takeover while another run has not yet reached that Age
   expect(busy).toMatchObject({busy:false,canTakeOver:false,terminal:null});
   await api('sessions/'+session.id+'/takeover','POST',{prompt:'blocked while another run is active'},409);
 });
+
+test('rejects option-like or malformed model IDs in workflows and provider profiles', async()=>{
+  const config={name:'型号校验',kind:'openai',baseUrl:'http://127.0.0.1:13370'};
+  for(const model of ['--help','model space','vendor\nmodel']){
+    await api('providers','POST',{...config,model},400);
+    await api('workflows','POST',{graph:linear('错误型号',agent('a','codex',{model}))},400);
+  }
+  await api('providers','POST',{...config,model:'vendor/models.text:v2@local'},201);
+  await api('workflows','POST',{graph:linear('有效型号',agent('a','codex',{model:'vendor/text:v2@local'}))},201);
+});

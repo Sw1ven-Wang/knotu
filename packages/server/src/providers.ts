@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { chmodSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { validModelId } from './model-id.js';
 import type { Cli } from '@weave/core';
 import { HttpError, Store } from './store.js';
 
@@ -37,7 +38,7 @@ export class Providers {
   save(data: Record<string, unknown>, id?: string) {
     const previous = id && this.row(id), { name, kind, baseUrl, model, secret } = data;
     if (typeof name !== 'string' || !name.trim() || name.length > 100 || (kind !== 'openai' && kind !== 'anthropic') ||
-      typeof model !== 'string' || model.length > 200 || typeof baseUrl !== 'string' || baseUrl.length > 2048 ||
+      !validModelId(model) || typeof baseUrl !== 'string' || baseUrl.length > 2048 ||
       (secret !== undefined && (typeof secret !== 'string' || secret.length > 4096 || /[\r\n\0]/.test(secret)))) {
       throw new HttpError(400, '提供方名称、类型、模型或密钥无效。');
     }
@@ -116,6 +117,7 @@ export function providerLaunch(cli: Cli, profile: ProviderConfig | undefined, mo
     }
   }
   const selected = model || profile?.model;
+  if (selected !== undefined && !validModelId(selected)) throw new HttpError(422,'模型 ID 无效。');
   if (selected) args.push('--model', selected);
   return { args, env };
 }

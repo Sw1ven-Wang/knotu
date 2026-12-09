@@ -1,5 +1,6 @@
 import { fieldTypes, validFieldName, validateGraph } from '@weave/core';
 import type { Graph } from '@weave/core';
+import { validModelId } from './model-id.js';
 import { HttpError } from './store.js';
 
 export function asObject(value: unknown): Record<string, unknown> {
@@ -50,7 +51,7 @@ export function graphFrom(raw: unknown): Graph {
       requireShape(optional(node.sessionPolicy, value => typeof value==='string' && ['fresh','run','persistent'].includes(value)) &&
         optional(node.resumeFailure, value => value === 'fail' || value === 'fresh') &&
         optional(node.providerProfile, value => typeof value === 'string' && (value === '' || id(value))) &&
-        optional(node.model, value => text(value, 200)), '会话策略或提供方配置无效。');
+        optional(node.model, validModelId), '会话策略或提供方配置无效。');
       if (node.fields !== undefined) { fields(node.fields); requireShape((node.fields as unknown[]).length, '至少声明一个交付字段。'); }
       if (node.inputs !== undefined) fields(node.inputs, true);
     }
