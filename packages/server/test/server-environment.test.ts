@@ -15,7 +15,7 @@ function checkMap(result:{checks:{id:string;status:string;summary:string;detail?
   return Object.fromEntries(result.checks.map(check=>[check.id,check]));
 }
 
-test('free environment probes report known versions, sanitized login, missing sandbox and Git state',async()=>{
+test('free environment probes report known versions, sanitized login, missing sandbox and Git executable',async()=>{
   vi.stubEnv('PATH','/nonexistent-weave-test');
   vi.stubEnv('FAKE_PROBE_VERSION','0.172.0');
   vi.stubEnv('FAKE_STATUS_SECRET','never-return-this-login-token');
@@ -31,7 +31,7 @@ test('free environment probes report known versions, sanitized login, missing sa
   expect(checks['antigravity.login'].status).toBe('skip');
   expect(checks['claude.permission.workspace-write'].status).toBe('fail');
   expect(checks['claude.permission.workspace-write-no-shell'].status).toBe('ok');
-  expect(checks['host.repository'].status).toBe('warn');
+  expect(checks['host.git'].status).toBe('warn');
   expect(JSON.stringify(initial)).not.toContain('never-return-this-login-token');
   vi.stubEnv('FAKE_PROBE_UNSIGNED','1');
   expect(checkMap(await api('environment'))['codex.login'].status).toBe('ok');
@@ -267,4 +267,27 @@ test('summarizes only operational checks and explains alternative provider login
   expect(status([...checklist,{id:'codex.permission.workspace-write',status:'fail'}])).toEqual({status:'warn',label:'部分可用'});
   checklist[1]={id:'codex.login',status:'fail'};
   expect(status(checklist)).toEqual({status:'warn',label:'未登录（可改用提供方配置）'});
+});
+
+test('does not treat a zero exit status containing Not logged in as a Codex login',async()=>{
+  vi.stubEnv('FAKE_PROBE_UNSIGNED','1');
+  vi.stubEnv('FAKE_PROBE_LOGIN_EXIT_ZERO','1');
+  const check=checkMap(await api('environment'))['codex.login'];
+  expect(check).toMatchObject({status:'fail',summary:'Codex 尚未登录。',detail:expect.stringContaining('退出码 0')});
+});
+
+test('reports a non-repository even with working Git installed',async()=>{
+  const checks=checkMap(await api('environment'));
+  expect(checks['host.git'].status).toBe('ok');
+  expect(checks['host.repository']).toMatchObject({status:'warn',summary:'项目不是可用的 Git 工作树。'});
+});
+
+test.skipIf(process.platform==='win32')('rejects a missing installed CLI when starting without checked preflight',async()=>{
+  vi.stubEnv('PATH','/nonexistent-weave-test');
+  vi.stubEnv('HOME',directory);
+  vi.stubEnv('WEAVE_TEST_CLI_CODEX',undefined);
+  const flow=await api('workflows','POST',{graph:linear('Uninstalled',agent('a','codex'))},201);
+  const result=await api('workflows/'+flow.id+'/runs','POST',undefined,422);
+  expect(result.error).toContain('找不到所选 CLI');
+  expect(app.store.listRuns(flow.id)).toHaveLength(0);
 });

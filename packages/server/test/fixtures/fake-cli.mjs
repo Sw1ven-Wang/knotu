@@ -19,7 +19,7 @@ if(args.join(' ')==='login status'||args.join(' ')==='auth status'){
  const signedIn=process.env.FAKE_PROBE_UNSIGNED!=='1';
  console.log(args[0]==='login'?(signedIn?'Logged in using ChatGPT':'Not logged in')+' '+(process.env.FAKE_STATUS_SECRET??''):
   JSON.stringify({loggedIn:signedIn,authMethod:'claude.ai',subscriptionType:'pro',email:'fixture-private@example.invalid',orgName:'fixture-private-org',token:process.env.FAKE_STATUS_SECRET}));
- process.exit(signedIn?0:1);
+ process.exit(signedIn||process.env.FAKE_PROBE_LOGIN_EXIT_ZERO==='1'?0:1);
 }
 
 for await (const chunk of process.stdin) chunks.push(chunk);

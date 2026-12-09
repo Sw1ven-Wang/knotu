@@ -80,8 +80,8 @@ function login(cli:Cli,result:CommandResult):Answer{
     }catch{ /* Unknown CLI response. */ }
   }else{
     const output=result.stdout+'\n'+result.stderr;
-    if(result.code===0&&/logged in/i.test(output))return ok('已登录（'+(/chatgpt/i.test(output)?'ChatGPT':/api key/i.test(output)?'API 密钥':'本机认证')+'）。',detail);
     if(/not logged in|not authenticated/i.test(output))return fail('Codex 尚未登录。',{text:'登录后重新检测。',command:'codex login'},detail);
+    if(result.code===0&&/logged in/i.test(output))return ok('已登录（'+(/chatgpt/i.test(output)?'ChatGPT':/api key/i.test(output)?'API 密钥':'本机认证')+'）。',detail);
   }
   return warn('登录命令未返回可识别的状态，请在本机确认。',{text:'在终端执行登录状态命令。',command:args.join(' ')},detail);
 }

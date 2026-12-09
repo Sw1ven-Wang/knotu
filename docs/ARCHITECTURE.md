@@ -174,3 +174,10 @@ server 为每个 CLI 回合签发随机能力令牌，由进程私有目录中�
 Weave 调用 Git 时禁用 fsmonitor、hooks、分页器、外部 diff、凭据 helper 和子模块递归；status 忽略子模块。服务在数据库中记录 worktree 登记，从相同内容核对 .git 文件后显式指定 gitdir 和 worktree。快照拒绝 gitlink 的增加、删除和更新。仓库和用户原有 Git 配置中的过滤器仍可作为正常 Git 配置生效。
 
 新建隔离副本使用 detached HEAD，运行锚点在 refs/weave/runs，产物在 refs/weave/artifacts。用户可清理已结束运行的内部引用，默认保留结果分支；显式删除结果时检查 SHA 和 checkout 状态。旧版本遗留、未登记为当前内部引用的 refs/heads 分支保留，需用户自行检查。
+
+
+## M7 环境检测 API
+
+浏览器先调用 `POST /api/workflows/:id/preflight` 获取当前工作流版本及问题清单，再调用 `POST /api/workflows/:id/runs?preflight=<versionId>` 启动。查询参数 `preflight` 是界面使用的可选参数。传入时服务端核对版本并应用免费检测结果。有确切阻止项时，返回 422 及清单；只有警告时可以排队运行。其他客户端可继续省略参数，服务端仍执行图校验及 CLI 安装等确定性检查。
+
+免费检测使用两个独立的轻量命令槽位，超时只记为提醒。手动深度检测与运行共用模型回合槽位，满载时需要等待运行或规划任务结束。

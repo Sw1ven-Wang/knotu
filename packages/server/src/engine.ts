@@ -1,6 +1,5 @@
 import { deepTurn, pendingDeep } from './environment-deep.js';
 import type { DeepResult } from './environment-deep.js';
-import { resolveCommand } from './runner.js';
 import { fileURLToPath } from 'node:url';
 import { redactSecrets } from './cli-environment.js';
 import { AgentTools, contextIssue, fallbackCommand, latestSubmission, submit } from './agent-tools.js';
@@ -11,7 +10,7 @@ import { Worktrees, head } from './worktrees.js';
 import { randomUUID } from 'node:crypto';
 import { agentOutput, ancestors, commit, createRun, fail, getNode, reserveDispatches, prepare, resume, schema, summarize, validateGraph, worktreeDefaults } from '@weave/core';
 import type { AgentNode, AgentRequest, Cli, Data, DiscussionNode, Graph, Json, RunState, Token, Transition } from '@weave/core';
-import { buildPrompt, claudeSandbox, cliCapabilities, cliIds, makeAdapter, parseFinal } from './runner.js';
+import { buildPrompt, claudeSandbox, cliCapabilities, cliIds, makeAdapter, parseFinal, resolveCommand } from './runner.js';
 import type { CliAdapter, PromptInput } from './runner.js';
 import { applyDiscussion, discussionBackground, discussionIssue, discussionStep, discussionTool, initialDiscussion } from './discussions.js';
 import type { DiscussionPhase, DiscussionState } from './discussions.js';
@@ -177,6 +176,7 @@ export class Engine {
         throw new HttpError(422, '请为每个 Agent 选择 CLI 并填写任务。');
       }
       for(const node of graph.nodes)if(node.type==='agent'){
+        if(!resolveCommand(node.cli,this.workspace))throw new HttpError(422,node.name+'：找不到所选 CLI，请安装后重新检测。');
         this.assertPermission(node);
         if(node.providerProfile)this.providers.load(node.providerProfile,node.cli);
       }
