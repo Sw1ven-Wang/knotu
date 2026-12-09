@@ -10,8 +10,19 @@ export type SessionRow = {
 };
 const sessionIdPattern = /^[A-Za-z0-9_-]{8,128}$/;
 
+export function terminalCommand(workspace: string, cli: Cli, id: string | null, platform=process.platform): string | null {
+  if (!id || !sessionIdPattern.test(id) || /[\r\n]/.test(workspace)) return null;
+  const resume=cli==='codex'?'codex resume ':cli==='claude'?'claude --resume ':'agy --conversation ';
+  if (platform==='win32') {
+    if (/["%!]/.test(workspace)) return null;
+    return 'cd /d "'+workspace+'" && '+resume+id;
+  }
+  const quoted="'"+workspace.replaceAll("'","'\\''")+"'";
+  return 'cd '+quoted+' && '+resume+id;
+}
+
 export class Sessions {
-  constructor(private store: Store) {}
+  constructor(private store: Store, private workspace: string) {}
   select(row: RunRow, node: AgentNode): SessionRow | undefined {
     const policy = node.sessionPolicy ?? 'fresh';
     if (policy === 'fresh') return;
@@ -57,11 +68,10 @@ export class Sessions {
     return Number(this.store.db.prepare('SELECT coalesce(MAX(seq),0) AS seq FROM events WHERE dispatch_id=?').get(id)?.seq);
   }
   terminal(session: SessionRow) {
-    if (!session.cli_session_id || !sessionIdPattern.test(session.cli_session_id)) return null;
-    return (session.cli === 'codex' ? 'codex resume ' : session.cli === 'claude' ? 'claude --resume ' : 'agy --conversation ') + session.cli_session_id;
+    return terminalCommand(this.workspace,session.cli,session.cli_session_id);
   }
   canTakeOver(session: SessionRow): boolean {
-    return Boolean(this.terminal(session) && !this.busy(session.id) && this.store.run(session.run_id).status !== 'running' &&
+    return Boolean(session.cli_session_id && sessionIdPattern.test(session.cli_session_id) && !this.busy(session.id) && this.store.run(session.run_id).status !== 'running' &&
       !this.store.db.prepare("SELECT 1 FROM dispatches WHERE run_id=? AND (status='running' OR process_clean=0) LIMIT 1").get(session.run_id));
   }
   list(workflowId: string, nodeId: string) {
@@ -70,7 +80,10 @@ export class Sessions {
       .all(workflowId, nodeId) as SessionRow[];
     return rows.map(row => {
       const busy = this.busy(row.id), canTakeOver = this.canTakeOver(row);
-      return { ...row, busy, canTakeOver, terminal: canTakeOver ? this.terminal(row) : null };
+      const run=this.store.run(row.run_id);
+      const node=this.store.version(run.workflow_version_id).nodes.find(n=>n.id===row.node_key);
+      const providerConfigured=node?.type==='agent'&&Boolean(node.providerProfile);
+      return { ...row, busy, canTakeOver, providerConfigured, terminal: canTakeOver ? this.terminal(row) : null };
     });
   }
   turns(session: SessionRow) {

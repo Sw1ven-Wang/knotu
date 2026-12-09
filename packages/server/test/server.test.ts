@@ -386,7 +386,7 @@ test('serializes a persistent session across overlapping runs and isolates takeo
   expect(secondStarted).toBeGreaterThan(firstDone);
   const sessions=await api('workflows/'+id+'/sessions/a');
   expect(sessions).toHaveLength(1);
-  expect(sessions[0]).toMatchObject({id:session,canTakeOver:true,terminal:expect.stringMatching(/^codex resume /)});
+  expect(sessions[0]).toMatchObject({id:session,canTakeOver:true,terminal:expect.stringMatching(/^cd .* && codex resume /)});
   const before=await api('runs/'+second.id);
   const takeover=await api('sessions/'+session+'/takeover','POST',{prompt:'follow-up'},202);
   await event(update=>update.type==='dispatch'&&update.dispatch.id===takeover.id&&update.dispatch.status==='done');

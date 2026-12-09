@@ -29,7 +29,7 @@ export class Engine {
 
   constructor(readonly store: Store, readonly workspace: string, readonly maxCli: number,
     private readonly publish: Publish, readonly providers: Providers, timeoutOverride?: number) {
-    this.sessions = new Sessions(store);
+    this.sessions = new Sessions(store, workspace);
     this.adapters = new Map(cliIds.map(id => [id, makeAdapter(id, workspace, timeoutOverride)]));
   }
 

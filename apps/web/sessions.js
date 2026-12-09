@@ -49,13 +49,15 @@ function renderSessionControls(panel,session){
  const terminal=document.createElement('details');
  terminal.className='sessionEvent';
  terminal.innerHTML='<summary>在终端打开</summary><pre>'+esc(session.terminal)+'</pre><button type=button>复制命令</button>'+
-  (session.policy==='persistent'?'<p>终端里的对话会成为下次运行的上下文。</p>':'');
+  (session.policy==='persistent'?'<p>终端里的对话会成为下次运行的上下文。</p>':'')+
+  (session.providerConfigured?'<p>终端续接将使用本机登录。</p>':'');
  terminal.querySelector('button').onclick=async event=>{
   const button=event.currentTarget;
   try{await navigator.clipboard.writeText(session.terminal);button.textContent='已复制'}
   catch{button.textContent='请选择并复制上方命令'}
  };
- controls.append(form,terminal);
+ controls.append(form);
+ if(session.terminal)controls.append(terminal);
 }
 
 function appendSessionEvent(panel,dispatchId,seq,event){
