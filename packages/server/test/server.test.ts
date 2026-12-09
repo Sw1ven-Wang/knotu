@@ -331,3 +331,16 @@ test('retains authentication across a workspace restart for existing HTTP and We
   await connect();
   expect(await api('status')).toMatchObject({workspace:await realpath(directory)});
 });
+
+test('admits queued planning before the tail of a long workflow', async () => {
+  await connect();
+  const agents = ['a','b','c','d','e'].map(id=>agent(id,'codex',{prompt:'[node='+id+'] [delay=220]'}));
+  const fixture = graph('公平', [start,...agents,end], agents.flatMap(node=>[link('start',node.id),link(node.id,'end')]));
+  const {id}=await api('workflows','POST',{graph:fixture},201);
+  const run=await api('workflows/'+id+'/runs','POST',undefined,201);
+  await event(update=>update.type==='dispatch'&&update.dispatch.status==='running');
+  const plan=randomUUID();
+  await api('plans','POST',{id:plan,cli:'codex',task:'[delay=20]',round:1,inputs:{code:'fair'},fields:[{name:'reply',type:'string'}]},202);
+  await vi.waitFor(async()=>expect(await api('jobs/'+plan)).toMatchObject({status:'done'}),{timeout:3500,interval:20});
+  expect((await api('runs/'+run.id)).status).toBe('running');
+});

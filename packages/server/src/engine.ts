@@ -18,6 +18,7 @@ export class Engine {
   private readonly plans = new Map<string, Plan>();
   private readonly queuedPlans = new Set<string>();
   private scheduled = false;
+  private lastLaunch: 'work' | 'plan' = 'work';
   private closed = false;
 
   constructor(readonly store: Store, readonly workspace: string, readonly maxCli: number,
@@ -131,16 +132,22 @@ export class Engine {
   }
 
   private pump() {
+    if (this.lastLaunch !== 'plan') this.launchNextPlan();
     let operations = 0;
     for (const id of this.store.runningIds()) {
       while (operations++ < 100 && this.advance(id)) {}
       if (operations >= 100) { this.schedule(); break; }
     }
-    for (const id of this.queuedPlans) {
-      if (this.active.size >= this.maxCli) break;
-      this.queuedPlans.delete(id);
-      this.launchPlan(this.plans.get(id)!);
-    }
+    while (this.launchNextPlan()) {}
+  }
+
+  private launchNextPlan(): boolean {
+    const id = this.queuedPlans.values().next().value;
+    if (!id || this.active.size >= this.maxCli) return false;
+    this.queuedPlans.delete(id);
+    this.lastLaunch = 'plan';
+    this.launchPlan(this.plans.get(id)!);
+    return true;
   }
 
   private advance(id: string): boolean {
@@ -208,6 +215,7 @@ export class Engine {
       this.complete(dispatch.id, { error: message(error) });
       return;
     }
+    this.lastLaunch = 'work';
     this.launchDispatch(dispatch, node, request);
   }
 
