@@ -27,7 +27,7 @@ export class AgentChannels {
           ...(kind==='delegate'?{inputs:{type:'object'}}:{})},required:['to',field]}});
     }
     if(dispatch.turn_kind==='delegate')list.push({name:'weave_reply',description:'提交当前委托的结果。当前委托 ID 随任务提供。',
-      inputSchema:{type:'object',properties:{delegation_id:{type:'string'},result:{type:'object'}},required:['delegation_id','result']}});
+      inputSchema:{type:'object',properties:{delegation_id:{type:'string'},result:{type:'object'},context_summary:{type:'string'}},required:['delegation_id','result']}});
     if(dispatch.turn_kind==='message')return list.filter(tool=>tool.name==='weave_send');
     return list;
   }
@@ -73,7 +73,7 @@ export class AgentChannels {
 
   hasBudget(runId:string) {
     const count=this.store.db.prepare("SELECT (SELECT count(*) FROM delegations WHERE run_id=? AND status!='cancelled') + "+
-      "(SELECT count(*) FROM dispatches WHERE run_id=? AND turn_kind='message') AS n").get(runId,runId);
+      "(SELECT count(*) FROM dispatches WHERE run_id=? AND turn_kind IN ('message','discussion') AND status NOT IN ('cancelled','interrupted')) AS n").get(runId,runId);
     return Number(count?.n)<100;
   }
 
@@ -101,7 +101,7 @@ export class AgentChannels {
       .all(dispatchId) as Delegation[]).map(row=>({id:row.id,from:row.to_node,status:row.status,result:JSON.parse(row.result_json??'null') as Json}));
   }
 
-  finish(dispatch:DispatchRow,result:{output:Data}|{error:string}) {
+  finish(dispatch:DispatchRow,result:{output:Data;contextSummary?:string}|{error:string}) {
     const status='error' in result?'failed':'done';
     this.store.db.prepare('UPDATE delegations SET status=?,result_json=?,completed_at=? WHERE child_dispatch_id=?')
       .run(status,JSON.stringify(result),this.store.timestamp(),dispatch.id);

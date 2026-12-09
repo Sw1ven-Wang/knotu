@@ -43,3 +43,13 @@ test.skipIf(process.platform==='win32')('fallback launcher ignores inherited Nod
     expect(existsSync(marker)).toBe(false);
   }finally{rmSync(dir,{recursive:true,force:true});}
 });
+
+test('summary sharing requires a bounded non-empty Unicode summary',async()=>{
+  const {contextIssue}=await import('../src/agent-tools.js');
+  const agent={id:'a',name:'a',type:'agent',cli:'codex',prompt:'Task'} as const;
+  expect(contextIssue(agent,undefined)).toBe('');
+  const sharing={...agent,shareContext:'summary' as const,summaryLimit:2};
+  expect(contextIssue(sharing,undefined)).toContain('context_summary');
+  expect(contextIssue(sharing,'🙂𠮷')).toBe('');
+  expect(contextIssue(sharing,'🙂🙂🙂')).toContain('context_summary');
+});

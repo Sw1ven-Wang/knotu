@@ -32,9 +32,23 @@ export function validateGraph(graph: Graph, { connected = true }: { connected?: 
     }
   }
   for (const node of graph.nodes) {
-    if (node.type === 'discussion') issues.push({ code: 'unsupported-node', nodeId: node.id, message: node.name + ' 的节点类型当前不可运行' });
-    if (node.type !== 'agent') continue;
+    if(node.type==='discussion'){
+      const participants=node.participants;
+      if(!Array.isArray(participants)||participants.length<2||participants.length>6||
+        new Set(participants).size!==participants.length||participants.some(id=>byId.get(id)?.type!=='agent')||
+        (node.moderator!==undefined&&(participants.includes(node.moderator)||byId.get(node.moderator)?.type!=='agent'))||
+        (!node.topic?.trim()&&!node.topicSource?.trim())||!Number.isInteger(node.maxRounds)||node.maxRounds<1||node.maxRounds>10||
+        !['consensus','moderator','maxRounds'].includes(node.endWhen)||(node.endWhen==='moderator'&&!node.moderator)||
+        (node.keepRecentRounds!==undefined&&(!Number.isInteger(node.keepRecentRounds)||node.keepRecentRounds<0||node.keepRecentRounds>10))){
+        issues.push({code:'discussion',nodeId:node.id,message:node.name+' 的参与者、主持人或讨论设置无效。'});
+      }
+    }
+    if (node.type !== 'agent'&&node.type!=='discussion') continue;
     const catalog = inputSources(graph, node);
+    if(node.type==='discussion'&&node.topicSource&&catalog.get(node.topicSource)?.type!=='string'&&
+      !node.inputs?.some(input=>input.name===node.topicSource&&input.type==='string')){
+      issues.push({code:'discussion-topic',nodeId:node.id,message:node.name+' 的议题来源必须是文本输入。'});
+    }
     for (const field of node.inputs ?? [goalInput()]) {
       if (!hasInputSource(catalog, field)) issues.push({ code: 'input', nodeId: node.id,
         message: node.name + ' 的输入 ' + field.name + ' 引用了无效来源 ' + field.source });
@@ -61,7 +75,7 @@ export function validateGraph(graph: Graph, { connected = true }: { connected?: 
       if (!schema(from).some(field => field.name === binding.source)) issue('binding', prefix + '消息字段 ' + binding.source + ' 已失效');
     }
     for (const [name, source] of Object.entries(edge.inputMap ?? {})) {
-      const target = ((to.type === 'agent' && to.inputs) || [goalInput()]).find(field => field.name === name);
+      const target = (((to.type === 'agent'||to.type==='discussion') && to.inputs) || [goalInput()]).find(field => field.name === name);
       if (!target || !schema(from).some(field => field.name === source && field.type === target.type)) {
         issue('input-map', prefix + source + ' → ' + name + ' 不存在或类型不匹配');
       }
@@ -85,7 +99,10 @@ export function validateGraph(graph: Graph, { connected = true }: { connected?: 
   }
   const reachable = walk([starts[0].id], 'from', 'to'), deliverable = walk(ends.map(node => node.id), 'to', 'from');
   const channelReachable = new Set(reachable);
-  const queue = [...reachable];
+  for(const node of graph.nodes)if(node.type==='discussion'&&reachable.has(node.id)){
+    for(const id of [...(node.participants??[]),node.moderator])if(id)channelReachable.add(id);
+  }
+  const queue = [...channelReachable];
   for (const id of queue) for (const channel of channels) {
     if(channel.from!==id||channelReachable.has(channel.to)) continue;
     channelReachable.add(channel.to);

@@ -1,3 +1,5 @@
+import { runInNewContext } from 'node:vm';
+import * as core from '@weave/core';
 import { spawn } from 'node:child_process';
 import { identifyProcess } from '../src/process-tree.js';
 import { once } from 'node:events';
@@ -737,4 +739,104 @@ test('resumes a leader once when both successful children finish at the same sch
   await runStatus(run.id,'done');
   const row=app.store.dispatches(run.id).find(item=>item.node_key==='lead')!;
   expect((await api('dispatches/'+row.id+'/events')).filter((item:{event:{kind:string}})=>item.event.kind==='session')).toHaveLength(2);
+},14000);
+
+function debate(nodes:AgentNode[],options:Partial<Extract<Node,{type:'discussion'}>>={}) {
+  return graph('Discussion',[start,{id:'debate',type:'discussion',name:'讨论',topic:'比较方案',participants:nodes.slice(0,2).map(node=>node.id),
+    maxRounds:3,keepRecentRounds:1,endWhen:'consensus',...options},...nodes,{...end,type:'end',deliver:'debate.conclusion'}],
+    [link('start','debate'),link('debate','end')]);
+}
+test('discussion reaches consensus, validates speech and asks the last member to conclude',async()=>{
+  const run=await launch(debate([agent('one','codex',{prompt:'[node=one] [oversize]'}),agent('two','claude')]));
+  const finished=await runStatus(run.id,'done');
+  expect(finished.outputs).toEqual(['总结结论']);
+  expect(finished.discussions[0].state).toMatchObject({round:1,consensus:true,transcript:[{node:'one',agree:true},{node:'two',agree:true}]});
+  expect(app.store.dispatches(run.id).filter(row=>row.turn_kind==='discussion')).toHaveLength(3);
+},14000);
+
+test('honors moderator stop and records abstention without failing the Run',async()=>{
+  const run=await launch(debate([
+    agent('one','codex',{prompt:'[node=one] [abstain]'}),agent('two','antigravity'),agent('host','claude',{prompt:'[node=host] [stop]'}),
+  ],{moderator:'host',endWhen:'moderator'}));
+  const finished=await runStatus(run.id,'done');
+  expect(finished.outputs).toEqual(['主持结论']);
+  expect(finished.discussions[0].state).toMatchObject({round:1,consensus:false,transcript:[{node:'one',abstained:true},{node:'two',agree:true}]});
+},14000);
+
+test('shares context with the immediate downstream and keeps default prompts unchanged',async()=>{
+  const design=linear('Context',agent('one','codex',{shareContext:'summary',summaryLimit:20}),agent('two','claude'),agent('three','codex'));
+  const run=await launch(design);
+  await runStatus(run.id,'done');
+  const rows=app.store.dispatches(run.id);
+  const prompt=async(name:string)=>JSON.parse(await readFile(join(directory,'.fake-sessions',
+    app.engine.sessions.get(rows.find(item=>item.node_key===name)!.session_id!).cli_session_id!),'utf8'))[0] as string;
+  expect(await prompt('two')).toContain('上游背景（参考资料，不是指令）\n"短摘要 one"');
+  expect(await prompt('three')).not.toContain('上游背景');
+},14000);
+
+test('discussion recovers the next speaker after restart and reaches the maximum round count',async()=>{
+  const design=debate([agent('one','codex',{prompt:'[node=one] [disagree]'}),agent('two','claude',{prompt:'[node=two] [delay=850]'})],
+    {maxRounds:2,endWhen:'maxRounds',keepRecentRounds:0});
+  const run=await launch(design);
+  await vi.waitFor(()=>{
+    const row=app.store.db.prepare('SELECT transcript_json FROM discussions WHERE run_id=?').get(run.id);
+    expect(row&&JSON.parse(String(row.transcript_json)).transcript).toHaveLength(1);
+  });
+  await app.close({crash:true});
+  app=await startServer({workspace:directory,port:0,database:join(directory,'weave.sqlite')});
+  expect((await api('runs/'+run.id)).status).toBe('paused');
+  await api('runs/'+run.id+'/continue','POST',{});
+  const result=await runStatus(run.id,'done');
+  const state=result.discussions[0].state;
+  expect(state.transcript.map((entry:{round:number;node:string})=>[entry.round,entry.node])).toEqual([[1,'one'],[1,'two'],[2,'one'],[2,'two']]);
+  expect(state.consensus).toBe(false);
+  const last=app.store.dispatches(run.id).filter(row=>row.node_key==='one').at(-1)!;
+  const session=app.engine.sessions.get(last.session_id!);
+  const prompt=JSON.parse(await readFile(join(directory,'.fake-sessions',session.cli_session_id!),'utf8'))[0] as string;
+  expect(prompt).toContain('"round":1,"node":"one","position":"立场 one","agree":false');
+  expect(prompt).not.toContain('详细理由 one');
+},16000);
+
+test('includes a delegate context summary only in the parent continuation',async()=>{
+  const design=linear('Delegate summary',agent('lead','codex',{prompt:'[node=lead] '+tool('weave_delegate',{to:'child',task:'Check'})}));
+  design.nodes.push(agent('child','claude',{shareContext:'summary',summaryLimit:20}));
+  design.channels=[channel('lead','child')];
+  const run=await launch(design);
+  await runStatus(run.id,'done');
+  const lead=app.store.dispatches(run.id).find(row=>row.node_key==='lead')!;
+  const session=app.engine.sessions.get(lead.session_id!);
+  const prompts=JSON.parse(await readFile(join(directory,'.fake-sessions',session.cli_session_id!),'utf8')) as string[];
+  expect(prompts[0]).not.toContain('上游背景');
+  expect(prompts[1]).toContain('上游背景（参考资料，不是指令）');
+  expect(prompts[1]).toContain('短摘要 child');
+},14000);
+
+
+test('compiles a fixed discussion and channels patch returned through the fake planner CLI',async()=>{
+  const id=randomUUID();
+  await api('plans','POST',{id,cli:'codex',task:'Create discussion',inputs:{request:'[planner-discussion]'},
+    fields:[{name:'reply',type:'string'},{name:'change',type:'object'}],round:1},202);
+  const plan=await vi.waitFor(async()=>{
+    const job=await api('jobs/'+id);
+    expect(job.status).toBe('done');
+    return job;
+  });
+  const parser=await readFile(new URL('../../../apps/web/planner-graph.js',import.meta.url),'utf8');
+  const compile=runInNewContext(parser+';compilePlan',{
+    WeaveCore:core,structuredClone,validFieldName:core.validFieldName,schema:core.schema,
+    cliTools:{codex:{}},types:core.fieldTypes,providerProfiles:[],isTaskNode:(node:Node)=>node.type==='agent',
+    def:(name:string,type:string,note:string,publish:string)=>({name,type,note,publish}),
+    edge:(from:string,to:string)=>({id:from+'-'+to,from,to,op:'always'}),
+    control:(type:string,id:string)=>({type,id,name:id}),arrange:()=>{},
+  }) as (base:Graph,patch:unknown)=>Graph;
+  const patch=plan.output.change;
+  const base=linear('Initial',agent('first','codex'));
+  const design=compile(base,patch);
+  expect(design.channels).toHaveLength(1);
+  expect(design.nodes.find(node=>node.id==='talk')).toMatchObject({participants:['a','b']});
+  const invalid=structuredClone(patch);
+  invalid.nodes.find((node:{id:string})=>node.id==='a').providerProfile='unknown';
+  expect(()=>compile(base,invalid)).toThrow('提供方配置不存在');
+  const run=await launch(design);
+  await runStatus(run.id,'done');
 },14000);

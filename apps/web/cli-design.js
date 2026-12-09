@@ -4,6 +4,7 @@ const cliTools={
   claude:{title:'Claude Code',command:'claude',logo:'claude-color',color:'peach',docs:'https://code.claude.com/docs/en/quickstart'}
 };
 const cliStarters={
+  discussion:{title:'多 Agent 讨论',description:'Codex 主持，Claude Code 和 Antigravity 讨论设计方案。',icon:'workflow',color:'lilac'},
   leader:{title:'指导者委托',description:'Codex 分别委托给 Claude Code 和 Antigravity，再汇总交付。',icon:'git-branch',color:'lilac'},
   blank:{title:'空白工作流',description:'描述你的目标，或在画布上添加步骤。',icon:'plus',color:'mint'},
   'question-review':{title:'双 Codex 出题与审核',workflowName:'试题生成与审核',description:'退回时修改原题，通过后发布题面。',icon:'book-open',color:'mint',
@@ -42,6 +43,24 @@ function createLeaderDesign(){
  Object.assign(flow,{name:'指导者委托',goal:'收集建议和核对结果，交付简短汇总。',template:'cli-leader',
   nodes:[start,lead,claude,agy,end],edges:[edge(start.id,lead.id),edge(lead.id,end.id)],
   channels:[claude,agy].map(node=>({id:key(),from:lead.id,to:node.id,kinds:['delegate'],maxCalls:3}))});
+ arrange(flow);
+ return flow;
+}
+
+function createDiscussionDesign(){
+ const flow=createCliDesign(), [start,end]=flow.nodes;
+ const host=cliStep('codex','Codex 主持人','归纳分歧及共识，并为交付撰写简明结论。');
+ const claude=cliStep('claude','Claude Code','从实现成本角度评估设计。');
+ const agy=cliStep('antigravity','Antigravity','从维护与用户体验角度评估设计。');
+ claude.permission='read-only';
+ const talk=Object.assign(control('discussion','discussion'),{topic:'本地任务记录应存入 SQLite 还是文本文件？',
+  participants:[claude.id,agy.id],moderator:host.id,maxRounds:2});
+ const split=control('end','disagreement');
+ end.name='交付共识';end.deliver='discussion.conclusion';split.name='交付分歧';split.deliver='discussion.conclusion';
+ const yes={...edge(talk.id,end.id,'equals','true'),field:'consensus'};
+ const no={...edge(talk.id,split.id,'equals','false'),field:'consensus'};
+ Object.assign(flow,{name:'多 Agent 讨论',goal:'比较本地任务记录的存储方案，汇总共识或分歧。',
+  nodes:[start,talk,host,claude,agy,end,split],edges:[edge(start.id,talk.id),yes,no]});
  arrange(flow);
  return flow;
 }

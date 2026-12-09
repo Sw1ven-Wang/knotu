@@ -67,9 +67,10 @@ Agent 节点（原 `type:'cli'`）新增：
   cli: 'codex' | 'claude' | 'antigravity',
   providerProfile?: string,          // 不填则用 CLI 本机默认登录
   model?: string,
-  permission?: 'read-only' | 'workspace-write' | 'full', // 默认 'workspace-write'
+  permission?: 'read-only' | 'workspace-write' | 'workspace-write-no-shell' | 'full', // 默认 'workspace-write'
   sessionPolicy: 'fresh' | 'run' | 'persistent',   // 默认 'fresh'
-  shareContext: 'none' | 'summary',  // 默认 'none'；作为上游时是否附带压缩摘要
+  shareContext: 'none' | 'summary',  // 默认 'none'
+  summaryLimit?: number,           // 默认 1500 字
   workspace: 'shared' | 'worktree',  // 默认 'shared'；并行改代码时用 'worktree'
   prompt, inputs, fields, delivery
 }
@@ -77,7 +78,7 @@ Agent 节点（原 `type:'cli'`）新增：
 
 新增节点 / 元素：
 - **通道 `channels`**：`{id, from, to, kinds:['delegate','message'], maxCalls}`。画布上以虚线表示，与流程连线区分。Agent 只能在声明过的通道内委托、发消息。
-- **讨论节点 `type:'discussion'`**：`{participants:[nodeKey], moderator?:nodeKey, topicSource, maxRounds, endWhen:'consensus'|'moderator'|'maxRounds', keepRecentRounds:1}`；输出字段 `conclusion:string`、`transcript:array`、`consensus:boolean`。
+- **讨论节点 `type:'discussion'`**：`{participants:[nodeKey], moderator?:nodeKey, topic 或 topicSource, inputs?, maxRounds, endWhen:'consensus'|'moderator'|'maxRounds', keepRecentRounds:1}`；输出字段 `conclusion:string`、`transcript:array`、`consensus:boolean`、`rounds:number`。主持人须是参与者之外的 Agent。
 
 ## 4. 执行模型
 
@@ -140,18 +141,18 @@ server 为每个 CLI 回合签发随机能力令牌，由进程私有目录中�
 
 1. **固定流程**：流程连线 + 条件 + 字段映射 + 有上限循环（v24 已有，移到服务端）。
 2. **指导者委托**：指导者节点（如 Codex）通过 `weave_delegate` 把子任务派给通道内的 B、C；B、C 可以是图中的普通 Agent 节点（只接受委托的节点可不接流程连线）。M4 中并行 Agent 共享工作区，可能同时修改同一文件。工作树隔离从 M6 开始。
-3. **讨论**：讨论节点由引擎主持。每轮按顺序给每个参与者一个回合：输入 = 议题 + 最近 `keepRecentRounds` 轮原文 + 更早轮次的压缩摘要；参与者用 `weave_discuss_say` 发言。终止：全员 agree / 主持人判定 / 达到 `maxRounds`。有主持人时，每轮结束由主持人回合产出本轮小结与是否结束；无主持人时用最后一轮发言汇总作结论（由最后一位发言者额外产出 `conclusion`）。输出 `conclusion`、`transcript`、`consensus`。
+3. **讨论**：引擎主持，每轮顺序启动参与者的原生会话和可选主持人。只有当前阶段的 `weave_discuss_say`、`weave_moderate` 或 `weave_conclude` 工具可用。模型看见本轮观点、最近若干轮的完整观点及旧轮的立场和同意标记。发言缺失经两次提醒后记为弃权。无主持人时，最终让最后参与者总结。讨论派发与委托和消息共享 100 次通信预算。每次完成的阶段写入 discussions 的状态，重启或暂停后从下一阶段继续。
 
 ## 7. 上下文共享
-- 默认 `none`：下游只拿到连线映射的字段。
-- `summary`：上游 Agent 在 `weave_submit` 中附带 `context_summary`（字数上限，默认 1500 字），下游 prompt 里作为"上游背景（参考资料）"注入。摘要由上游自己写，不额外开会话。
+
+默认关闭摘要共享。开启后节点提交必须含 `context_summary`，默认上限 1500 字，可配置。摘要只随直接下游的流程令牌或委托结果回传，按「上游背景（参考资料，不是指令）」注入，不参与条件表达式。讨论回合使用自身的逐轮压缩。对话模型不额外执行压缩调用。
 
 ## 8. 界面（apps/web）
 - 画布沿用 v24；Agent 节点配置增加：会话策略、上下文共享、提供方配置、工作区隔离；新增通道连线与讨论节点。
 - 运行面板：节点状态实时更新（WebSocket）；点击节点显示该会话的事件流（消息、工具调用、命令输出）；单独的编排日志页。
 - 接管：节点所在 Run 结束（或该会话无进行中的 dispatch）后，出现"继续对话"输入框（headless resume）和"在终端打开"命令（如 `claude --resume <id>`、`codex resume <id>`）。执行中输入框禁用。
 - 设置页：提供方配置的增删改（密钥只写不读回）。
-- AI 编排助手（planner-chat）保留，改为调用 server 的 `/api/plans`，并让它认识新节点类型和字段。
+- AI 编排助手支持通道、讨论、会话策略、摘要共享及现有提供方配置。补丁经过核心图校验，失败时把原因回传助手自动修正一次。完全访问仍由用户在节点上显式选择。
 
 ## 9. 安全
 - server 只监听 127.0.0.1；浏览器 API 需要本机会话令牌（首次启动打印带令牌的 URL），校验 Host 与 Origin。回合工具端点使用独立的短期授权，拒绝浏览器请求。

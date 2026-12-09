@@ -43,25 +43,34 @@ export class AgentTools {
   }
 }
 
+export function contextIssue(node:AgentNode,summary:unknown):string {
+  if(node.shareContext!=='summary')return '';
+  const limit=node.summaryLimit??1500;
+  return typeof summary==='string'&&summary.trim()&&Array.from(summary).length<=limit
+    ?'':'请提供 1–'+limit+' 字的 context_summary。';
+}
+
 export function submit(store: Store, dispatch: DispatchRow, node: AgentNode, request: AgentRequest,
   args: Record<string,unknown>): Record<string,string> {
   const output=node.delivery==='stream'?{item:args.fields,done:args.done,cursor:args.cursor}:args.fields;
   let error: string | undefined;
   try {
-    if(args.context_summary!==undefined && (typeof args.context_summary!=='string'||args.context_summary.length>24000))throw Error('上下文摘要必须为最多 24000 字的文本。');
+    if(args.context_summary!==undefined && (typeof args.context_summary!=='string'||Array.from(args.context_summary).length>24000))throw Error('上下文摘要必须为最多 24000 字的文本。');
+    const issue=contextIssue(node,args.context_summary);
+    if(issue)throw Error(issue);
     agentOutput(node,request,output);
   } catch(cause) { error=cause instanceof Error?cause.message:String(cause); }
   store.db.prepare('INSERT INTO submissions (id,dispatch_id,payload_json,context_summary,valid,error) VALUES (?,?,?,?,?,?)')
-    .run(randomUUID(),dispatch.id,JSON.stringify(output??null),typeof args.context_summary==='string'?args.context_summary.slice(0,24000):null,error?0:1,error??null);
+    .run(randomUUID(),dispatch.id,JSON.stringify(output??null),typeof args.context_summary==='string'?error?args.context_summary.slice(0,24000):args.context_summary:null,error?0:1,error??null);
   return error ? {error} : {message:'已提交，请结束本回合。'};
 }
 
 export function latestSubmission(store: Store, id: string, after = 0) {
-  const latest=store.db.prepare('SELECT payload_json FROM submissions WHERE dispatch_id=? AND valid=1 AND rowid>? ORDER BY rowid DESC LIMIT 1')
+  const latest=store.db.prepare('SELECT payload_json,context_summary FROM submissions WHERE dispatch_id=? AND valid=1 AND rowid>? ORDER BY rowid DESC LIMIT 1')
     .get(id,after);
   const invalid=latest?undefined:store.db.prepare('SELECT error FROM submissions WHERE dispatch_id=? AND rowid>? ORDER BY rowid DESC LIMIT 1')
     .get(id,after);
-  return {output:latest?JSON.parse(String(latest.payload_json)) as Data:undefined,error:invalid?.error as string|undefined};
+  return {output:latest?JSON.parse(String(latest.payload_json)) as Data:undefined,summary:typeof latest?.context_summary==='string'?latest.context_summary:undefined,error:invalid?.error as string|undefined};
 }
 
 export function toolClient(path: string) {

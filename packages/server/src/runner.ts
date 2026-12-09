@@ -110,7 +110,7 @@ export function invocation(id: Cli, prompt: string, output: string, planning = f
 }
 
 export type PromptInput = {
-  task: string; inputs: Data; fields: Field[]; round: number; stream?: boolean; sequence?: number; cursor?: string; planning?: boolean;
+  task: string; inputs: Data; fields: Field[]; round: number; contextSummary?:string; stream?: boolean; sequence?: number; cursor?: string; planning?: boolean;
 };
 
 export function buildPrompt(body: PromptInput): string {

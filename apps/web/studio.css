@@ -103,3 +103,11 @@ dialog .providerSelect select{margin-top:0;padding-left:43px}
 .fullPermissionWarning{color:#ae2323}
 
 .sandboxPermissionHint{color:#795600;background:#fff1bd;padding:5px 8px;border-radius:5px}
+
+.discussionPort{top:78%}.discussionPort:after{background:#007f77}
+.discussionWire{stroke:#158278;stroke-width:2;stroke-dasharray:2 5}
+.discussionWire.moderator{stroke-width:3;stroke-dasharray:8 4 2 4}
+.discussionRound article{border-top:1px solid #8494b235;padding:8px 0}
+.discussionRound article p{margin:5px 0}
+.discussionPerson{display:flex;gap:6px;align-items:center}
+.discussionPerson input{width:auto}

@@ -58,9 +58,9 @@ function planRule(raw){
 }
 function changePlanNode(flow,raw){
   const p=planObject(raw,'节点'),id=planId(p.id);
-  planKeys(p,['id','type','cli','name','prompt','inputs','fields','delivery','maxReworks','joinMode','pairMode','finish','deliver'],'节点');
+  planKeys(p,['id','type','cli','name','prompt','inputs','fields','delivery','maxReworks','joinMode','pairMode','finish','deliver','permission','sessionPolicy','shareContext','summaryLimit','providerProfile','topic','topicSource','participants','moderator','maxRounds','endWhen','keepRecentRounds'],'节点');
   let n=flow.nodes.find(n=>n.id===id);
-  const kind=planChoice(p.type??n?.type,['agent','start','end','branch','join','loop'],'节点类型');
+  const kind=planChoice(p.type??n?.type,['agent','start','end','branch','join','loop','discussion'],'节点类型');
   if(n&&n.type!==kind)throw Error('已有节点 '+id+' 的类型不同，请使用新 ID');
   if(!n){
     if(kind==='agent'){
@@ -76,6 +76,26 @@ function changePlanNode(flow,raw){
     if(p.fields!==undefined)n.fields=planFields(p.fields);
     if(p.inputs!==undefined)n.inputs=planFields(p.inputs,true);
     if(p.delivery!==undefined)n.delivery=planChoice(p.delivery,['single','stream'],'输出方式');
+    if(p.permission!==undefined)n.permission=planChoice(p.permission,
+      ['read-only','workspace-write',...(n.cli==='claude'?['workspace-write-no-shell']:[]),...(n.permission==='full'?['full']:[])],'节点权限');
+    if(p.sessionPolicy!==undefined)n.sessionPolicy=planChoice(p.sessionPolicy,['fresh','run','persistent'],'会话策略');
+    if(p.shareContext!==undefined)n.shareContext=planChoice(p.shareContext,['none','summary'],'上下文共享');
+    if(p.summaryLimit!==undefined)n.summaryLimit=planCount(p.summaryLimit,'摘要长度');
+    if(n.summaryLimit!==undefined&&(!n.summaryLimit||n.summaryLimit>24000))throw Error('摘要长度须在 1–24000 字之间');
+    if(p.providerProfile!==undefined){
+      if(p.providerProfile!==''&&!providerProfiles.some(profile=>profile.id===p.providerProfile&&profile.kind===providerKindFor(n.cli)))throw Error('提供方配置不存在或与节点 CLI 不匹配');
+      n.providerProfile=p.providerProfile;
+    }
+  }
+  if(kind==='discussion'){
+    if(p.topic!==undefined)n.topic=planText(p.topic,'议题',24000);
+    if(p.topicSource!==undefined)n.topicSource=planText(p.topicSource,'议题来源',220);
+    if(p.inputs!==undefined)n.inputs=planFields(p.inputs,true);
+    if(p.participants!==undefined)n.participants=planList(p.participants,'参与者',6).map(planId);
+    if(p.moderator!==undefined)n.moderator=p.moderator?planId(p.moderator):undefined;
+    if(p.maxRounds!==undefined)n.maxRounds=planCount(p.maxRounds,'轮数');
+    if(p.keepRecentRounds!==undefined)n.keepRecentRounds=planCount(p.keepRecentRounds,'保留完整发言轮数');
+    if(p.endWhen!==undefined)n.endWhen=planChoice(p.endWhen,['consensus','moderator','maxRounds'],'结束条件');
   }
   if(kind==='loop'&&p.maxReworks!==undefined)n.maxReworks=planCount(p.maxReworks,'返工上限');
   if(kind==='join'&&p.joinMode!==undefined)n.joinMode=planChoice(p.joinMode,['all','any'],'汇合条件');
@@ -110,7 +130,7 @@ function changePlanEdge(flow,raw){
 }
 function architectureView(flow){
   const {name,goal,dispatch,limit}=flow;
-  return {name,goal,dispatch,limit,nodes:flow.nodes.map(({x,y,model,...n})=>n),edges:flow.edges};
+  return {name,goal,dispatch,limit,nodes:flow.nodes.map(({x,y,model,...n})=>n),edges:flow.edges,channels:flow.channels??[]};
 }
 function architectureStamp(flow){return JSON.stringify(architectureView(flow))}
 function validatePlan(flow,original){
@@ -152,7 +172,7 @@ function validatePlan(flow,original){
   }
 }
 function compilePlan(base,change){
-  const p=planObject(change,'流程变更'),allowed=['reset','name','goal','dispatch','limit','nodes','edges','removeNodes','removeEdges'];
+  const p=planObject(change,'流程变更'),allowed=['reset','name','goal','dispatch','limit','nodes','edges','removeNodes','removeEdges','channels','removeChannels'];
   planKeys(p,allowed,'流程');
   const reset=planFlag(p.reset,false),next=structuredClone(base);
   if(reset){next.nodes=[];next.edges=[];next.channels=[];next.material='';next.name='新协作流程';next.goal='完成流程并交付结果。';next.limit=60;next.dispatch='pipeline';next.template='cli-chat'}
@@ -174,6 +194,18 @@ function compilePlan(base,change){
   const ns=planList(p.nodes??[],'步骤',180),es=planList(p.edges??[],'连线',550);
   if(new Set(ns.map(n=>n.id)).size!==ns.length||new Set(es.map(e=>e.from+'>'+e.to)).size!==es.length)throw Error('一次修改中出现重复节点或连线');
   ns.forEach(n=>changePlanNode(next,n));es.forEach(e=>changePlanEdge(next,e));
+  next.channels??=[];
+  for(const id of planList(p.removeChannels??[],'移除通道',550).map(planId))
+    next.channels=next.channels.filter(channel=>channel.id!==id);
+  for(const raw of planList(p.channels??[],'通道',550)){
+    const channel=planObject(raw,'通道');
+    planKeys(channel,['id','from','to','kinds','maxCalls'],'通道');
+    const id=planId(channel.id), old=next.channels.find(item=>item.id===id), values={...old,...channel};
+    Object.assign(old??(next.channels[next.channels.length]={}),{
+      id,from:planId(values.from),to:planId(values.to),kinds:planList(values.kinds,'通道类型',2).map(kind=>planChoice(kind,['delegate','message'],'通道类型')),
+      maxCalls:planCount(values.maxCalls,'通道调用上限'),
+    });
+  }
   validatePlan(next,reset?null:base);
   const structure=g=>JSON.stringify([g.nodes.map(n=>n.id),g.edges.map(e=>[e.from,e.to])]);
   if(reset||structure(base)!==structure(next))arrange(next);

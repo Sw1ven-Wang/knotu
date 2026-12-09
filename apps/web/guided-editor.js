@@ -1,4 +1,5 @@
 function editNode(n){
+  if(n?.type==='discussion')return openDiscussion(n);
   if(n?.type==='agent')return openNodeSession(n);
   if(running||!n)return;
   const meta=appearance(n);
@@ -131,3 +132,61 @@ function connectNodes(a,b){
   rememberDesign();const e=edge(a.id,b.id);graph.edges.push(e);save();draw();editEdge(e);
 }
 
+
+
+function openDiscussion(node){
+ const rows=$('#discussionHistory');
+ if(rows?.dataset.node===node.id){paintDiscussion(node);return}
+ openDialog('讨论 · '+esc(node.name),'<div id="discussionHistory" data-node="'+esc(node.id)+'"></div>'+
+   '<footer><button type="button" id="editDiscussion" '+(running?'disabled':'')+'>编辑讨论</button></footer>');
+ $('#editDiscussion').onclick=()=>editDiscussion(node);
+ paintDiscussion(node);
+}
+function paintDiscussion(node){
+ const container=$('#discussionHistory');
+ if(!container||container.dataset.node!==node.id)return;
+ const runs=(currentRun?.discussions??[]).filter(item=>item.nodeId===node.id);
+ if(!runs.length){container.innerHTML='<p>运行后在这里查看各轮发言。</p>';return}
+ const open=new Set([...container.querySelectorAll('details[open]')].map(detail=>detail.dataset.speech));
+ container.innerHTML=runs.map(item=>{
+  const state=item.state, rounds=Array.from({length:state.round},(_,index)=>index+1);
+  return rounds.map(round=>'<section class="discussionRound"><h3>第 '+round+' 轮</h3>'+
+    state.transcript.filter(speech=>speech.round===round).map(speech=>{
+     const id=item.id+':'+round+':'+speech.node;
+     return '<article><b>'+esc(find(speech.node)?.name||speech.node)+'</b> <small>'+ (speech.abstained?'弃权':speech.agree?'同意':'有分歧')+
+      '</small><p><strong>'+esc(speech.position)+'</strong></p>'+
+      (speech.reasoning?'<details data-speech="'+esc(id)+'" '+(open.has(id)?'open':'')+'><summary>理由</summary><p>'+esc(speech.reasoning)+'</p></details>':'')+'</article>';
+    }).join('')+state.briefings.filter(brief=>brief.round===round).map(brief=>'<p><b>主持人小结</b> '+esc(brief.summary)+'</p>').join('')+
+    '</section>').join('')+(state.conclusion?'<h3>最终结论</h3><p>'+esc(state.conclusion)+'</p>':'');
+ }).join('');
+}
+function editDiscussion(node){
+ const agents=graph.nodes.filter(isTaskNode);
+ const people=agents.map(agent=>'<label class="discussionPerson"><input type="checkbox" name="person_'+esc(agent.id)+'" '+
+   (node.participants.includes(agent.id)?'checked':'')+'> '+esc(agent.name)+'</label>').join('');
+ const topics={'':'直接填写议题',...Object.fromEntries([...inputSources(node)].filter(([,field])=>field.type==='string')
+   .map(([source,field])=>[source,field.label]))};
+ form('编辑讨论',field('name','名称',node.name)+area('topic','议题',node.topic??'')+
+  select('topicSource','议题来源',topics,node.topicSource??'')+'<fieldset><legend>参与者（2–6 位）</legend>'+people+'</fieldset>'+
+  select('moderator','主持人',{'':'无',...Object.fromEntries(agents.map(agent=>[agent.id,agent.name]))},node.moderator??'')+
+  field('maxRounds','最多讨论轮数',node.maxRounds,'number')+
+  field('keepRecentRounds','保留完整发言的轮数',node.keepRecentRounds??1,'number')+
+  select('endWhen','结束条件',{consensus:'本轮全员同意',moderator:'主持人决定',maxRounds:'达到最大轮数'},node.endWhen)+
+  '<details><summary>背景输入</summary>'+inputPickerMarkup+'</details><p id="discussionIssue" role="alert"></p>',
+  values=>{
+   const participants=agents.filter(agent=>values['person_'+agent.id]!==undefined).map(agent=>agent.id);
+   const maxRounds=Number(values.maxRounds),keepRecentRounds=Number(values.keepRecentRounds);
+   if(!values.name.trim()||!values.topic.trim()&&!values.topicSource||participants.length<2||participants.length>6||
+     participants.includes(values.moderator)||values.endWhen==='moderator'&&!values.moderator||
+     !Number.isInteger(maxRounds)||maxRounds<1||maxRounds>10||!Number.isInteger(keepRecentRounds)||keepRecentRounds<0||keepRecentRounds>10){
+    $('#discussionIssue').textContent='请检查名称、议题、参与者、主持人和轮数。';return false;
+   }
+   const inputs=readBackground();if(!inputs)return false;
+   Object.assign(node,{name:values.name.trim(),topic:values.topic.trim(),topicSource:values.topicSource||undefined,
+    participants,moderator:values.moderator||undefined,maxRounds,keepRecentRounds,endWhen:values.endWhen,inputs});
+  },()=>{
+   graph.nodes=graph.nodes.filter(other=>other!==node);
+   graph.edges=graph.edges.filter(edge=>edge.from!==node.id&&edge.to!==node.id);
+  });
+ const readBackground=mountInputPicker(node);
+}

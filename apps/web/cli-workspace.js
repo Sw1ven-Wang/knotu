@@ -25,9 +25,18 @@ function editCliStep(n){
     '<small id="sessionPolicyHint">每次新建会开启独立会话。运行内复用延续本次运行的上下文，跨运行复用保留该节点的会话。</small>'+
     select('resumeFailure','续接失败时',{fail:'暂停并报告失败',fresh:'会话找不到时新建会话'},n.resumeFailure||'fail')+
     select('providerProfile','提供方配置',{'':'使用 CLI 本机登录'},'')+'<small>切换提供方或模型会新建会话。</small>'+field('model','模型 ID（可选）',n.model||'')+'</details>'+'<label>本步任务<textarea name="task" maxlength="24000" required>'+esc(n.prompt)+'</textarea></label>'+
+    '<details class="settingsDetails"><summary>上下文共享</summary>'+
+    select('shareContext','共享方式',{none:'关闭',summary:'共享摘要'},n.shareContext||'none')+
+    field('summaryLimit','摘要字数上限',n.summaryLimit??1500,'number')+'<small>摘要随直接下游或委托结果传递，会占用接收方的上下文额度。</small></details>'+
     '<details class="settingsDetails" id="cliInputs"><summary>输入来源 · '+(n.inputs||[]).length+' 项</summary>'+inputPickerMarkup+'</details>'+outputFieldsMarkup+
     '<details class="settingsDetails"><summary>执行与交接</summary>'+select('delivery','输出方式',{single:'单次交付',stream:'逐项交付 · 每项完成即传给下游'},n.delivery||'single')+'</details>'+nextStepOptions(n)+'<p class="checkMessage" id="cliEditIssue" role="alert"></p>';
-  form('编辑 CLI 步骤',body,values=>apply(values),()=>{graph.nodes=graph.nodes.filter(p=>p!==n);graph.edges=graph.edges.filter(e=>e.to!==n.id&&e.from!==n.id);graph.channels=(graph.channels||[]).filter(c=>c.to!==n.id&&c.from!==n.id)});
+  form('编辑 CLI 步骤',body,values=>apply(values),()=>{
+    if(graph.nodes.some(node=>node.type==='discussion'&&(node.participants.includes(n.id)||node.moderator===n.id))){
+      report('请先从讨论中移除此 Agent。');return false;
+    }
+    graph.nodes=graph.nodes.filter(p=>p!==n);graph.edges=graph.edges.filter(e=>e.to!==n.id&&e.from!==n.id);
+    graph.channels=(graph.channels||[]).filter(c=>c.to!==n.id&&c.from!==n.id);
+  });
   const inputs=mountInputPicker(n),outputs=mountOutputFields(n),controls=dlg.querySelector('form').elements;
   function updateAgentCapabilities(provider=n.providerProfile){
     const cli=controls.cli.value, caps=cliHost?.capabilities?.[cli];
@@ -63,7 +72,9 @@ function editCliStep(n){
     if(!cliTools[v.cli]||!v.name.trim()||!v.task.trim()){$('#cliEditIssue').textContent='请选择 CLI，并填写步骤名称和本步任务。';return false}
     const declared=inputs();if(!declared){$('#cliInputs').open=true;return false}
     const fields=outputs();if(!fields)return false;
-    return applyNodeChanges(n,{cli:v.cli,name:v.name.trim(),prompt:v.task.trim(),delivery:v.delivery,permission:v.permission,sessionPolicy:v.sessionPolicy||'fresh',resumeFailure:v.resumeFailure||'fail',providerProfile:v.providerProfile||'',model:v.model.trim(),inputs:declared,fields});
+    const summaryLimit=Number(v.summaryLimit);
+    if(!Number.isInteger(summaryLimit)||summaryLimit<1||summaryLimit>24000){$('#cliEditIssue').textContent='摘要字数上限须在 1–24000 之间。';return false}
+    return applyNodeChanges(n,{shareContext:v.shareContext,summaryLimit,cli:v.cli,name:v.name.trim(),prompt:v.task.trim(),delivery:v.delivery,permission:v.permission,sessionPolicy:v.sessionPolicy||'fresh',resumeFailure:v.resumeFailure||'fail',providerProfile:v.providerProfile||'',model:v.model.trim(),inputs:declared,fields});
   }
   if($('#connectStep'))$('#connectStep').onclick=()=>{const v=Object.fromEntries(new FormData(dlg.querySelector('form')));if(apply(v)){save();connectNodes(n,find(v.connectTo))}};
 }
@@ -72,7 +83,7 @@ function cliStepLibrary(edgeId,preferred){
   const initial=edges.find(e=>e.id===edgeId)||defaultInsertion(edges);
   const locations=Object.fromEntries(edges.map(e=>[e.id,find(e.from).name+' → '+find(e.to).name]));
   const picks=Object.entries(cliTools).map(([k,t])=>pickButton(k,{...cliBadge(k),action:t.command})).join('');
-  const controls=['branch','join','loop','end'].map(k=>pickButton(k,controlRoles[k])).join('');
+  const controls=['branch','join','loop','end','discussion'].map(k=>pickButton(k,controlRoles[k])).join('');
   openDialog('添加步骤','<h3>执行工具</h3><div class="pickGrid cliPicks">'+picks+'</div><details class="settingsDetails"><summary>流程控制</summary><div class="pickGrid">'+controls+'</div></details>'+
     select('insertion','放置位置',{...locations,'detached':'单独放置到画布'},initial?.id||'detached')+'<footer><span class="grow"></span><button class="dark" id="insertStep">添加到流程</button></footer>');
   let chosen=cliTools[preferred]?preferred:'codex';
@@ -82,6 +93,11 @@ function cliStepLibrary(edgeId,preferred){
   paint();
   $('#insertStep').onclick=()=>{
     const n=cliTools[chosen]?cliStep(chosen):control(chosen);
+    if(chosen==='discussion'){
+      const agents=graph.nodes.filter(isTaskNode);
+      if(agents.length<2){report('请先在画布上添加至少两个 Agent。');return}
+      n.participants=agents.slice(0,2).map(agent=>agent.id);
+    }
     if(menu.value==='detached')placeSingle(n);
     else if(['end','loop'].includes(chosen)){menu.value='detached';return}
     else if(!insertSteps(graph.edges.find(e=>e.id===menu.value),n))return;

@@ -33,6 +33,11 @@ function applyRun(run,show=false){
  view.classList.toggle('running',running);
  if(changed||show){shell();window.dispatchEvent(new Event('weave:session-refresh'))}
  report(label);draw();
+ const discussion=$('#discussionHistory');
+ if(discussion&&find(discussion.dataset.node)){
+  paintDiscussion(find(discussion.dataset.node));
+  $('#editDiscussion').disabled=running;
+ }
  const steps=$('#progressSteps');if(steps)steps.innerHTML=progressView();
 }
 async function changeRun(path,payload){

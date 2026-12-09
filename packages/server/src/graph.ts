@@ -43,7 +43,7 @@ export function graphFrom(raw: unknown): Graph {
   for (const rawNode of graph.nodes) {
     const node = asObject(rawNode);
     requireShape(id(node.id) && text(node.name, 100) && String(node.name).trim() &&
-      typeof node.type === 'string' && ['agent', 'start', 'end', 'branch', 'join', 'loop'].includes(node.type) &&
+      typeof node.type === 'string' && ['agent', 'start', 'end', 'branch', 'join', 'loop','discussion'].includes(node.type) &&
       optional(node.x, value => Number.isFinite(value)) && optional(node.y, value => Number.isFinite(value)), '节点格式无效。');
     if (node.type === 'agent') {
       requireShape(typeof node.cli === 'string' && ['codex', 'claude', 'antigravity', ''].includes(node.cli) &&
@@ -51,10 +51,19 @@ export function graphFrom(raw: unknown): Graph {
       requireShape(optional(node.sessionPolicy, value => typeof value==='string' && ['fresh','run','persistent'].includes(value)) &&
         optional(node.resumeFailure, value => value === 'fail' || value === 'fresh') &&
         optional(node.providerProfile, value => typeof value === 'string' && (value === '' || id(value))) &&
-        optional(node.model, validModelId) &&
+        optional(node.model, validModelId) && optional(node.shareContext,value=>value==='none'||value==='summary') &&
+        optional(node.summaryLimit,value=>count(value)&&Number(value)>0&&Number(value)<=24000) &&
         optional(node.permission, value=>value==='read-only'||value==='workspace-write'||value==='full'||value==='workspace-write-no-shell'&&node.cli==='claude'), '会话策略或提供方配置无效。');
       if (node.fields !== undefined) { fields(node.fields); requireShape((node.fields as unknown[]).length, '至少声明一个交付字段。'); }
       if (node.inputs !== undefined) fields(node.inputs, true);
+    }
+    if(node.type==='discussion'){
+      requireShape(Array.isArray(node.participants)&&node.participants.every(id)&&optional(node.moderator,id)&&
+        optional(node.topic,value=>text(value,24000))&&optional(node.topicSource,value=>text(value,220))&&
+        optional(node.keepRecentRounds,count)&&optional(node.maxRounds,count),'讨论配置无效。');
+      node.maxRounds??=3;
+      node.endWhen??='consensus';
+      if(node.inputs!==undefined)fields(node.inputs,true);
     }
     if (node.type === 'join') requireShape(optional(node.joinMode, value => value === 'all' || value === 'any') &&
       optional(node.pairMode, value => value === 'task' || value === 'arrival'), '汇合格式无效。');

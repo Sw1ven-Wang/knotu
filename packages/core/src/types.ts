@@ -9,7 +9,7 @@ export type Permission = 'read-only' | 'workspace-write' | 'workspace-write-no-s
 export type AgentNode = NodeBase & {
   type: 'agent'; cli: Cli; permission?: Permission; prompt: string; fields?: Field[]; inputs?: Input[];
   delivery?: 'single' | 'stream'; providerProfile?: string; model?: string;
-  sessionPolicy?: 'fresh' | 'run' | 'persistent'; shareContext?: 'none' | 'summary';
+  sessionPolicy?: 'fresh' | 'run' | 'persistent'; shareContext?: 'none' | 'summary'; summaryLimit?: number;
   resumeFailure?: 'fail' | 'fresh';
   workspace?: 'shared' | 'worktree';
 };
@@ -20,7 +20,7 @@ export type ControlNode = NodeBase & (
   { type: 'end'; deliver?: string; finish?: 'all' | 'first' }
 );
 export type DiscussionNode = NodeBase & {
-  type: 'discussion'; participants: string[]; moderator?: string; topicSource: string;
+  type: 'discussion'; participants: string[]; moderator?: string; topic?: string; topicSource?: string; inputs?: Input[];
   maxRounds: number; endWhen: 'consensus' | 'moderator' | 'maxRounds'; keepRecentRounds?: number;
 };
 export type Node = AgentNode | ControlNode | DiscussionNode;
@@ -48,7 +48,7 @@ export type Message = { from?: string; fromName?: string; to?: string; edge?: st
 export type Token = {
   uid: string; id: string; taskId: string; round: number; state: Data;
   version: Record<string, number>; message: Message; parts?: Message[];
-  loopCounts?: Record<string, number>; score?: number; sequence?: number; cursor?: string;
+  contextSummary?: string; loopCounts?: Record<string, number>; score?: number; sequence?: number; cursor?: string;
 };
 export type RunState = {
   goal: string; material: string; queue: Token[]; running: string[];
@@ -56,7 +56,7 @@ export type RunState = {
   count: number; revision: number; nextId: number; goalReached: boolean;
   failure?: string; failedNode?: string;
 };
-export type AgentRequest = { round: number; inputs: Data; sequence?: number; cursor?: string };
+export type AgentRequest = { round: number; inputs: Data; sequence?: number; cursor?: string; contextSummary?: string };
 export type RunLog = { title: string; output: string; nodeId?: string; round?: number;
   routes?: { id: string; taken: boolean; condition: string }[] };
 export type Issue = { code: string; message: string; nodeId?: string; edgeId?: string };

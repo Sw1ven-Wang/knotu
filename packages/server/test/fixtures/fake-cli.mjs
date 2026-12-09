@@ -53,6 +53,16 @@ const data = Object.fromEntries(Object.entries(fields).map(([name, field]) => [n
     field.type === 'number' ? 85 : field.type === 'boolean' ? round > 1 :
     field.type === 'array' ? [task] : field.type === 'object' ? {} : task + ':' + round + ':' + sequence + ':' + name,
 ]));
+if(planning&&inputs.request==='[planner-discussion]'){
+ const member=id=>({id,type:'agent',name:id,cli:'codex',prompt:'[node='+id+']',inputs:[],fields:[{name:'result',type:'string'}],
+   permission:'read-only',sessionPolicy:'run',shareContext:'none'});
+ data.reply='已设计讨论';
+ data.change={reset:true,name:'讨论补丁',goal:'交付结论',nodes:[
+   {id:'start',type:'start'},member('a'),member('b'),
+   {id:'talk',type:'discussion',topic:'交换观点',participants:['a','b'],maxRounds:2,endWhen:'consensus'},
+   {id:'end',type:'end',deliver:'talk.conclusion'},
+ ],edges:[{from:'start',to:'talk'},{from:'talk',to:'end'}],channels:[{id:'a-b',from:'a',to:'b',kinds:['message'],maxCalls:2}]};
+}
 if(prompt.includes('[env]')){
  const names=['ORCA_AGENT_SESSION_ID','ORCA_AGENT_SESSION_SPAWN_TOKEN','CLAUDECODE','CLAUDE_CODE_SESSION_ID','CODEX_THREAD_ID'];
  if(names.some(name=>name in process.env))throw Error('inherited parent session environment');
@@ -84,7 +94,25 @@ const codexSetting = key => {
 };
 const config = format==='codex' && codexSetting('command') ? {command:codexSetting('command'),args:codexSetting('args')}
  : format==='claude' && value('--mcp-config') && !planning ? JSON.parse(await readFile(value('--mcp-config'),'utf8')).mcpServers.weave : undefined;
-if(config&&!free&&!planning&&!prompt.includes('[invalid]')){
+const phase=prompt.match(/当前阶段 (weave_discuss_say|weave_moderate|weave_conclude)/)?.[1];
+if(phase==='weave_discuss_say')Object.assign(data,{position:'立场 '+task,reasoning:'详细理由 '+task,agree:!prompt.includes('[disagree]')});
+if(phase==='weave_moderate')Object.assign(data,{round_summary:'主持小结',decision:prompt.includes('[stop]')?'stop':'continue',...(prompt.includes('[stop]')?{conclusion:'主持结论'}:{})});
+if(phase==='weave_conclude')Object.assign(data,{conclusion:'总结结论'});
+if(config&&phase&&!prompt.includes('[abstain]')){
+ const client=new Client({name:'weave-discussion-fake',version:'1'});
+ try{
+  await client.connect(new StdioClientTransport(config));
+  const tools=await client.listTools();
+  if(tools.tools.length!==1||tools.tools[0].name!==phase)throw Error('unexpected discussion tools');
+  if(phase==='weave_discuss_say'&&prompt.includes('[oversize]')){
+   const invalid=await client.callTool({name:phase,arguments:{...data,position:'a'.repeat(301)}});
+   if(!invalid.isError)throw Error('oversize speech accepted');
+  }
+  const result=await client.callTool({name:phase,arguments:data});
+  if(result.isError)throw Error(JSON.stringify(result.content));
+ }finally{await client.close();}
+}
+if(config&&!phase&&!free&&!planning&&!prompt.includes('[invalid]')){
  const client=new Client({name:'weave-fake-cli',version:'1'});
  try{
   await client.connect(new StdioClientTransport(config));
@@ -106,9 +134,10 @@ if(config&&!free&&!planning&&!prompt.includes('[invalid]')){
   const waitForDelegates=actions.some(action=>action.name==='weave_delegate'&&!action.expectError&&Boolean(action.afterDelegation)===afterDelegation);
   if(!messageTurn&&!waitForDelegates&&(!prompt.includes('[remind]')||prompt.includes('提交提醒'))){
    const assignment=prompt.match(/委托任务 ([a-f0-9-]+)/)?.[1];
+   const summary=prompt.includes('必须提供 context_summary')?{context_summary:'短摘要 '+task}:{};
    const result=prompt.includes('[reply]')&&assignment
-     ? await client.callTool({name:'weave_reply',arguments:{delegation_id:assignment,result:data}})
-     : await client.callTool({name:'weave_submit',arguments:{fields:data,done:output.done,cursor:output.cursor}});
+     ? await client.callTool({name:'weave_reply',arguments:{delegation_id:assignment,result:data,...summary}})
+     : await client.callTool({name:'weave_submit',arguments:{fields:data,done:output.done,cursor:output.cursor,...summary}});
    if(result.isError)throw Error(JSON.stringify(result.content));
   }
  }finally{await client.close();}

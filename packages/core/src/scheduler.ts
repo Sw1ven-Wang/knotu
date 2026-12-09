@@ -4,6 +4,7 @@ import type { AgentNode, AgentRequest, Data, Graph, Json, Node, RunLog, RunState
 
 export type Prepared =
   | { kind: 'agent'; node: AgentNode; request: AgentRequest }
+  | { kind: 'discussion'; node: Extract<Node,{type:'discussion'}>; request: AgentRequest }
   | { kind: 'control'; node: Node; data: Data };
 
 export function createRun(graph: Graph, task: { goal: string; material?: string } = graph): RunState {
@@ -68,10 +69,11 @@ function tokenContext(token: Token, node: Node) {
 
 export function prepare(graph: Graph, state: RunState, token: Token): Prepared {
   const node = getNode(graph, token.id), { round, incoming, variables } = tokenContext(token, node);
-  if (node.type === 'discussion') throw Error('讨论节点当前不可运行');
+  if(node.type==='discussion')return {kind:'discussion',node,request:{round,inputs:readInputs(graph,node,variables,round,graph.edges.find(edge=>edge.id===token.message.edge))}};
   if (node.type === 'agent') {
     const edge = graph.edges.find(edge => edge.id === token.message.edge);
     const request: AgentRequest = { round, inputs: readInputs(graph, node, variables, round, edge) };
+    if(token.contextSummary)request.contextSummary=token.contextSummary;
     if (node.delivery === 'stream') {
       request.sequence = token.sequence ?? 1;
       request.cursor = token.cursor ?? '';
@@ -161,14 +163,14 @@ function reservedToken(state: RunState, uid: string): Token | undefined {
 }
 
 /** Persist a reservation before I/O and serialize completions against the latest state. */
-export function commit(graph: Graph, previous: RunState, uid: string, raw?: unknown): Transition {
+export function commit(graph: Graph, previous: RunState, uid: string, raw?: unknown, contextSummary?: string): Transition {
   const token = reservedToken(previous, uid);
   if (!token) return { state: previous, log: [], applied: false };
   const prepared = prepare(graph, previous, token), node = prepared.node;
   const { round, incoming, loopCounts, variables } = tokenContext(token, node);
-  const result = prepared.kind === 'agent' ? agentOutput(prepared.node, prepared.request, raw) : { data: prepared.data };
+  const result = prepared.kind === 'agent' ? agentOutput(prepared.node, prepared.request, raw) : { data: prepared.kind==='discussion'?raw as Data:prepared.data };
   const { data, cursor } = result;
-  const issue = prepared.kind === 'control' && protocolError(node, data);
+  const issue = prepared.kind !== 'agent' && protocolError(node, data);
   if (issue) throw Error(issue);
 
   const stream = node.type === 'agent' && node.delivery === 'stream', sequence = token.sequence ?? 1;
@@ -197,7 +199,7 @@ export function commit(graph: Graph, previous: RunState, uid: string, raw?: unkn
     const message = envelope(graph, edge, { round, ...data }), target = getNode(graph, edge.to);
     log.push({ title: node.name + ' → ' + target.name, output: JSON.stringify(message, null, 2) });
     enqueue(graph, state, target, { uid: String(++state.nextId), taskId, id: target.id, round,
-      state: variables, version, loopCounts, message, ...(typeof data.score === "number" && Number.isFinite(data.score) ? { score: data.score } : {}) });
+      state: variables, version, loopCounts, message, ...(contextSummary?{contextSummary}:{}), ...(typeof data.score === "number" && Number.isFinite(data.score) ? { score: data.score } : {}) });
   }
   if (cursor !== undefined) state.queue.unshift({ ...token, uid: String(++state.nextId), sequence: sequence + 1, cursor });
   if (node.type === 'end' && node.finish === 'first') {

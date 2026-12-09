@@ -132,6 +132,7 @@ async function current(graph: Graph): Promise<{ logs: RunLog[]; outputs: string[
   async function execute(token: Token) {
     const next = prepare(graph, state, token);
     if (next.kind === 'control') return { token };
+    if (next.kind === 'discussion') throw Error('Unexpected discussion in legacy fixture');
     requests.push({ id: token.id, request: structuredClone(next.request) });
     return { token, raw: await fakeAgent(next.node, next.request) };
   }

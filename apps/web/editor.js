@@ -109,6 +109,15 @@ function draw(){
   tags.insertAdjacentHTML('beforeend','<button class="tag channelTag" data-channel="'+esc(channel.id)+'" style="left:'+
    ((x+X)/2)+'px;top:'+((y+Y)/2+18)+'px">'+(channel.kinds.map(k=>k==='delegate'?'委托':'消息').join(' / '))+'</button>');
  }
+ for(const discussion of graph.nodes.filter(node=>node.type==='discussion')){
+  const a=boxes.get(discussion.id);
+  for(const id of [...discussion.participants,discussion.moderator]){
+   const b=boxes.get(id);if(!b)continue;
+   const x=a.x+a.width,y=a.y+a.height*.78,X=b.x,Y=b.y+b.height*.78;
+   const path='M '+x+' '+y+' C '+(x+55)+' '+y+' '+(X-55)+' '+Y+' '+X+' '+Y;
+   wires.insertAdjacentHTML('beforeend','<path class="discussionWire '+(id===discussion.moderator?'moderator':'')+'" d="'+path+'" fill="none"/>');
+  }
+ }
 }
 function point(e){let r=view.getBoundingClientRect();return {x:(e.clientX-r.x+view.scrollLeft-pan.x)/(zoom*layoutScale.x),y:(e.clientY-r.y+view.scrollTop-pan.y)/(zoom*layoutScale.y)}}
 document.onpointerdown=e=>{
@@ -141,7 +150,7 @@ document.onpointermove=e=>{
    }
    Object.assign(floating.style,{left:e.clientX+4+'px',top:e.clientY+4+'px'});
  }
- else if(drag.wire){$('#draft')?.remove();const box=canvasBox(drag.n);wires.insertAdjacentHTML('beforeend','<path id=draft fill="none" stroke-dasharray="4 4" d="M '+(box.x+box.width)+' '+(box.y+box.height*(drag.wire.classList.contains('channelPort') ? .78 : .5))+' L '+p.x*layoutScale.x+' '+p.y*layoutScale.y+'"/>')}
+ else if(drag.wire){$('#draft')?.remove();const box=canvasBox(drag.n);wires.insertAdjacentHTML('beforeend','<path id=draft fill="none" stroke-dasharray="4 4" d="M '+(box.x+box.width)+' '+(box.y+box.height*(drag.wire.matches('.channelPort,.discussionPort') ? .78 : .5))+' L '+p.x*layoutScale.x+' '+p.y*layoutScale.y+'"/>')}
  else if(drag.n){drag.n.x=drag.origin.x+dx/(zoom*layoutScale.x);drag.n.y=drag.origin.y+dy/(zoom*layoutScale.y);draw()}
  else{pan={x:drag.pan.x+dx,y:drag.pan.y+dy};transform()}
 }
@@ -150,7 +159,11 @@ document.onpointerup=e=>{if(drag?.pointerId!==e.pointerId)return;let d=drag;clea
  if(d.chip){const hit=document.elementFromPoint(e.clientX,e.clientY);if(!d.moved||view.contains(hit)||$('#stepList').contains(hit))paletteAction(d.chip,point(e),hit)}
  else if(d.wire){let target=document.elementFromPoint(e.clientX,e.clientY)?.closest('.node');if(target){
    const other=find(target.dataset.id);
-   if(d.wire.classList.contains('channelPort')){
+   if(d.wire.classList.contains('discussionPort')){
+    if(isTaskNode(other)&&other.id!==d.n.moderator&&!d.n.participants.includes(other.id)&&d.n.participants.length<6){
+     rememberDesign();d.n.participants.push(other.id);save();draw();
+    }
+   }else if(d.wire.classList.contains('channelPort')){
     if(isTaskNode(other)&&other!==d.n)editChannel((graph.channels||[]).find(c=>c.from===d.n.id&&c.to===other.id)||
       {id:key(),from:d.n.id,to:other.id,kinds:['delegate'],maxCalls:3},true);
    }else connectNodes(d.n,other);

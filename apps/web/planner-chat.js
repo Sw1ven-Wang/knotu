@@ -3,12 +3,14 @@ const plannerInstructions=[
   '根据这一次的目标自行设计分工、节点、字段和走向。用户给出具体示例并请你搭建时直接建图；明确要求解释时只回答问题。多人共用同一种 CLI 时，为不同职责创建独立节点，尊重用户指定的工具。',
   '有复审环节时，由复审模型根据实际成果和标准判定。返工者必须收到上一版成果、供核对的配套材料和具体意见，为这些输入分别用发布的变量绑定 first:false、rework:true。复审者只作判断时，其交付字段是判断和意见，不重写或复制成果。通过分支的 end.deliver 直接选原生产者本轮的 节点ID.字段名（允许祖先节点），保留已通过的原件。未指定外部目的地时，交付到 Weave 的结果面板。',
   '回复 JSON {"reply":"简短说明实际变更，或一个具体的澄清问题","change":{...}}。用户提问时可以只解释或澄清，此时 change 必须为 {}。目标清楚时直接构建可运行架构。可编排的执行工具为 codex、antigravity、claude（它们是 CLI）。若未指定工具，优先使用 installed 中的 CLI。每步根据用户任务定义输入、指令和具名交付字段。',
-  'change 是补丁。修改当前画布时仅包含有变化的属性、节点或边，沿用 current 中已有 ID（包括 UUID），保持其他编辑。面对只有开始与结束的空白画布，或应要求新建流程，使用 reset:true 并给出 name、goal、完整 nodes 和 edges。可选顶层键只有 reset,name,goal,dispatch(pipeline/serial),limit,nodes,edges,removeNodes:[id],removeEdges:[{from,to}]。新增节点 ID 用简短的英文字母、数字和下划线。不要返回坐标。',
-  '节点类型 start/agent/branch/join/loop/end。每个新 CLI 节点必须给出 id,type:"agent",cli,name,prompt,inputs,fields。prompt 写独立职责和判断标准。需要读取当次任务输入的节点要绑定 var.material 或由上游转交该内容。至少一个交付字段。fields:[{name,type,note,publish?}]，类型为 string/number/boolean/array/object。inputs:[{name,type,source,first:true,rework:true}]，first 和 rework 表示各轮是否必填。字段列表一旦提供便完整替换。可用 delivery:"stream" 逐项交付，默认 single。',
+  'change 是补丁。修改当前画布时仅包含有变化的属性、节点或边，沿用 current 中已有 ID（包括 UUID），保持其他编辑。面对只有开始与结束的空白画布，或应要求新建流程，使用 reset:true 并给出 name、goal、完整 nodes 和 edges。可选顶层键只有 reset,name,goal,dispatch(pipeline/serial),limit,nodes,edges,channels,removeChannels:[id],removeNodes:[id],removeEdges:[{from,to}]。新增节点 ID 用简短的英文字母、数字和下划线。不要返回坐标。',
+  '节点类型 start/agent/branch/join/loop/discussion/end。每个新 CLI 节点必须给出 id,type:"agent",cli,name,prompt,inputs,fields。prompt 写独立职责和判断标准。需要读取当次任务输入的节点要绑定 var.material 或由上游转交该内容。至少一个交付字段。fields:[{name,type,note,publish?}]，类型为 string/number/boolean/array/object。inputs:[{name,type,source,first:true,rework:true}]，first 和 rework 表示各轮是否必填。字段列表一旦提供便完整替换。可用 delivery:"stream" 逐项交付，默认 single。',
+  '指导者委托使用 channels:[{id,from,to,kinds:["delegate"],maxCalls:3}]，指导者明确调用 weave_delegate 与 weave_submit。只接受委托的节点可不接流程连线。多 Agent 讨论用 discussion 节点，配置 topic 或 topicSource、participants（2–6 个 Agent ID）、可选非参与者 moderator、maxRounds（默认 3，最大 10）、endWhen（consensus、moderator 或 maxRounds）、keepRecentRounds。输出 conclusion:string、rounds:number、consensus:boolean、transcript:array。参与者和主持人可不接流程连线。',
+  'Agent 节点可配置 permission（read-only 或 workspace-write）、sessionPolicy（fresh、run、persistent）、shareContext（none、summary）、summaryLimit、providerProfile（只使用已存在的配置 ID）。',
   '每条输入来源只能用直接上游已声明的 节点ID.字段名 或工作流变量。内置变量 var.goal:string、var.material:string、var.round:number、var.incoming:object。输出可用 publish 设置唯一的工作流变量名（不含 var. 前缀），再通过 var.变量名 传给后续或返工轮。首轮收不到的反馈、上一版应 first:false。start 的输出为 output:string、score:number、round:number。join 另外输出 messages:array。loop 另外输出 received:object。控制节点使用固定输出，不声明 fields。',
   '连线用 {from,to}，默认始终通过。可用 when:{op:"equals",field:"approved",value:"true"} 或分别指定 first 和 rework 两个条件对象。可选 op 为 always/never/equals/gte/lt/contains/round/custom。自定义条件例 {op:"custom",expr:"out.score >= 80 && out.approved == true"}。比较字段一定来自该连线起点已声明的字段。inputMap 可选，形如 {"下游已声明的输入名":"这个上游的同类型字段名"}。',
   '边的多对多字段映射用 fieldMap:{outputs:["题目","答案"],inputs:["审核材料"],links:[{source:"题目",target:"审核材料"},{source:"答案",target:"审核材料"}]}。两端必须是已声明的字段。多个来源按 outputs 顺序传递，文本分段拼接，对象按字段名收集，数组收集各项。数字 reducers 可选 sum/min/max/mean，布尔可选 all/any。修改现有 fieldMap 时保留其余连线。控制节点的输入保存在 fieldMap.messageFields，形如 [{name:"output",type:"string"}]。',
-  '只保留一个 start，至少一个 end。可用 end.deliver="上游ID.字段名"。所有节点都从开始可达并有通往交付的路径。并行使用 branch 和 join（joinMode all 或 any），汇总任务从 join.messages 收两路结果。返工必须经过 type:"loop" 的节点；maxReworks 为非负整数，0 表示不限制返工轮数。检查者输出 approved:boolean、feedback:string 并保留成果；通过接 end，未通过接 loop，loop 连回工作者。整个流程的总步数上限默认 60。',
+  '只保留一个 start，至少一个 end。可用 end.deliver="上游ID.字段名"。普通流程节点从开始可达并有通往交付的路径。并行使用 branch 和 join（joinMode all 或 any），汇总任务从 join.messages 收两路结果。返工必须经过 type:"loop" 的节点；maxReworks 为非负整数，0 表示不限制返工轮数。检查者输出 approved:boolean、feedback:string 并保留成果；通过接 end，未通过接 loop，loop 连回工作者。整个流程的总步数上限默认 60。',
   '并行和返工组合使用时，返工回到汇合之后的修改步骤，或回到分派节点重新启动所有分支。等待全部的 join 在同一返工轮需要每条入边重新到达。返工经过 loop 时想读取早先的交付，使用上游已发布的变量，并保留本轮反馈。',
   '仅换执行工具的示例 change={"nodes":[{"id":"原有步骤ID","cli":"claude"}]}。只改返工上限示例 change={"nodes":[{"id":"原有循环ID","maxReworks":2}]}。如 inputs.repair 提供校验错误，请依据实际 current 重生成同一用户请求的完整修正版。'
 ].join('\n');
@@ -160,7 +162,7 @@ function chatHistory(pending){
   return messages.slice(0,at).filter(m=>m.role==='user'||m.role==='assistant').slice(-20).map(({role,text})=>({role,text}));
 }
 function plannerBody(p,repair){
-  const inputs={request:p.text,current:architectureView(graph),history:chatHistory(p),installed:Object.keys(cliTools).filter(k=>cliHost?.tools[k])};
+  const inputs={request:p.text,current:architectureView(graph),history:chatHistory(p),providerProfiles:providerProfiles.map(({id,name,kind})=>({id,name,kind})),installed:Object.keys(cliTools).filter(k=>cliHost?.tools[k])};
   if(repair)inputs.repair=repair;
   return {id:p.job,cli:p.tool,task:plannerInstructions,inputs,fields:[def('reply','string','对用户的说明'),def('change','object','流程图补丁或空对象')],round:1,stream:false,cursor:'',sequence:1};
 }
@@ -231,6 +233,7 @@ if(plannerChat.pending){
   else{plannerChat.pending=null;chatMessage('system','上一条请求在发送前中断，可以重试。',{retry:true});persistChat()}
 }
 function newPlannerWorkspace(id){
+  if(id==='discussion')return createDiscussionDesign();
   if(id==='leader')return createLeaderDesign();
   const flow=createCliDesign(),starter=cliStarters[id];
   if(starter?.request)flow.starterId=id;
