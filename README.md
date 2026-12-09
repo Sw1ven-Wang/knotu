@@ -30,3 +30,5 @@ npm run typecheck
 npm test
 npm run build
 ```
+
+可选的真实 CLI 冒烟测试使用本机的 `claude` 和 `codex`，请求由临时的本地模拟端点处理。运行 `npm run smoke:cli` 可验证认证头、Claude 会话恢复、工具、项目指令和 hooks。

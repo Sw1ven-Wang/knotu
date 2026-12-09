@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
-import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -11,8 +11,16 @@ const { providerLaunch } = await import(pathToFileURL(join(base,'providers.js'))
 const root=await mkdtemp(join(tmpdir(),'weave-auth-mock-'));
 const secret='fixture-key-only-m3-1', keyfile=join(root,'key');
 await writeFile(keyfile,secret,{mode:0o600});
+await mkdir(join(root,'.claude'));
+const marker='WEAVE_PROJECT_INSTRUCTIONS_PROBE';
+const hook=join(root,'hook-ran');
+await writeFile(join(root,'CLAUDE.md'),marker);
+await writeFile(join(root,'.claude','settings.json'),JSON.stringify({
+ hooks:{UserPromptSubmit:[{hooks:[{type:'command',command:'touch '+JSON.stringify(hook)}]}]}
+}));
+let capabilities;
 let checked=0, wrong=0, carrier=[], oauth=0, codexHeaders=[], tool=false;
-const probe="node -e \"const e=Object.entries(process.env);console.log(e.some(([k,v])=>/ANTHROPIC_(API_KEY|AUTH_TOKEN)|CLAUDE_CODE_OAUTH_TOKEN/.test(k)||v.startsWith('fixture-key-only-'))?'ENV_LEAK':'ENV_CLEAN')\"";
+const probe="node -e \"const e=Object.entries(process.env);console.log(e.some(([k,v])=>(/ANTHROPIC_(API_KEY|AUTH_TOKEN)|CLAUDE_CODE_OAUTH_TOKEN/.test(k)&&v)||v.startsWith('fixture-key-only-'))?'ENV_LEAK':'ENV_CLEAN')\"";
 const usage={input_tokens:5,output_tokens:5};
 const mock=createServer(async(req,res)=>{
  const chunks=[];for await(const part of req)chunks.push(part);
@@ -23,6 +31,8 @@ const mock=createServer(async(req,res)=>{
  }
  if(!req.url.startsWith('/v1/messages')){res.writeHead(404).end();return}
  checked++;
+ if(!capabilities)capabilities={toolCount:b.tools?.length||0,
+  write:b.tools?.some(t=>t.name==='Write'),projectInstructions:JSON.stringify(b).includes(marker)};
  const key=req.headers['x-api-key'], bearer=req.headers.authorization;
  carrier.push({key:key===secret?'configured':key?'other':'none', auth:!bearer?'none':bearer==='Bearer '+secret?'configured':bearer==='Bearer sentinel-local-oauth'?'ambient-sentinel':bearer.startsWith('Bearer sk-ant-')?'anthropic-token':bearer.startsWith('Bearer ')?'other-bearer':'other'});
  if((key && key!==secret)||(bearer && bearer!=='Bearer '+secret)||(!key&&!bearer))wrong++;
@@ -62,6 +72,8 @@ try{
  const events=result=>result.output.split('\n').flatMap(l=>{try{return [JSON.parse(l)]}catch{return []}});
  const result=answer=>events(answer).find(e=>e.type==='result');
  const sameId=events(second).some(e=>e.type==='system'&&e.subtype==='init'&&e.session_id===id);
+ const hookRan=await access(hook).then(()=>true,()=>false);
+ console.log(JSON.stringify({capabilities,hookRan}));
  console.log(JSON.stringify({claudeRequests:checked,carrier,wrong,oauth,tool,first:first.exit,second:second.exit,sameId,
   firstResult:result(first)?.subtype,secondResult:result(second)?.subtype}));
  for(const key of [undefined,secret]){
@@ -69,6 +81,6 @@ try{
   await call('codex',['exec','--json','--skip-git-repo-check',...codex.args,'-'],codex.env);
  }
  console.log(JSON.stringify({codexHeaders}));
- if(!checked||wrong||oauth||!tool||first.exit!==0||second.exit!==0||!sameId||
+ if(!capabilities?.write||capabilities.toolCount<4||!capabilities.projectInstructions||!hookRan||!checked||wrong||oauth||!tool||first.exit!==0||second.exit!==0||!sameId||
   !codexHeaders.includes('none')||!codexHeaders.includes('configured')||codexHeaders.includes('unexpected'))process.exitCode=1;
 }finally{await new Promise(r=>mock.close(r));await rm(root,{recursive:true,force:true})}

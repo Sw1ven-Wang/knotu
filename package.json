@@ -14,7 +14,8 @@
     "build": "npm run build --workspaces --if-present",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "start": "node packages/server/bin/weave.mjs start",
-    "prestart": "npm run build"
+    "prestart": "npm run build",
+    "smoke:cli": "npm run build && node packages/server/test/fixtures/provider-header-smoke.mjs"
   },
   "devDependencies": {
     "@types/node": "^24.19.4",
