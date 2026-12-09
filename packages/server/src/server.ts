@@ -3,11 +3,12 @@ import { createReadStream } from 'node:fs';
 import { realpath, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { extname, join, resolve, sep } from 'node:path';
+import { dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocket, WebSocketServer } from 'ws';
 import type { Cli, Data, Field } from '@weave/core';
 import { Providers } from './providers.js';
+import { TurnFiles } from './turn-files.js';
 import { Engine } from './engine.js';
 import { asObject, fields, graphFrom } from './graph.js';
 import { cliIds } from './runner.js';
@@ -84,6 +85,7 @@ export async function startServer(options: ServerOptions) {
   const sockets = new WebSocketServer({ noServer: true, maxPayload: 1024,
     handleProtocols: protocols => protocols.has('weave') ? 'weave' : false });
   const providers = new Providers(store, database === ':memory:' ? join(workspace,'.weave-secrets') : database+'.secrets');
+  const turnFiles = new TurnFiles(database===':memory:'?join(dirname(databasePath(workspace)),randomUUID()+'.turns'):database+'.turns');
   const engine = new Engine(store, workspace, maxCli, event => {
     if (!sockets.clients.size) return;
     const payload = JSON.stringify(event);
@@ -92,7 +94,7 @@ export async function startServer(options: ServerOptions) {
       if (socket.bufferedAmount > 8 * 1024 * 1024) socket.terminate();
       else socket.send(payload);
     }
-  }, providers, options.timeoutOverride);
+  }, providers, turnFiles, options.timeoutOverride);
   let port = options.port ?? 4777, closing = false, ready = false;
 
   async function api(request: IncomingMessage, response: ServerResponse, pathname: string) {

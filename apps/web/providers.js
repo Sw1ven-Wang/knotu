@@ -13,7 +13,7 @@ async function configureProviders(){
 function editProvider(profile){
  openDialog(profile?'编辑提供方':'新增提供方','<form>'+field('name','名称',profile?.name||'')+
   select('kind','接口类型',{openai:'OpenAI Responses 兼容',anthropic:'Anthropic 兼容'},profile?.kind||'openai')+
-  '<small>Anthropic 兼容提供方需要密钥才能运行。</small>'+field('baseUrl','API 基础地址',profile?.baseUrl||'','url')+field('model','默认模型 ID',profile?.model||'')+
+  '<small>Anthropic 兼容提供方需要密钥才能运行。运行期间，同一用户的 Agent 可读取该密钥，请使用受限或专用密钥。</small>'+field('baseUrl','API 基础地址',profile?.baseUrl||'','url')+field('model','默认模型 ID',profile?.model||'')+
   '<label>密钥<input name="secret" type="password" autocomplete="new-password" placeholder="'+(profile?.hasSecret?'留空保留已设置的密钥':'输入密钥')+'"></label>'+
   (profile?.hasSecret?'<label><input type="checkbox" name="clearSecret">移除已保存的密钥</label>':'')+
   '<p id="providerFeedback" role="status"></p><footer><button type=button id="backProviders">返回</button>'+

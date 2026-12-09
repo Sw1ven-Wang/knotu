@@ -23,7 +23,7 @@ const resultLimit = 2 * 1024 * 1024, outputLimit = 16 * resultLimit;
 
 export type TurnOptions = {
   sessionId?: string; prompt: string; cwd: string; env: NodeJS.ProcessEnv;
-  mcp?: { command: string; args: string[] }; profile?: ProviderConfig; model?: string; structured?: boolean;
+  mcp?: { command: string; args: string[] }; profile?: ProviderConfig; model?: string; structured?: boolean; turnDirectory?: string;
   signal: AbortSignal; planning?: boolean; onProcess?: (identity: ProcessIdentity) => void; onCleanup?: (clean: boolean) => void;
 };
 export interface CliAdapter {
@@ -180,7 +180,8 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
         const secret = options.profile?.secret;
         let secretPath: string | undefined;
         if (id==='claude' && options.profile?.kind==='anthropic' && secret?.trim()) {
-          secretPath = join(temp,'api-key');
+          if (!options.turnDirectory) throw Error('未配置回合私有目录。');
+          secretPath = join(options.turnDirectory,'api-key');
           await writeFile(secretPath,secret,{mode:0o600,flag:'wx'});
         }
         const launch = providerLaunch(id, options.profile, options.model, secretPath);

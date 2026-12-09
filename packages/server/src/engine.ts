@@ -3,6 +3,7 @@ import { commit, createRun, fail, getNode, reserveDispatches, prepare, resume, s
 import type { AgentNode, AgentRequest, Cli, Data, Graph, RunState, Token, Transition } from '@weave/core';
 import { buildPrompt, cliCapabilities, cliIds, makeAdapter } from './runner.js';
 import type { CliAdapter, PromptInput } from './runner.js';
+import { TurnFiles } from './turn-files.js';
 import { Providers } from './providers.js';
 import { Sessions } from './sessions.js';
 import type { SessionRow } from './sessions.js';
@@ -28,7 +29,7 @@ export class Engine {
   private crashing = false;
 
   constructor(readonly store: Store, readonly workspace: string, readonly maxCli: number,
-    private readonly publish: Publish, readonly providers: Providers, timeoutOverride?: number) {
+    private readonly publish: Publish, readonly providers: Providers, readonly turnFiles: TurnFiles, timeoutOverride?: number) {
     this.sessions = new Sessions(store, workspace);
     this.adapters = new Map(cliIds.map(id => [id, makeAdapter(id, workspace, timeoutOverride)]));
   }
@@ -38,6 +39,8 @@ export class Engine {
       const identity = JSON.parse(dispatch.process_json!) as ProcessIdentity;
       this.store.recordCleanup(dispatch.id, await stopRecordedProcess(identity));
     }
+    this.turnFiles.sweep();
+    this.store.db.prepare("UPDATE dispatches SET turn_directory=NULL WHERE turn_directory IS NOT NULL").run();
     this.store.recover(resume);
     for (const row of this.store.db.prepare("SELECT id FROM agent_sessions WHERE status='busy'").all())this.sessions.idle(String(row.id));
   }
@@ -329,8 +332,11 @@ export class Engine {
     node?: AgentNode, freeText?: string): Promise<Data> {
     const session = dispatch?.session_id ? this.sessions.get(dispatch.session_id) : undefined;
     const profile = node?.providerProfile ? this.providers.load(node.providerProfile, cli) : undefined;
+    const directory=dispatch&&profile?.kind==='anthropic'?this.turnFiles.create():undefined;
+    try {
+    if(directory&&dispatch)this.store.db.prepare('UPDATE dispatches SET turn_directory=? WHERE id=?').run(directory,dispatch.id);
     const turn = this.adapters.get(cli)!.startTurn({ prompt: freeText ?? buildPrompt(body),
-      cwd: this.workspace, env: {}, signal, planning: body.planning, model: node?.model, profile,
+      cwd: this.workspace, env: {}, signal, turnDirectory:directory, planning: body.planning, model: node?.model, profile,
       sessionId: session?.cli_session_id ?? undefined, structured: freeText === undefined,
       ...(dispatch ? {
         onProcess: identity => this.store.recordProcess(dispatch.id, identity),
@@ -361,6 +367,12 @@ export class Engine {
     }
     if (!output) throw Error('CLI 未返回结果。');
     return output;
+    } finally {
+      if(directory&&dispatch&&!this.crashing){
+        this.turnFiles.remove(directory);
+        this.store.db.prepare('UPDATE dispatches SET turn_directory=NULL WHERE id=?').run(dispatch.id);
+      }
+    }
   }
 
   async takeover(id: string, prompt: string) {
