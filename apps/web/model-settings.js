@@ -1,3 +1,4 @@
+// 暂不由页面加载，保留给后续提供方配置。
 const modelBrands={
   OpenAI:{name:'OpenAI',logo:'openai',color:'neutral',models:/^(?:gpt|chatgpt|o[134])(?=[\d.\s_:-]|$)/i},
   Gemini:{name:'Gemini',logo:'gemini-color',color:'blue',models:/^gemini(?=[\d.\s_:-]|$)/i},
