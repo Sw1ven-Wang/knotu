@@ -1,0 +1,79 @@
+import { ancestors, goalInput, hasInputSource, inputSources, schema } from './contracts.js';
+import { fieldMapIssue } from './field-map.js';
+import { conditionIssue, phaseNames, phaseRule } from './routing.js';
+import type { Graph, Issue, Phase } from './types.js';
+
+/** Use connected:false for the canvas, where incomplete designs can be edited. */
+export function validateGraph(graph: Graph, { connected = true }: { connected?: boolean } = {}): Issue[] {
+  const issues: Issue[] = [];
+  const byId = new Map(graph.nodes.map(node => [node.id, node]));
+  if (byId.size !== graph.nodes.length) issues.push({ code: 'duplicate-node', message: '节点 ID 重复' });
+  if (new Set(graph.edges.map(edge => edge.id)).size !== graph.edges.length) {
+    issues.push({ code: 'duplicate-edge', message: '连线 ID 重复' });
+  }
+  for (const node of graph.nodes) {
+    if (node.type === 'end' && node.deliver && node.deliver !== 'auto' &&
+      !ancestors(graph, node.id).some(prior => schema(prior).some(field => prior.id + '.' + field.name === node.deliver))) {
+      issues.push({ code: 'delivery', nodeId: node.id, message: node.name + ' 的交付字段 ' + node.deliver + ' 已失效，请重新选择交付内容' });
+    }
+  }
+  for (const node of graph.nodes) {
+    if (node.type === 'discussion') issues.push({ code: 'unsupported-node', nodeId: node.id, message: node.name + ' 的节点类型当前不可运行' });
+    if (node.type !== 'agent') continue;
+    const catalog = inputSources(graph, node);
+    for (const field of node.inputs ?? [goalInput()]) {
+      if (!hasInputSource(catalog, field)) issues.push({ code: 'input', nodeId: node.id,
+        message: node.name + ' 的输入 ' + field.name + ' 引用了无效来源 ' + field.source });
+    }
+  }
+  for (const edge of graph.edges) {
+    const from = byId.get(edge.from), to = byId.get(edge.to);
+    const issue = (code: string, message: string) => issues.push({ code, edgeId: edge.id, message });
+    if (!from || !to) {
+      issue('endpoint', '连线端点不存在 ' + edge.from + ' → ' + edge.to);
+      continue;
+    }
+    const prefix = from.name + ' → ' + to.name + ' · ';
+    for (const phase of Object.keys(phaseNames) as Phase[]) {
+      const reason = conditionIssue(from, phaseRule(edge, phase));
+      if (reason) issue('condition', prefix + phaseNames[phase] + '：' + reason);
+    }
+    if (edge.fieldMap) {
+      const reason = fieldMapIssue(graph, edge);
+      if (reason) issue('field-map', prefix + reason);
+      continue;
+    }
+    for (const binding of edge.bindings ?? []) {
+      if (!schema(from).some(field => field.name === binding.source)) issue('binding', prefix + '消息字段 ' + binding.source + ' 已失效');
+    }
+    for (const [name, source] of Object.entries(edge.inputMap ?? {})) {
+      const target = ((to.type === 'agent' && to.inputs) || [goalInput()]).find(field => field.name === name);
+      if (!target || !schema(from).some(field => field.name === source && field.type === target.type)) {
+        issue('input-map', prefix + source + ' → ' + name + ' 不存在或类型不匹配');
+      }
+    }
+  }
+  if (!connected) return issues;
+  const starts = graph.nodes.filter(node => node.type === 'start'), ends = graph.nodes.filter(node => node.type === 'end');
+  if (starts.length !== 1) issues.push({ code: 'start', message: '流程需要一个开始节点' });
+  if (!ends.length) issues.push({ code: 'end', message: '请配置目标和结束节点' });
+  if (starts.length !== 1 || !ends.length) return issues;
+  function walk(seeds: string[], from: 'from' | 'to', to: 'from' | 'to'): Set<string> {
+    const seen = new Set(seeds), queue = [...seeds];
+    for (const id of queue) {
+      for (const edge of graph.edges) {
+        if (edge[from] !== id || !byId.has(edge[to]) || seen.has(edge[to])) continue;
+        seen.add(edge[to]);
+        queue.push(edge[to]);
+      }
+    }
+    return seen;
+  }
+  const reachable = walk([starts[0].id], 'from', 'to'), deliverable = walk(ends.map(node => node.id), 'to', 'from');
+  for (const node of graph.nodes) {
+    if (!reachable.has(node.id)) issues.push({ code: 'unreachable', nodeId: node.id, message: '「' + node.name + '」尚未接入流程' });
+    if (!deliverable.has(node.id)) issues.push({ code: 'undeliverable', nodeId: node.id,
+      message: '「' + node.name + '」还没有通往交付节点的路径，请连接下一步' });
+  }
+  return issues;
+}

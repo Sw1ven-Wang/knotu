@@ -23,7 +23,7 @@ function cliBadge(id){
   return tool?{...tool,modelLabel:tool.title}:{title:'选择 CLI',modelLabel:'待选择 CLI',color:'neutral',icon:'workflow'};
 }
 function cliStep(cli,name,task){
-  return {id:key(),type:'cli',cli,name:name||cliTools[cli].title,prompt:task||'根据收到的输入完成本步任务。',x:0,y:0,
+  return {id:key(),type:'agent',cli,name:name||cliTools[cli].title,prompt:task||'根据收到的输入完成本步任务。',x:0,y:0,
     inputs:[goalInput(),input('handoff','object','var.incoming')],fields:[def('result','string','本步结果')],delivery:'single'};
 }
 function createCliDesign(){

@@ -1,33 +1,5 @@
-const baseFields = [
- {name:'output',type:'string',note:'任务成果或待处理内容'},
- {name:'score',type:'number',note:'目标完成度，0–100'},
- {name:'round',type:'number',note:'当前循环轮次，由运行器维护'}
-]
-const types = {string:'文本',number:'数字',boolean:'布尔',object:'对象',array:'数组'}
-function bindings(e) {
- return e.bindings ?? schema(find(e.from)).map(f=>({source:f.name,target:f.name}))
-}
-function envelope(e,data) {
- if(e.fieldMap)return {from:e.from,fromName:find(e.from).name,to:e.to,edge:e.id,fields:mappedMessage(e,data)};
- const fields=Object.create(null)
- for(const {source,target} of bindings(e)){
-  if(!Object.hasOwn(data,source)) throw Error(find(e.from).name+' → '+find(e.to).name+' 缺少约定字段 '+source)
-  fields[target]=data[source]
- }
- return {from:e.from,fromName:find(e.from).name,to:e.to,edge:e.id,fields}
-}
-function matchesFieldType(type,value){
- if(type==='array')return Array.isArray(value);
- if(type==='object')return value!==null&&typeof value==='object'&&!Array.isArray(value);
- if(type==='number')return Number.isFinite(value);
- return typeof value===type;
-}
-function protocolError(n,result) {
- for(const f of schema(n)){
-  if(!Object.hasOwn(result,f.name)||!matchesFieldType(f.type,result[f.name]))return n.name+' 的 '+f.name+' 必须为'+types[f.type]
- }
- return ''
-}
+const {fieldTypes:types}=WeaveCore;
+const bindings=e=>WeaveCore.bindings(graph,e);
 function example(f,input){
  switch(f.type){case 'number':return input.score;case 'boolean':return true;case 'array':return ['演示条目'];case 'object':return {example:'示例'};default:return '演示 · '+(f.note||f.name)}
 }

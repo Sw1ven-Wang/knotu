@@ -1,49 +1,6 @@
-const phaseNames={first:'首轮',rework:'返工轮'}
+const {phaseNames,phaseRule,describe,conditionIssue}=WeaveCore;
+const graphIssues=()=>WeaveCore.validateGraph(graph,{connected:false}).map(issue=>issue.message);
 const operators={custom:'自定义表达式',always:'始终通过',never:'不走这条线',equals:'字段等于',gte:'字段 ≥',lt:'字段 <',contains:'字段包含',round:'轮次 ≥'}
-const phaseRule=(edge,phase)=>edge.phases?.[phase]??edge
-function describe(condition){
- if(condition.op==='custom')return condition.expr
- if(condition.op==='never')return '不走'
- if(condition.op==='always')return '始终通过'
- const name=condition.field||(condition.op==='contains'?'output':'score')
- return condition.op==='round'?'轮次 ≥ '+condition.value:name+' '+({equals:'=',lt:'<',gte:'≥',contains:'包含'})[condition.op]+' '+condition.value
-}
-function conditionIssue(from,c){
- if(c.op==='custom'){try{compileCondition(c.expr||'',outputCatalog(from));return ''}catch(error){return error.message}}
- if(['always','never'].includes(c.op))return ''
- const name=c.field||(c.op==='contains'?'output':'score'), f=schema(from).find(s=>s.name===name)
- if(c.op!=='round'&&!f)return '输出 '+name+' 不存在'
- if(c.op==='round')return Number.isSafeInteger(+c.value)&&+c.value>=1?'':'请输入正整数轮次'
- if(['lt','gte'].includes(c.op)&&(f.type!=='number'||!String(c.value).trim()||!Number.isFinite(+c.value)))return '请选择数字字段并填写数字'
- if(c.op==='contains'&&(f.type!=='string'||!c.value))return '请选择文本字段并填写文字'
- if(c.op==='equals'&&(f.type==='boolean'&&!['true','false'].includes(c.value)||f.type==='number'&&(!String(c.value).trim()||!Number.isFinite(+c.value))||['object','array'].includes(f.type)))return '比较值与字段类型不匹配'
- return ''
-}
-function graphIssues(){
- const issues=[]
- for(const end of graph.nodes.filter(n=>n.type==='end'&&n.deliver&&n.deliver!=='auto')){
-  if(!ancestors(end.id).some(n=>schema(n).some(f=>n.id+'.'+f.name===end.deliver)))issues.push(end.name+' 的交付字段 '+end.deliver+' 已失效，请重新选择交付内容')
- }
- for(const node of graph.nodes.filter(isTaskNode)){
-  const catalog=inputSources(node);
-  for(const f of node.inputs??[goalInput()]){
-   if(!hasInputSource(catalog,f))issues.push(node.name+' 的输入 '+f.name+' 引用了无效来源 '+f.source)
-  }
- }
- for(const edge of graph.edges){
- const from=find(edge.from),to=find(edge.to),prefix=from.name+' → '+to.name+' · '
- for(const phase of Object.keys(phaseNames)){
- const issue=conditionIssue(from,phaseRule(edge,phase));if(issue)issues.push(prefix+phaseNames[phase]+'：'+issue)
- }
- if(edge.fieldMap){const issue=fieldMapIssue(edge);if(issue)issues.push(prefix+issue);continue}
- for(const b of edge.bindings||[])if(!schema(from).some(f=>f.name===b.source))issues.push(prefix+'消息字段 '+b.source+' 已失效')
- for(const [name,source] of Object.entries(edge.inputMap||{})){
- const target=(to.inputs??[goalInput()]).find(f=>f.name===name)
- if(!target||!schema(from).some(f=>f.name===source&&f.type===target.type))issues.push(prefix+source+' → '+name+' 不存在或类型不匹配')
- }
- }
- return issues
-}
 function guardedEdit(change,undo){
  const before=new Set(graphIssues());change()
  const introduced=graphIssues().filter(issue=>!before.has(issue))

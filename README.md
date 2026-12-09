@@ -9,7 +9,7 @@ Weave 用可视化工作流编排本机的 Codex、Claude Code 和 Antigravity C
 
 ## 运行当前 demo
 
-M2 前，demo 由静态网页与 Python 连接器组成。准备 Python 3.9 或更新版本，并安装、登录流程所需的 CLI。在 `apps/web` 中打开两个终端，分别运行以下命令。系统使用 `python3` 时，替换命令中的 `python`。
+M2 前，demo 由静态网页与 Python 连接器组成。准备 Python 3.9 或更新版本，并安装、登录流程所需的 CLI。先在仓库根目录运行 `npm install` 和 `npm run build`，生成网页所需的核心模块。然后在 `apps/web` 中打开两个终端，分别运行以下命令。系统使用 `python3` 时，替换命令中的 `python`。
 
 ```sh
 python -m http.server 8765 --bind 127.0.0.1

@@ -1,0 +1,60 @@
+export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
+export type Data = Record<string, Json>;
+export type FieldType = 'string' | 'number' | 'boolean' | 'object' | 'array';
+export type Field = { name: string; type: FieldType; note?: string; publish?: string };
+export type Input = Field & { source: string; first: boolean; rework: boolean };
+export type Cli = 'codex' | 'claude' | 'antigravity';
+export type NodeBase = { id: string; name: string; x?: number; y?: number; prompt?: string };
+export type AgentNode = NodeBase & {
+  type: 'agent'; cli: Cli; prompt: string; fields?: Field[]; inputs?: Input[];
+  delivery?: 'single' | 'stream'; providerProfile?: string; model?: string;
+  sessionPolicy?: 'fresh' | 'run' | 'persistent'; shareContext?: 'none' | 'summary';
+  workspace?: 'shared' | 'worktree';
+};
+export type ControlNode = NodeBase & (
+  { type: 'start' | 'branch' } |
+  { type: 'join'; joinMode?: 'all' | 'any'; pairMode?: 'task' | 'arrival' } |
+  { type: 'loop'; maxReworks?: number } |
+  { type: 'end'; deliver?: string; finish?: 'all' | 'first' }
+);
+export type DiscussionNode = NodeBase & {
+  type: 'discussion'; participants: string[]; moderator?: string; topicSource: string;
+  maxRounds: number; endWhen: 'consensus' | 'moderator' | 'maxRounds'; keepRecentRounds?: number;
+};
+export type Node = AgentNode | ControlNode | DiscussionNode;
+export type Channel = { from: string; to: string; kinds: ('delegate' | 'message')[]; maxCalls: number };
+export type Phase = 'first' | 'rework';
+export type Condition = {
+  op: 'always' | 'never' | 'equals' | 'gte' | 'lt' | 'contains' | 'round' | 'custom';
+  value?: string; field?: string; expr?: string;
+};
+export type Binding = { source: string; target: string };
+export type FieldLink = Binding & { key?: string };
+export type FieldMap = {
+  outputs: string[]; inputs: string[]; links: FieldLink[]; messageFields?: Field[];
+  reducers?: Record<string, string>;
+};
+export type Edge = Condition & {
+  id: string; from: string; to: string; phases?: Record<Phase, Condition>;
+  bindings?: Binding[] | null; inputMap?: Record<string, string> | null; fieldMap?: FieldMap | null;
+};
+export type Graph = {
+  uid?: string; name: string; goal: string; material?: string; template?: string;
+  limit?: number; dispatch?: 'serial' | 'pipeline'; nodes: Node[]; edges: Edge[]; channels?: Channel[];
+};
+export type Message = { from?: string; fromName?: string; to?: string; edge?: string; fields: Data };
+export type Token = {
+  uid: string; id: string; taskId: string; round: number; state: Data;
+  version: Record<string, number>; message: Message; parts?: Message[];
+  loopCounts?: Record<string, number>; score?: Json; sequence?: number; cursor?: string;
+};
+export type RunState = {
+  goal: string; material: string; queue: Token[]; running: string[];
+  waiting: Record<string, Record<string, Token[]>>; outputs: string[];
+  count: number; revision: number; nextId: number; goalReached: boolean;
+  failure?: string; failedNode?: string;
+};
+export type AgentRequest = { round: number; inputs: Data; sequence?: number; cursor?: string };
+export type RunLog = { title: string; output: string; nodeId?: string; round?: number;
+  routes?: { id: string; taken: boolean; condition: string }[] };
+export type Issue = { code: string; message: string; nodeId?: string; edgeId?: string };

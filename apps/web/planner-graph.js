@@ -60,17 +60,17 @@ function changePlanNode(flow,raw){
   const p=planObject(raw,'节点'),id=planId(p.id);
   planKeys(p,['id','type','cli','name','prompt','inputs','fields','delivery','maxReworks','joinMode','pairMode','finish','deliver'],'节点');
   let n=flow.nodes.find(n=>n.id===id);
-  const kind=planChoice(p.type??n?.type,['cli','start','end','branch','join','loop'],'节点类型');
+  const kind=planChoice(p.type??n?.type,['agent','start','end','branch','join','loop'],'节点类型');
   if(n&&n.type!==kind)throw Error('已有节点 '+id+' 的类型不同，请使用新 ID');
   if(!n){
-    if(kind==='cli'){
+    if(kind==='agent'){
       for(const attr of ['name','cli','prompt','inputs','fields'])if(p[attr]===undefined)throw Error('新 CLI 节点 '+id+' 缺少 '+attr);
-      n={id,type:'cli',x:0,y:0,delivery:'single'};
+      n={id,type:'agent',x:0,y:0,delivery:'single'};
     }else{n=control(kind,id)}
     flow.nodes.push(n);
   }
   if(p.name!==undefined)n.name=planText(p.name,'步骤名称',100);
-  if(kind==='cli'){
+  if(kind==='agent'){
     if(p.cli!==undefined)n.cli=planChoice(p.cli,Object.keys(cliTools),'执行工具');
     if(p.prompt!==undefined)n.prompt=planText(p.prompt,'本步任务',24000);
     if(p.fields!==undefined)n.fields=planFields(p.fields);
@@ -124,13 +124,6 @@ function validatePlan(flow,original){
     links.add(pair);
     if(e.bindings&&new Set(e.bindings.map(b=>b.target)).size!==e.bindings.length)throw Error('同一条消息中接收字段重复');
   }
-  function walk(seeds,forward){
-    const seen=new Set(seeds),queue=[...seeds],a=forward?'from':'to',b=forward?'to':'from';
-    for(const id of queue)for(const e of flow.edges)if(e[a]===id&&!seen.has(e[b])){seen.add(e[b]);queue.push(e[b])}
-    return seen;
-  }
-  const reachable=walk([start[0].id],true),deliverable=walk(ends.map(n=>n.id),false);
-  for(const n of flow.nodes)if(!reachable.has(n.id)||!deliverable.has(n.id))throw Error('「'+n.name+'」需要连接开始和交付节点');
   const visiting=new Set(),done=new Set();
   function visit(n){
     if(n.type==='loop'||done.has(n.id))return;
@@ -139,27 +132,24 @@ function validatePlan(flow,original){
     visiting.delete(n.id);done.add(n.id);
   }
   flow.nodes.forEach(visit);
-  const previous=graph;
-  try{
-    graph=flow;
-    const published=new Set(['goal','round','incoming','material']);
-    for(const n of flow.nodes.filter(n=>n.type==='cli')){
-      for(const f of schema(n))if(f.publish){if(published.has(f.publish))throw Error('重复的工作流变量 '+f.publish);published.add(f.publish)}
-      const old=original?.nodes.find(p=>p.id===n.id),catalog=inputSources(n);
-      for(const f of n.inputs||[]){
-        const source=catalog.get(f.source);
-        if(source?.earlier&&!old?.inputs?.some(o=>o.name===f.name&&o.type===f.type&&o.source===f.source))throw Error(n.name+' 的 '+f.name+' 需要绑定直接上游或工作流变量');
-      }
+  const issues=WeaveCore.validateGraph(flow);
+  if(issues.length)throw Error(issues.slice(0,4).map(issue=>issue.message).join('。'));
+  const published=new Set(['goal','round','incoming','material']);
+  for(const n of flow.nodes.filter(n=>n.type==='agent')){
+    for(const f of schema(n))if(f.publish){if(published.has(f.publish))throw Error('重复的工作流变量 '+f.publish);published.add(f.publish)}
+    const old=original?.nodes.find(p=>p.id===n.id),catalog=WeaveCore.inputSources(flow,n);
+    for(const f of n.inputs||[]){
+      const source=catalog.get(f.source);
+      if(source?.earlier&&!old?.inputs?.some(o=>o.name===f.name&&o.type===f.type&&o.source===f.source))throw Error(n.name+' 的 '+f.name+' 需要绑定直接上游或工作流变量');
     }
-    const issues=graphIssues();if(issues.length)throw Error(issues.slice(0,4).join('。'));
-    for(const e of flow.edges){
-      if(isTaskNode(byId.get(e.to)))for(const b of e.bindings||[]){
-        const f=schema(byId.get(e.from)).find(f=>f.name===b.source);
-        // The source field or a declared, type-matched target can receive this mapping.
-        if(b.target!==b.source&&!byId.get(e.to).inputs?.some(i=>i.name===b.target&&i.type===f.type))throw Error('未声明消息的接收字段 '+b.target);
-      }
+  }
+  for(const e of flow.edges){
+    if(e.fieldMap||!isTaskNode(byId.get(e.to)))continue;
+    for(const b of e.bindings||[]){
+      const f=schema(byId.get(e.from)).find(f=>f.name===b.source);
+      if(b.target!==b.source&&!byId.get(e.to).inputs?.some(i=>i.name===b.target&&i.type===f.type))throw Error('未声明消息的接收字段 '+b.target);
     }
-  }finally{graph=previous}
+  }
 }
 function compilePlan(base,change){
   const p=planObject(change,'流程变更'),allowed=['reset','name','goal','dispatch','limit','nodes','edges','removeNodes','removeEdges'];

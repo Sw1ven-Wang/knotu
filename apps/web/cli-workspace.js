@@ -33,7 +33,7 @@ async function cliApi(path,method='GET',body=null,pair=cliPair){
 }
 function cliToolStatus(host,id){return !host?'待检测':host.tools[id]?'已安装':'未检测到'}
 function cliConnectionCard(){
-  const pending=graph.nodes.filter(n=>n.type==='cli'&&!cliTools[n.cli]).length;
+  const pending=graph.nodes.filter(n=>n.type==='agent'&&!cliTools[n.cli]).length;
   return '<button class="workspaceLink '+(cliHost?'connected':'')+'" onclick="cliSettings()" '+(running?'disabled':'')+'>'+I['folder-open']+'<span><b>'+esc(cliHost?cliHost.workspace.split(/[\\/]/).filter(Boolean).at(-1)||cliHost.workspace:'连接本机工作区')+'</b><small>'+esc(cliHost?cliHost.workspace:pending?'有 '+pending+' 个步骤待选择 CLI':'选择保存项目的电脑目录')+'</small></span>'+I['chevron-right']+'</button>';
 }
 function paintCliConnection(){
@@ -156,7 +156,7 @@ async function cliReady(resume=false){
   if(checkingCli)return false;
   checkingCli=true;
   try{
-    const missing=graph.nodes.find(n=>n.type==='cli'&&!cliTools[n.cli]);
+    const missing=graph.nodes.find(n=>n.type==='agent'&&!cliTools[n.cli]);
     if(missing){report('请为「'+missing.name+'」选择执行工具');editCliStep(missing);return false}
     if(!cliPair){cliSettings('运行前请先连接项目电脑。');return false}
     try{cliHost=await cliApi('status');paintCliConnection()}catch(error){cliHost=null;paintCliConnection();cliSettings(error.message);return false}
@@ -164,23 +164,23 @@ async function cliReady(resume=false){
     return true;
   }finally{checkingCli=false}
 }
-async function invokeCli(n,request,signal,token){
+async function invokeCli(n,request,signal,attempt){
   signal.throwIfAborted();
-  if(token.cliPausePending){
-    const oldPath='jobs/'+(token.cliAttempt||token.uid);
+  if(attempt.cliPausePending){
+    const oldPath='jobs/'+(attempt.cliAttempt||attempt.uid);
     let stopped=await cliApi(oldPath,'DELETE');
     while(stopped.status==='running'){
       signal.throwIfAborted();await new Promise(resolve=>setTimeout(resolve,300));stopped=await cliApi(oldPath);
     }
-    if(stopped.status!=='done')token.cliAttempt=key();
-    delete token.cliPausePending;persist();
+    if(stopped.status!=='done')attempt.cliAttempt=key();
+    delete attempt.cliPausePending;persist();
   }
-  const id=token.cliAttempt||token.uid;
+  const id=attempt.cliAttempt||attempt.uid;
   const body={id,cli:n.cli,task:n.prompt,inputs:request.inputs,fields:schema(n).map(f=>({name:f.name,type:f.type,note:f.note||''})),
     round:request.round,stream:n.delivery==='stream',sequence:request.sequence||1,cursor:request.cursor||''};
   const path='jobs/'+id;
   let submitted=false,cancelling=null;
-  const cancel=()=>{if(submitted&&!cancelling){token.cliPausePending=true;cancelling=cliApi(path,'DELETE').catch(()=>{})}};
+  const cancel=()=>{if(submitted&&!cancelling){attempt.cliPausePending=true;cancelling=cliApi(path,'DELETE').catch(()=>{})}};
   signal.addEventListener('abort',cancel,{once:true});
   try{
     let job=await cliApi('jobs','POST',body);submitted=true;
@@ -195,16 +195,13 @@ async function invokeCli(n,request,signal,token){
       if(cancelling)await cancelling;
       if(submitted){
         const last=await cliApi(path);
-        if(last.status!=='running'){delete token.cliPausePending;if(last.status!=='done')token.cliAttempt=key()}
+        if(last.status!=='running'){delete attempt.cliPausePending;if(last.status!=='done')attempt.cliAttempt=key()}
       }
       signal.throwIfAborted();
     }
-    if(job.status!=='done'){token.cliAttempt=key();throw Error(job.error||'CLI 执行已中断。')}
-    const issue=protocolError(n,body.stream?job.output?.item||{}:job.output||{});
-    if(issue){token.cliAttempt=key();throw Error(issue)}
-    if(body.stream&&(typeof job.output.done!=='boolean'||typeof job.output.cursor!=='string'||(!job.output.done&&(!job.output.cursor||job.output.cursor===body.cursor)))){
-      token.cliAttempt=key();throw Error('CLI 返回的续传标记无效。');
-    }
+    if(job.status!=='done'){attempt.cliAttempt=key();throw Error(job.error||'CLI 执行已中断。')}
+    try{WeaveCore.agentOutput(n,request,job.output)}
+    catch(error){attempt.cliAttempt=key();throw error}
     return job.output;
   }finally{signal.removeEventListener('abort',cancel)}
 }

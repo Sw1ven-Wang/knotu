@@ -1,41 +1,8 @@
 const def=(name,type,note,publish='')=>({name,type,note,publish})
 const input=(name,type,source,first=true,rework=true)=>({name,type,source,first,rework})
-const goalInput=()=>input('goal','string','var.goal')
-function schema(n){
- if(isTaskNode(n))return n.fields??[def('result','string','节点的工作成果')]
- return baseFields.concat(n.type==='join'?[def('messages','array','汇合的上游消息')]:n.type==='start'?[]:[def('received','object','收到的消息')])
-}
-function ancestors(id){
- const seen=new Set([id]),list=[]
- for(const queue=[id];queue.length;){const current=queue.shift()
- for(const e of graph.edges.filter(e=>e.to===current)){if(seen.has(e.from))continue;seen.add(e.from);queue.push(e.from);list.push(find(e.from))}}
- return list
-}
-const validFieldName=name=>typeof name==='string'&&/^[\p{ID_Start}_]\p{ID_Continue}{0,63}$/u.test(name)&&!['__proto__','constructor','prototype'].includes(name);
-function inputSources(n){
- const result=new Map(),upstream=ancestors(n.id).filter(Boolean);
- const direct=new Set(graph.edges.filter(e=>e.to===n.id).map(e=>e.from));
- const add=(source,name,type,group,label,earlier=false)=>result.set(source,{source,name,type,group,label,earlier});
- for(const prior of upstream){
-  const earlier=!direct.has(prior.id),group=(earlier?'已绑定的前序节点 · ':'直接上游 · ')+prior.name;
-  for(const f of schema(prior))add(prior.id+'.'+f.name,f.name,f.type,group,f.note||f.name,earlier);
- }
- const variables='工作流变量';
- add('var.goal','goal','string',variables,'任务目标');
- add('var.material','material','string',variables,'原始材料');
- add('var.incoming','handoff','object',variables,'本次连线收到的消息');
- add('var.round','round','number',variables,'当前轮次');
- const earlier=new Set(upstream.map(p=>p.id));
- const inLoop=graph.edges.some(e=>e.from===n.id&&(e.to===n.id||earlier.has(e.to)));
- for(const p of inLoop?[...upstream,n]:upstream)for(const f of schema(p)){
-  if(f.publish)add('var.'+f.publish,f.publish,f.type,variables,p.name+' 发布的 '+f.publish);
- }
- return result;
-}
-function hasInputSource(catalog,f){
- const entry=catalog.get(f.source);
- return !!entry&&entry.type===f.type;
-}
+const {goalInput,schema,validFieldName,hasInputSource}=WeaveCore;
+const ancestors=id=>WeaveCore.ancestors(graph,id);
+const inputSources=n=>WeaveCore.inputSources(graph,n);
 function availableName(base,taken){
  let name=base;
  for(let i=2;taken.has(name);i++){
@@ -166,30 +133,3 @@ function applyNodeChanges(n,patch){
   }
  });
 }
-function readInputs(n,token){
- const result=Object.create(null),catalog=inputSources(n)
- const edge=token.edge,map=edge?.fieldMap;
- if(map){const issue=fieldMapIssue(edge);if(issue)throw Error(n.name+' · '+issue)}
- const mapped=map&&new Set(map.links.map(p=>p.target));
- for(const f of n.inputs??[goalInput()]){
-  if(!hasInputSource(catalog,f))throw Error(n.name+' · '+f.name+' 的来源已失效，请重新绑定')
-  const override=!map?edge?.inputMap?.[f.name]:undefined
-  if(override!==undefined&&!schema(find(token.edge.from)).some(field=>field.name===override&&field.type===f.type)){
-   throw Error(n.name+' · '+f.name+' 的连线来源已失效，请重新选择上游输出')
-  }
-  let value;
-  if(mapped?.has(f.name))value=token.state['var.incoming']?.[f.name];
-  else if(!map||!localFieldInput(f,find(edge.from)))value=override?token.state[edge.from+'.'+override]:token.state[f.source];
-  if(value==null){
-   if(token.round===1?f.first:f.rework){
-    const hint=map&&localFieldInput(f,find(edge.from))?'，请在这条交接中连接该输入':'（'+f.source+'）';
-    throw Error(n.name+' · 第 '+token.round+' 轮缺少必填输入 '+f.name+hint);
-   }
-   continue;
-  }
-  if(map&&!matchesFieldType(f.type,value))throw Error(n.name+' · '+f.name+' 收到的类型不匹配');
-  result[f.name]=value
- }
- return result
-}
-

@@ -6,7 +6,7 @@ const controlRoles = {
   loop:{title:'退回修改',action:'带上意见再做一轮',icon:'repeat',color:'rose'}
 };
 function appearance(n){
-  if(n.type==='cli')return {...cliBadge(n.cli),action:n.cli?agentCardAction(n):'选择执行工具'};
+  if(n.type==='agent')return {...cliBadge(n.cli),action:n.cli?agentCardAction(n):'选择执行工具'};
   return controlRoles[n.type];
 }
 function roleBadge(meta){
@@ -51,10 +51,10 @@ function arrange(workflow) {
     n.y=Math.max(55,...ordinary.map(p=>p.y+dims(p)[1]))+65+i*85;
   });
 }
-function designKey(id){return 'weave.design.'+id}
+function designKey(id){return 'weave.design.v2.'+id}
 function readDesigns(){
   try{
-    const entries=JSON.parse(localStorage.getItem('weave.designIndex')||'[]');
+    const entries=JSON.parse(localStorage.getItem('weave.designIndex.v2')||'[]');
     return Array.isArray(entries)?entries.filter(d=>typeof d?.id==='string'&&d.id):[];
   }catch{return []}
 }
@@ -81,12 +81,12 @@ function storeDesign(flow){
     const entry={id:flow.uid,name:flow.name};
     if(flow.starterId)entry.starterId=flow.starterId;
     const entries=[entry,...designs.filter(d=>d.id!==flow.uid)];
-    localStorage.setItem('weave.designIndex',JSON.stringify(entries));
+    localStorage.setItem('weave.designIndex.v2',JSON.stringify(entries));
   }
   window.dispatchEvent(new CustomEvent('weave:history-change',{detail:{id:flow.uid,indexChanged}}));
 }
 function navigateToDesign(flow,resumeView=false){
-  localStorage.setItem('weave.activeDesign',JSON.stringify(flow));
+  localStorage.setItem('weave.activeDesign.v2',JSON.stringify(flow));
   sessionStorage.setItem('weave.openDesign',JSON.stringify({id:flow.uid,resumeView}));
   location.reload();
 }

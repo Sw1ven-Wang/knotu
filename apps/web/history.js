@@ -234,8 +234,8 @@
       pinned=localStorage.getItem(pinPreference)!=='false';
       canvasWidth=view.clientWidth;cancelDockAnimation();syncLayout();alignCanvas();return;
     }
-    if(e.key==='weave.designIndex'||e.key===favoritesKey){render();return}
-    for(const prefix of ['weave.design.','weave.planner.v1.']){
+    if(e.key==='weave.designIndex.v2'||e.key===favoritesKey){render();return}
+    for(const prefix of ['weave.design.v2.','weave.planner.v1.']){
       if(e.key.startsWith(prefix)){refreshRow(e.key.slice(prefix.length));return}
     }
   });

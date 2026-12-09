@@ -4,7 +4,7 @@ const plannerInstructions=[
   '有复审环节时，由复审模型根据实际成果和标准判定。返工者必须收到上一版成果、供核对的配套材料和具体意见，为这些输入分别用发布的变量绑定 first:false、rework:true。复审者只作判断时，其交付字段是判断和意见，不重写或复制成果。通过分支的 end.deliver 直接选原生产者本轮的 节点ID.字段名（允许祖先节点），保留已通过的原件。未指定外部目的地时，交付到 Weave 的结果面板。',
   '回复 JSON {"reply":"简短说明实际变更，或一个具体的澄清问题","change":{...}}。用户提问时可以只解释或澄清，此时 change 必须为 {}。目标清楚时直接构建可运行架构。可编排的执行工具为 codex、antigravity、claude（它们是 CLI）。若未指定工具，优先使用 installed 中的 CLI。每步根据用户任务定义输入、指令和具名交付字段。',
   'change 是补丁。修改当前画布时仅包含有变化的属性、节点或边，沿用 current 中已有 ID（包括 UUID），保持其他编辑。面对只有开始与结束的空白画布，或应要求新建流程，使用 reset:true 并给出 name、goal、完整 nodes 和 edges。可选顶层键只有 reset,name,goal,dispatch(pipeline/serial),limit,nodes,edges,removeNodes:[id],removeEdges:[{from,to}]。新增节点 ID 用简短的英文字母、数字和下划线。不要返回坐标。',
-  '节点类型 start/cli/branch/join/loop/end。每个新 CLI 节点必须给出 id,type:"cli",cli,name,prompt,inputs,fields。prompt 写独立职责和判断标准。需要读取当次任务输入的节点要绑定 var.material 或由上游转交该内容。至少一个交付字段。fields:[{name,type,note,publish?}]，类型为 string/number/boolean/array/object。inputs:[{name,type,source,first:true,rework:true}]，first 和 rework 表示各轮是否必填。字段列表一旦提供便完整替换。可用 delivery:"stream" 逐项交付，默认 single。',
+  '节点类型 start/agent/branch/join/loop/end。每个新 CLI 节点必须给出 id,type:"agent",cli,name,prompt,inputs,fields。prompt 写独立职责和判断标准。需要读取当次任务输入的节点要绑定 var.material 或由上游转交该内容。至少一个交付字段。fields:[{name,type,note,publish?}]，类型为 string/number/boolean/array/object。inputs:[{name,type,source,first:true,rework:true}]，first 和 rework 表示各轮是否必填。字段列表一旦提供便完整替换。可用 delivery:"stream" 逐项交付，默认 single。',
   '每条输入来源只能用直接上游已声明的 节点ID.字段名 或工作流变量。内置变量 var.goal:string、var.material:string、var.round:number、var.incoming:object。输出可用 publish 设置唯一的工作流变量名（不含 var. 前缀），再通过 var.变量名 传给后续或返工轮。首轮收不到的反馈、上一版应 first:false。start 的输出为 output:string、score:number、round:number。join 另外输出 messages:array。loop 另外输出 received:object。控制节点使用固定输出，不声明 fields。',
   '连线用 {from,to}，默认始终通过。可用 when:{op:"equals",field:"approved",value:"true"} 或分别指定 first 和 rework 两个条件对象。可选 op 为 always/never/equals/gte/lt/contains/round/custom。自定义条件例 {op:"custom",expr:"out.score >= 80 && out.approved == true"}。比较字段一定来自该连线起点已声明的字段。inputMap 可选，形如 {"下游已声明的输入名":"这个上游的同类型字段名"}。',
   '边的多对多字段映射用 fieldMap:{outputs:["题目","答案"],inputs:["审核材料"],links:[{source:"题目",target:"审核材料"},{source:"答案",target:"审核材料"}]}。两端必须是已声明的字段。多个来源按 outputs 顺序传递，文本分段拼接，对象按字段名收集，数组收集各项。数字 reducers 可选 sum/min/max/mean，布尔可选 all/any。修改现有 fieldMap 时保留其余连线。控制节点的输入保存在 fieldMap.messageFields，形如 [{name:"output",type:"string"}]。',
@@ -133,7 +133,7 @@ async function commitChatReply(result,pending){
   const nextStamp=await revisionId(revisionText(next));
   if(plannerChat.pending!==pending)return;
   if(!currentCanvasMatches(baseText))throw new CanvasChanged();
-  const label=next.nodes.filter(n=>n.type==='cli').length+' 个 CLI 步骤 · '+next.edges.length+' 条连线';
+  const label=next.nodes.filter(n=>n.type==='agent').length+' 个 CLI 步骤 · '+next.edges.length+' 条连线';
   rememberDesign();graph=next;
   try{save()}catch(error){graph=before;previousDesigns.pop();save();throw error}
   lastResult=null;badgesDone.clear();

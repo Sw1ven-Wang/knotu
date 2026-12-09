@@ -1,17 +1,17 @@
 const $=s=>document.querySelector(s), esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
 const key=()=>crypto.randomUUID()
-const isTaskNode=n=>n?.type==='cli'
+const isTaskNode=n=>n?.type==='agent'
 function node(id,type,name,x,y,prompt=''){return {id,type,name,x,y,prompt}}
 function edge(from,to,op='always',value=''){return {id:key(),from,to,op,value}}
 // A history selection belongs to this tab even if a different tab saves during navigation.
 let openingDesign=null;
 try{openingDesign=JSON.parse(sessionStorage.getItem('weave.openDesign'))}catch{}
-const savedGraph=(openingDesign?.id&&localStorage.getItem('weave.design.'+openingDesign.id))||localStorage.getItem('weave.activeDesign');
+const savedGraph=(openingDesign?.id&&localStorage.getItem('weave.design.v2.'+openingDesign.id))||localStorage.getItem('weave.activeDesign.v2');
 sessionStorage.removeItem('weave.openDesign');
 let graph
 try{const saved=JSON.parse(savedGraph);if(saved?.nodes?.length)graph=saved}catch{}
 let zoom=1,pan={x:0,y:0},active=new Set(),running=false,records=[],message='就绪',drag=null
-const save=()=>{localStorage['weave.activeDesign']=JSON.stringify(graph);if(typeof storeDesign==='function')storeDesign(graph)}, find=id=>graph.nodes.find(n=>n.id===id)
+const save=()=>{localStorage['weave.activeDesign.v2']=JSON.stringify(graph);if(typeof storeDesign==='function')storeDesign(graph)}, find=id=>graph.nodes.find(n=>n.id===id)
 const dims=n=>['start','end'].includes(n.type)?[110,48]:['loop','branch','join'].includes(n.type)?[132,60]:[170,93]
 // Saved layouts use the original grid units. Painting and pointer input share this conversion.
 const layoutScale={x:1.4,y:1.25};
