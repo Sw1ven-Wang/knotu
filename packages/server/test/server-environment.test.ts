@@ -1,3 +1,4 @@
+import { isLoopbackHost } from '../src/providers.js';
 import { runInNewContext } from 'node:vm';
 import { readFile } from 'node:fs/promises';
 import { git, head } from '../src/worktrees.js';
@@ -218,32 +219,61 @@ test('checks an Anthropic model list under its configured base path using both a
   }
 },15000);
 
-const [proxyNodeMajor,proxyNodeMinor]=process.versions.node.split('.').map(Number);
-test.skipIf(proxyNodeMajor===24&&proxyNodeMinor<5)('uses a scoped HTTP proxy and observes NO_PROXY without changing other requests',async()=>{
+test('recognizes normalized loopback hostnames without trusting hostname prefixes',()=>{
+  for(const hostname of ['127.0.0.1','127.255.0.4','[::1]','localhost','localhost.'])
+    expect(isLoopbackHost(new URL('http://'+hostname).hostname)).toBe(true);
+  for(const hostname of ['128.0.0.1','127.0.0.1.example.invalid','localhost.example.invalid','[::2]'])
+    expect(isLoopbackHost(new URL('http://'+hostname).hostname)).toBe(false);
+});
+
+test('keeps model probes and secrets off HTTP_PROXY for loopback endpoints',async()=>{
+  const secret='loopback-fixture-key';
   let proxyHits=0,originHits=0;
-  const origin=createServer((_request,response)=>{originHits++;response.end('origin');});
-  const proxy=createServer((request,response)=>{
-    if(/^http:\/\/127\.0\.0\.1:\d+\/models$/.test(request.url??''))proxyHits++;
-    response.end('proxied');
+  const origin=createServer((request,response)=>{
+    originHits++;
+    response.writeHead(request.headers.authorization==='Bearer '+secret?200:401).end();
   });
+  const proxy=createServer((_request,response)=>{proxyHits++;response.writeHead(401).end();});
   for(const server of [origin,proxy])await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
   try{
     const port=(origin.address() as {port:number}).port;
     const proxyPort=(proxy.address() as {port:number}).port;
-    await api('providers','POST',{name:'Proxy probe',kind:'openai',model:'fixture',baseUrl:'http://127.0.0.1:'+port,secret:'test-key'},201);
-    vi.stubEnv('http_proxy','http://127.0.0.1:'+proxyPort);
+    const profile=await api('providers','POST',{name:'Loopback probe',kind:'openai',model:'fixture',baseUrl:'http://127.0.0.1:'+port,secret},201);
+    vi.stubEnv('HTTP_PROXY','http://127.0.0.1:'+proxyPort);
+    vi.stubEnv('http_proxy',undefined);
     vi.stubEnv('no_proxy','example.invalid');
-    await api('environment?refresh=1');
-    expect([proxyHits,originHits]).toEqual([1,0]);
-    vi.stubEnv('no_proxy','127.0.0.1');
-    await api('environment?refresh=1');
-    expect([proxyHits,originHits]).toEqual([1,1]);
+    const result=await api('environment?refresh=1');
+    expect([proxyHits,originHits]).toEqual([0,1]);
+    expect(checkMap(result)['provider.'+profile.id+'.auth'].status).toBe('ok');
+    expect(JSON.stringify(result)).not.toContain(secret);
   }finally{
     for(const server of [origin,proxy]){
       server.closeAllConnections();
       await new Promise<void>(resolve=>server.close(()=>resolve()));
     }
   }
+},15000);
+
+const [proxyNodeMajor,proxyNodeMinor]=process.versions.node.split('.').map(Number);
+test.skipIf(proxyNodeMajor===24&&proxyNodeMinor<5)('still uses the configured proxy for a non-loopback HTTPS probe',async()=>{
+  let target='', exposed=false;
+  const proxy=createServer();
+  proxy.on('connect',(request,socket)=>{
+    target=request.url??'';
+    exposed=Boolean(request.headers.authorization||request.headers['x-api-key']);
+    socket.end('HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n');
+  });
+  await new Promise<void>(resolve=>proxy.listen(0,'127.0.0.1',resolve));
+  try{
+    vi.stubEnv('https_proxy','http://127.0.0.1:'+(proxy.address() as {port:number}).port);
+    vi.stubEnv('no_proxy','127.0.0.1');
+    const profile=await api('providers','POST',{name:'Proxy probe',kind:'anthropic',model:'fixture',
+      baseUrl:'https://provider.invalid',secret:'secret-key'},201);
+    const result=await api('environment?refresh=1');
+    expect(target).toBe('provider.invalid:443');
+    expect(exposed).toBe(false);
+    expect(checkMap(result)['provider.'+profile.id+'.reach'].status).toBe('warn');
+  }finally{await new Promise<void>(resolve=>proxy.close(()=>resolve()));}
 },15000);
 
 test.skipIf(process.platform!=='linux')('names just the missing Claude dependency in summary and suggested command',async()=>{

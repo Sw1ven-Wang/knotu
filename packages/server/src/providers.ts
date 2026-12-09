@@ -1,3 +1,4 @@
+import { isIPv4 } from 'node:net';
 import { randomUUID } from 'node:crypto';
 import { chmodSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -8,6 +9,10 @@ import { HttpError, Store } from './store.js';
 export type ProviderKind = 'anthropic' | 'openai';
 export type ProviderConfig = { kind: ProviderKind; baseUrl: string; model: string; secret?: string };
 type ProviderRow = { id: string; name: string; kind: ProviderKind; base_url: string; model: string; secret_ref: string | null };
+export function isLoopbackHost(hostname:string):boolean {
+  return hostname==='localhost'||hostname==='localhost.'||hostname==='[::1]'||
+    (isIPv4(hostname)&&hostname.startsWith('127.'));
+}
 export const providerForCli = (cli: Cli) => cli === 'codex' ? 'openai' : cli === 'claude' ? 'anthropic' : undefined;
 const visible = (row: ProviderRow) => ({ id: row.id, name: row.name, kind: row.kind, baseUrl: row.base_url, model: row.model, hasSecret: Boolean(row.secret_ref) });
 
@@ -46,7 +51,7 @@ export class Providers {
     try { url = new URL(baseUrl); }
     catch { throw new HttpError(400, '提供方地址无效。'); }
     if (url.username || url.password || url.search || url.hash ||
-      (url.protocol !== 'https:' && !(url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)))) {
+      (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopbackHost(url.hostname)))) {
       throw new HttpError(400, '提供方使用 HTTPS 地址，本机服务可使用 HTTP。地址不能包含凭据、查询参数或片段。');
     }
     const old = previous ? previous.secret_ref : null, replacement = typeof secret === 'string' && secret ? randomUUID() : null;

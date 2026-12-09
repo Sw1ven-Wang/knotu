@@ -10,7 +10,7 @@ import type { Cli, Graph, Permission } from '@weave/core';
 import { validateGraph, worktreeDefaults } from '@weave/core';
 import { cliEnvironment, redactSecrets } from './cli-environment.js';
 import { claudeSandbox, cliIds, commands, resolveCommand } from './runner.js';
-import { providerForCli, Providers } from './providers.js';
+import { isLoopbackHost, providerForCli, Providers } from './providers.js';
 
 export type CheckStatus='ok'|'warn'|'fail'|'skip'|'na';
 export type Check={id:string;label:string;status:CheckStatus;summary:string;detail?:string;condition?:'head-missing';fix?:{text:string;command?:string};durationMs:number};
@@ -89,11 +89,11 @@ function login(cli:Cli,result:CommandResult):Answer{
 const [nodeMajor,nodeMinor]=process.versions.node.split('.').map(Number);
 const hasScopedProxy=nodeMajor>24||(nodeMajor===24&&nodeMinor>=5);
 
-async function providerStatus(url:URL,headers:Record<string,string>,env:NodeJS.ProcessEnv,signal:AbortSignal){
+async function providerStatus(url:URL,headers:Record<string,string>,proxyEnv:NodeJS.ProcessEnv|undefined,signal:AbortSignal){
   const tls=url.protocol==='https:';
   const Agent=tls?HttpsAgent:HttpAgent, get=tls?httpsGet:httpGet;
   // Node 24.5+ supports request-scoped proxy settings without changing the server's global agent.
-  const agent=new Agent({proxyEnv:hasScopedProxy?env:undefined,keepAlive:false});
+  const agent=new Agent({proxyEnv:hasScopedProxy?proxyEnv:undefined,keepAlive:false});
   try{
     return await new Promise<number>((resolve,reject)=>{
       const request=get(url,{agent,headers,signal},response=>{
@@ -203,13 +203,14 @@ export class Environment {
       const config=profiles.get(profile.id);
       const id='provider.'+profile.id+'.',label=redact(profile.name);
       const url=new URL(profile.kind==='anthropic'?'v1/models':'models',profile.baseUrl.replace(/\/+$/,'')+'/');
+      const loopback=isLoopbackHost(url.hostname);
       const reply=async(signal:AbortSignal)=>{
         const headers:Record<string,string>={};
         if(config?.secret){
           if(profile.kind==='anthropic'){headers['x-api-key']=config.secret;headers['anthropic-version']='2023-06-01';}
           headers.Authorization='Bearer '+config.secret;
         }
-        return providerStatus(url,headers,proxyEnv,AbortSignal.any([signal,AbortSignal.timeout(5000)]));
+        return providerStatus(url,headers,loopback?undefined:proxyEnv,AbortSignal.any([signal,AbortSignal.timeout(5000)]));
       };
       let promise:Promise<number>|undefined;
       const response=(signal:AbortSignal)=>promise??=reply(signal);
@@ -220,7 +221,7 @@ export class Environment {
           try{const code=await response(signal);return ok('端点已返回 HTTP 响应。','GET '+redact(new URL(profile.baseUrl).origin)+' /…/models → HTTP '+code);}
           catch(error){
             const timedOut=error instanceof Error&&error.name==='TimeoutError';
-            const proxyHint=proxyConfigured?(hasScopedProxy?'已读取本机代理设置（遵循 NO_PROXY）。':'当前 Node 版本的探测未走代理。'):'';
+            const proxyHint=loopback?'回环端点使用直连。':proxyConfigured?(hasScopedProxy?'已读取本机代理设置（遵循 NO_PROXY）。':'当前 Node 版本的探测未走代理。'):'';
             return warn(timedOut?'检测未完成，可重试。':'无法确认模型列表端点可达。',{text:'检查地址、代理和网络。'},(timedOut?'端点检测超过 5 秒。':'')+proxyHint||undefined);
           }
         }},
