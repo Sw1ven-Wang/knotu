@@ -647,6 +647,12 @@ test('uses a real scoped helper for Antigravity fallback submissions', {skip:pro
   expect(app.store.db.prepare('SELECT valid FROM submissions').get()?.valid).toBe(1);
 });
 
+test.skipIf(process.platform!=='linux')('accepts a legitimate command helper descended from the dispatch in a new session',async()=>{
+  const run=await launch(linear('Detached helper',agent('agy','antigravity',{prompt:'[node=agy] [fallback-submit] [detached-helper]'})));
+  await runStatus(run.id,'done');
+  expect(app.store.db.prepare('SELECT valid FROM submissions').get()?.valid).toBe(1);
+},15000);
+
 test('rejects a fourth level of delegation and accepts a scoped reply',async()=>{
   const delegate=(to:string,expectError?:string)=>tool('weave_delegate',{to,task:'Review',expectError});
   const design=linear('Delegate depth',agent('one','codex',{prompt:'[node=one] '+delegate('two')}));

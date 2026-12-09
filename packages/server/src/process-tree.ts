@@ -9,7 +9,7 @@ function proc(pid: number) {
   try {
     const stat = readFileSync('/proc/' + pid + '/stat', 'utf8');
     const fields = stat.slice(stat.lastIndexOf(') ') + 2).split(' ');
-    return { state: fields[0], group: Number(fields[2]), session: Number(fields[3]), start: fields[19] };
+    return { state: fields[0], parent: Number(fields[1]), group: Number(fields[2]), session: Number(fields[3]), start: fields[19] };
   } catch (error) {
     if (error instanceof Error && 'code' in error && ['ENOENT', 'ESRCH'].includes(String(error.code))) return;
     throw error;
@@ -75,7 +75,20 @@ export async function stopRecordedProcess(identity: ProcessIdentity, rootExited 
   } catch { return false; }
 }
 
-/** The TCP peer must own its socket in this dispatch's recorded Linux session. */
+function belongsToDispatch(pid:number, identity:ProcessIdentity, start:string): string|undefined {
+  const target=proc(pid);
+  if(!target?.start)return;
+  if(target.session===identity.pgid)return target.start;
+  let child=target;
+  for(let hops=0;hops<128&&child.parent>1;hops++){
+    const parent=proc(child.parent);
+    if(!parent?.start||BigInt(parent.start)>BigInt(child.start))return;
+    if(child.parent===identity.pid)return parent.start===start?target.start:undefined;
+    child=parent;
+  }
+}
+
+/** Verify socket ownership by an unchanged process in the dispatch session or descended from its live root. */
 export function ownsTurnConnection(identity: ProcessIdentity | undefined, clientPort: number, serverPort: number): boolean {
   if (process.platform !== 'linux') return true;
   if (!identity || identity.platform !== 'linux' || identity.pid !== identity.pgid || !clientPort || !serverPort) return false;
@@ -94,12 +107,15 @@ export function ownsTurnConnection(identity: ProcessIdentity | undefined, client
     }
     if (!inodes.size) return false;
     for (const pid of readdirSync('/proc')) {
-      if (!/^\d+$/.test(pid) || proc(Number(pid))?.session !== identity.pgid) continue;
+      if (!/^\d+$/.test(pid)) continue;
+      const candidate=Number(pid), birth=belongsToDispatch(candidate,identity,start);
+      if(!birth)continue;
       const directory = '/proc/' + pid + '/fd';
       try {
         for (const fd of readdirSync(directory)) {
           try {
-            if (inodes.has(readlinkSync(join(directory,fd))) && proc(Number(pid))?.session === identity.pgid) return true;
+            if(inodes.has(readlinkSync(join(directory,fd)))&&proc(identity.pid)?.start===start&&
+              belongsToDispatch(candidate,identity,start)===birth)return true;
           } catch { /* File descriptors can close while the peer is being checked. */ }
         }
       } catch { /* Processes can exit while the peer is being checked. */ }

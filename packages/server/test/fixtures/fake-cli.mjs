@@ -1,5 +1,6 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { once } from 'node:events';
 import { execFileSync, execSync, spawn } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
@@ -164,7 +165,17 @@ if(format==='antigravity' && prompt.includes('[fallback-submit]')){
  if(!launcher)throw Error('Missing temporary tool launcher');
  const settings=JSON.parse(value('--settings'));
  if(!settings.permissions.allow.some(rule=>rule.includes('weave_submit')))throw Error('Missing scoped allow rule');
- const result=execFileSync(launcher,['weave_submit','--json',JSON.stringify({fields:data})],{encoding:'utf8'});
+ const helperArgs=['weave_submit','--json',JSON.stringify({fields:data})];
+ let result;
+ if(prompt.includes('[detached-helper]')){
+  const helper=spawn(launcher,helperArgs,{detached:true,stdio:['ignore','pipe','pipe']});
+  let output='';
+  helper.stdout.on('data',chunk=>output+=chunk);
+  helper.stderr.on('data',chunk=>output+=chunk);
+  const [code]=await once(helper,'close');
+  if(code!==0)throw Error(output);
+  result=output;
+ }else result=execFileSync(launcher,helperArgs,{encoding:'utf8'});
  if(!result.includes('已提交'))throw Error('Fallback tool submission rejected');
 }
 if(prompt.includes('[credential-probe]')){
