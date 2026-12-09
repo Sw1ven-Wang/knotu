@@ -54,9 +54,9 @@ function environmentCardStatus(checks){
 }
 function openEnvironment(){
  const identities=Object.entries(cliTools).map(([id,tool])=>
-  '<section class="envCard" data-env-group="'+id+'"><header class="envCardHead">'+roleBadge(cliBadge(id))+
+  '<section class="envCard" data-env-group="'+id+'"><div class="envCardHead">'+roleBadge(cliBadge(id))+
   '<div class="envIdentity"><h3>'+esc(tool.title)+'</h3><small data-env-version>'+esc(tool.command)+'</small><code data-env-path></code></div>'+
-  '<div data-env-state>'+envBadge('pending')+'</div></header><div data-env-items></div>'+
+  '<div data-env-state>'+envBadge('pending')+'</div></div><div data-env-items></div>'+
   '<footer class="envDeep"><div data-env-deep></div><div class="envDeepActions">'+
   '<a data-env-doc class="fileLink" href="'+esc(tool.docs)+'" target="_blank" rel="noreferrer" hidden>安装说明</a>'+
   '<button type="button" data-env-probe="'+id+'" disabled>深度检测</button><span>会消耗一次模型调用</span></div></footer></section>').join('');
@@ -86,7 +86,8 @@ function openEnvironment(){
    entry.querySelector('[data-env-state]').innerHTML=badge;
    shortcuts.querySelector('[data-env-jump="'+group+'"]').innerHTML=esc(cliTools[group].title)+badge;
    entry.querySelector('[data-env-version]').textContent=checklist.get(group+'.version')?.summary??cliTools[group].command;
-   entry.querySelector('[data-env-path]').textContent=install?.detail??'';
+   const path=entry.querySelector('[data-env-path]');
+   path.title=path.textContent=install?.detail??'';
    entry.querySelector('[data-env-doc]').hidden=!missing;
    entry.querySelector('[data-env-probe]').disabled=install?.status!=='ok'||deep[group]?.status==='running';
    if(status==='pending')pending++;else counts[status]++;

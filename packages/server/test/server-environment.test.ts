@@ -287,6 +287,18 @@ test.skipIf(process.platform!=='linux')('names just the missing Claude dependenc
   expect(check).toMatchObject({status:'fail',summary:'Claude 终端沙箱缺少 socat。',fix:{command:'sudo apt install socat'}});
 });
 
+test('renders CLI card headings outside the site header styles',async()=>{
+  const code=await readFile(new URL('../../../apps/web/agent-connections.js',import.meta.url),'utf8');
+  const stop=new Error('Captured dialog markup');
+  let markup='';
+  expect(()=>runInNewContext(code+'\nopenEnvironment()',{
+    cliTools:{codex:{title:'Codex',command:'codex',docs:'#'}},
+    esc:String,cliBadge:()=>null,roleBadge:()=>'',
+    openDialog(_title:string,body:string){markup=body;throw stop;},
+  })).toThrow(stop);
+  expect(markup).toMatch(/<div class="envCardHead">.*?<code data-env-path><\/code>.*?<div data-env-items>/s);
+});
+
 test('summarizes only operational checks and explains alternative provider login',async()=>{
   const code=await readFile(new URL('../../../apps/web/agent-connections.js',import.meta.url),'utf8');
   const status=runInNewContext(code+'\nenvironmentCardStatus') as (checks:{id:string;status:string}[])=>{status:string;label:string};
