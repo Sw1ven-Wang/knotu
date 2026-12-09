@@ -18,7 +18,7 @@ function applyRun(run,show=false){
  if(!show&&currentRun?.status==='running'&&currentRun.id!==run.id)return;
  if(run.workflowId!==graph.uid||currentRun?.id===run.id&&currentRun.revision>run.revision)return;
  const changed=currentRun?.id!==run.id||currentRun?.status!==run.status||currentRun?.cleanup?.length!==run.cleanup?.length;
- currentRun=run;running=run.status==='running';active=new Set(run.active);
+ currentRun=run;running=run.status==='running';active=new Set(run.active);waiting=new Set(run.waiting);
  records=run.records.map(displayRecord);
  badgesDone.clear();
  for(const entry of records)if(entry.nodeId)badgesDone.set(entry.nodeId,(badgesDone.get(entry.nodeId)||0)+1);

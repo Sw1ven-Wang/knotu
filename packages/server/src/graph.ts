@@ -51,7 +51,8 @@ export function graphFrom(raw: unknown): Graph {
       requireShape(optional(node.sessionPolicy, value => typeof value==='string' && ['fresh','run','persistent'].includes(value)) &&
         optional(node.resumeFailure, value => value === 'fail' || value === 'fresh') &&
         optional(node.providerProfile, value => typeof value === 'string' && (value === '' || id(value))) &&
-        optional(node.model, validModelId), '会话策略或提供方配置无效。');
+        optional(node.model, validModelId) &&
+        optional(node.permission, value=>value==='read-only'||value==='workspace-write'||value==='full'), '会话策略或提供方配置无效。');
       if (node.fields !== undefined) { fields(node.fields); requireShape((node.fields as unknown[]).length, '至少声明一个交付字段。'); }
       if (node.inputs !== undefined) fields(node.inputs, true);
     }
@@ -88,6 +89,14 @@ export function graphFrom(raw: unknown): Graph {
       }
       if (map.messageFields !== undefined) fields(map.messageFields);
       if (map.reducers !== undefined) asObject(map.reducers);
+    }
+  }
+  if(graph.channels!==undefined){
+    requireShape(Array.isArray(graph.channels)&&graph.channels.length<=550,'通道数量无效。');
+    for(const item of graph.channels){
+      const channel=asObject(item);
+      requireShape(id(channel.id)&&id(channel.from)&&id(channel.to)&&Array.isArray(channel.kinds)&&
+        channel.kinds.every(kind=>kind==='delegate'||kind==='message')&&count(channel.maxCalls),'通道格式无效。');
     }
   }
   const result = graph as unknown as Graph;

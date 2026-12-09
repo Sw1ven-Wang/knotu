@@ -38,6 +38,10 @@ export class Sessions {
       : this.store.db.prepare("SELECT * FROM agent_sessions WHERE workflow_id=? AND node_key=? AND cli=? AND policy='persistent' AND provider_scope=?")
         .get(row.workflow_id, node.id, node.cli,this.scope(node))) as SessionRow | undefined;
   }
+  messageSession(row:RunRow,node:AgentNode):SessionRow|undefined {
+    return this.store.db.prepare("SELECT * FROM agent_sessions WHERE run_id=? AND node_key=? AND cli=? AND provider_scope=? AND cli_session_id IS NOT NULL ORDER BY rowid DESC LIMIT 1")
+      .get(row.id,node.id,node.cli,this.scope(node)) as SessionRow|undefined;
+  }
   reserve(row: RunRow, node: AgentNode): SessionRow {
     const previous = this.select(row, node);
     if (previous) {
@@ -52,7 +56,7 @@ export class Sessions {
     return session;
   }
   busy(id: string): boolean {
-    return Boolean(this.store.db.prepare("SELECT 1 FROM dispatches WHERE session_id=? AND (status='running' OR process_clean=0) LIMIT 1").get(id));
+    return Boolean(this.store.db.prepare("SELECT 1 FROM dispatches WHERE session_id=? AND (status IN ('running','waiting') OR process_clean=0) LIMIT 1").get(id));
   }
   get(id: string): SessionRow {
     const row = this.store.db.prepare('SELECT * FROM agent_sessions WHERE id=?').get(id) as SessionRow | undefined;
@@ -82,7 +86,7 @@ export class Sessions {
     if(node?.type!=='agent'||session.provider_scope!==this.scope(node))return false;
     if(session.policy==='persistent'&&this.store.db.prepare("SELECT 1 FROM runs WHERE workflow_id=? AND status='running' LIMIT 1").get(session.workflow_id))return false;
     return Boolean(session.cli_session_id && sessionIdPattern.test(session.cli_session_id) && !this.busy(session.id) && run.status !== 'running' &&
-      !this.store.db.prepare("SELECT 1 FROM dispatches WHERE run_id=? AND (status='running' OR process_clean=0) LIMIT 1").get(session.run_id));
+      !this.store.db.prepare("SELECT 1 FROM dispatches WHERE run_id=? AND (status IN ('running','waiting') OR process_clean=0) LIMIT 1").get(session.run_id));
   }
   list(workflowId: string, nodeId: string) {
     this.store.workflow(workflowId);

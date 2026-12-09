@@ -11,6 +11,20 @@ export function validateGraph(graph: Graph, { connected = true }: { connected?: 
   if (new Set(graph.edges.map(edge => edge.id)).size !== graph.edges.length) {
     issues.push({ code: 'duplicate-edge', message: '连线 ID 重复' });
   }
+  const channels = graph.channels ?? [];
+  const channelIds = new Set<string>(), channelKinds=new Set<string>();
+  for (const channel of channels) {
+    if (!channel.id || channelIds.has(channel.id) || channel.from === channel.to ||
+      byId.get(channel.from)?.type !== 'agent' || byId.get(channel.to)?.type !== 'agent' ||
+      !Number.isSafeInteger(channel.maxCalls) || channel.maxCalls < 1 || !Array.isArray(channel.kinds) ||
+      !channel.kinds.length || new Set(channel.kinds).size !== channel.kinds.length ||
+      channel.kinds.some(kind => (kind !== 'delegate' && kind !== 'message') ||
+        channelKinds.has(JSON.stringify([channel.from,channel.to,kind])))) {
+      issues.push({code:'channel',message:'通道需要唯一 ID、不同的 Agent 端点、有效类型和正整数调用上限。'});
+    }
+    channelIds.add(channel.id);
+    for (const kind of channel.kinds ?? []) channelKinds.add(JSON.stringify([channel.from,channel.to,kind]));
+  }
   for (const node of graph.nodes) {
     if (node.type === 'end' && node.deliver && node.deliver !== 'auto' &&
       !ancestors(graph, node.id).some(prior => schema(prior).some(field => prior.id + '.' + field.name === node.deliver))) {
@@ -70,7 +84,17 @@ export function validateGraph(graph: Graph, { connected = true }: { connected?: 
     return seen;
   }
   const reachable = walk([starts[0].id], 'from', 'to'), deliverable = walk(ends.map(node => node.id), 'to', 'from');
+  const channelReachable = new Set(reachable);
+  const queue = [...reachable];
+  for (const id of queue) for (const channel of channels) {
+    if(channel.from!==id||channelReachable.has(channel.to)) continue;
+    channelReachable.add(channel.to);
+    queue.push(channel.to);
+  }
   for (const node of graph.nodes) {
+    const channelOnly=node.type==='agent'&&!reachable.has(node.id)&&channelReachable.has(node.id)&&
+      !graph.edges.some(edge=>edge.from===node.id||edge.to===node.id);
+    if(channelOnly)continue;
     if (!reachable.has(node.id)) issues.push({ code: 'unreachable', nodeId: node.id, message: '「' + node.name + '」尚未接入流程' });
     if (!deliverable.has(node.id)) issues.push({ code: 'undeliverable', nodeId: node.id,
       message: '「' + node.name + '」还没有通往交付节点的路径，请连接下一步' });

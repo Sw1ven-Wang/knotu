@@ -5,8 +5,9 @@ export type Field = { name: string; type: FieldType; note?: string; publish?: st
 export type Input = Field & { source: string; first: boolean; rework: boolean };
 export type Cli = 'codex' | 'claude' | 'antigravity';
 export type NodeBase = { id: string; name: string; x?: number; y?: number; prompt?: string };
+export type Permission = 'read-only' | 'workspace-write' | 'full';
 export type AgentNode = NodeBase & {
-  type: 'agent'; cli: Cli; prompt: string; fields?: Field[]; inputs?: Input[];
+  type: 'agent'; cli: Cli; permission?: Permission; prompt: string; fields?: Field[]; inputs?: Input[];
   delivery?: 'single' | 'stream'; providerProfile?: string; model?: string;
   sessionPolicy?: 'fresh' | 'run' | 'persistent'; shareContext?: 'none' | 'summary';
   resumeFailure?: 'fail' | 'fresh';
@@ -23,7 +24,7 @@ export type DiscussionNode = NodeBase & {
   maxRounds: number; endWhen: 'consensus' | 'moderator' | 'maxRounds'; keepRecentRounds?: number;
 };
 export type Node = AgentNode | ControlNode | DiscussionNode;
-export type Channel = { from: string; to: string; kinds: ('delegate' | 'message')[]; maxCalls: number };
+export type Channel = { id: string; from: string; to: string; kinds: ('delegate' | 'message')[]; maxCalls: number };
 export type Phase = 'first' | 'rework';
 export type Condition = {
   op: 'always' | 'never' | 'equals' | 'gte' | 'lt' | 'contains' | 'round' | 'custom';

@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { identifyProcess, stopRecordedProcess } from './process-tree.js';
 import type { ProcessIdentity } from './process-tree.js';
 import { StringDecoder } from 'node:string_decoder';
-import type { Cli, Data, Field, WeaveEvent } from '@weave/core';
+import type { Cli, Data, Field, Permission, WeaveEvent } from '@weave/core';
 import { randomUUID } from 'node:crypto';
 import { cliEnvironment, redactSecrets } from './cli-environment.js';
 import { normalizeEvent } from './cli-events.js';
@@ -17,13 +17,13 @@ export type { WeaveEvent } from '@weave/core';
 
 export const commands = { codex: 'codex', claude: 'claude', antigravity: 'agy' } as const;
 export const cliIds = Object.keys(commands) as Cli[];
-export const cliCapabilities = (cli: Cli) => ({ resume: true, mcp: false, streamJson: true, providerOverride: cli !== 'antigravity' });
+export const cliCapabilities = (cli: Cli) => ({ resume: true, mcp: cli !== 'antigravity', streamJson: true, providerOverride: cli !== 'antigravity' });
 const labels = { codex: 'Codex CLI', claude: 'Claude Code', antigravity: 'Antigravity' };
 const resultLimit = 2 * 1024 * 1024, outputLimit = 16 * resultLimit;
 
 export type TurnOptions = {
   sessionId?: string; prompt: string; cwd: string; env: NodeJS.ProcessEnv;
-  mcp?: { command: string; args: string[] }; profile?: ProviderConfig; model?: string; structured?: boolean; turnDirectory?: string;
+  mcp?: { command: string; args: string[] }; permission?: Permission; secrets?: string[]; profile?: ProviderConfig; model?: string; structured?: boolean; turnDirectory?: string;
   signal: AbortSignal; planning?: boolean; onProcess?: (identity: ProcessIdentity) => void; onCleanup?: (clean: boolean) => void;
 };
 export interface CliAdapter {
@@ -68,22 +68,29 @@ function file(path: string): boolean {
 }
 
 export function invocation(id: Cli, prompt: string, output: string, planning = false,
-  sessionId?: string, modelArgs: string[] = []) {
+  sessionId?: string, modelArgs: string[] = [], permission: Permission = 'workspace-write', mcpArgs: string[] = []) {
   if (id === 'codex') {
     const limits = planning ? ['--sandbox', 'read-only', '--ephemeral', '--disable', 'shell_tool', '-c', 'mcp_servers={}',
-      '-c', 'web_search="disabled"', '--disable', 'apps', '--disable', 'plugins'] : [];
+      '-c', 'web_search="disabled"', '--disable', 'apps', '--disable', 'plugins']
+      : permission==='full'?['--dangerously-bypass-approvals-and-sandbox']
+      : ['-c','sandbox_mode='+JSON.stringify(permission),'-c','approval_policy="never"'];
     const base = planning ? [...limits, '--color', 'never', '--output-last-message', output]
-      : sessionId ? ['--json'] : ['--json', '--color', 'never'];
-    return { args: ['exec', ...(sessionId ? ['resume', sessionId] : []), ...base, ...modelArgs, '--skip-git-repo-check', '-'], input: prompt };
+      : sessionId ? [...limits,'--json'] : [...limits,'--json', '--color', 'never'];
+    return { args: ['exec', ...(sessionId ? ['resume', sessionId] : []), ...base, ...mcpArgs, ...modelArgs, '--skip-git-repo-check', '-'], input: prompt };
   }
   if (id === 'claude') {
     const limits = planning ? ['--tools', '', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
-      '--no-session-persistence', '--settings', '{"disableAllHooks":true}'] : [];
+      '--no-session-persistence', '--settings', '{"disableAllHooks":true}']
+      : permission==='full'?['--dangerously-skip-permissions']
+      : permission==='read-only'?['--permission-mode','dontAsk','--tools','Read,Glob,Grep,LS']
+      : ['--permission-mode','acceptEdits'];
     const mode = planning ? ['--output-format', 'json'] : ['--output-format', 'stream-json', '--verbose',
       ...(sessionId ? ['--resume', sessionId] : ['--session-id', randomUUID()])];
-    return { args: ['-p', ...limits, ...mode, ...modelArgs, '--input-format', 'text'], input: prompt };
+    return { args: ['-p', ...limits, ...mode, ...mcpArgs, ...modelArgs, '--input-format', 'text'], input: prompt };
   }
-  const limits = planning ? ['--mode', 'plan', '--sandbox', '--disable-slash-commands'] : [];
+  const limits = planning ? ['--mode', 'plan', '--sandbox', '--disable-slash-commands']
+    : permission==='full'?['--dangerously-skip-permissions']
+    : ['--mode',permission==='read-only'?'plan':'accept-edits','--sandbox'];
   return { args: [...limits, ...(sessionId ? ['--conversation', sessionId] : []), ...modelArgs, '--input-format', 'stream-json', '--output-format', 'stream-json'],
     input: JSON.stringify({ event: 'user', message: { content: prompt } }) + '\n' };
 }
@@ -185,12 +192,33 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
           await writeFile(secretPath,secret,{mode:0o600,flag:'wx'});
         }
         const launch = providerLaunch(id, options.profile, options.model, secretPath);
+        if(id==='claude'&&!planning&&options.permission!=='full'){
+          const index=launch.args.indexOf('--settings');
+          const settings=index<0?{}:JSON.parse(launch.args[index+1]);
+          settings.sandbox={enabled:true,failIfUnavailable:true,allowUnsandboxedCommands:false,
+            filesystem:{allowWrite:[],denyWrite:options.permission==='read-only'?['.']:[]}};
+          if(index<0)launch.args.push('--settings',JSON.stringify(settings));
+          else launch.args[index+1]=JSON.stringify(settings);
+        }
+        const mcpArgs:string[]=[];
+        if(options.mcp&&id==='claude'){
+          if(!options.turnDirectory)throw Error('未配置回合私有目录。');
+          const config=join(options.turnDirectory,'mcp.json');
+          await writeFile(config,JSON.stringify({mcpServers:{weave:options.mcp}}),{mode:0o600,flag:'wx'});
+          mcpArgs.push('--mcp-config',config,'--allowedTools','mcp__weave__*');
+        }
+        if(options.mcp&&id==='codex'){
+          mcpArgs.push('-c','mcp_servers.weave.command='+JSON.stringify(options.mcp.command),
+            '-c','mcp_servers.weave.args='+JSON.stringify(options.mcp.args),
+            '-c','mcp_servers.weave.default_tools_approval_mode="approve"');
+        }
         const environment = cliEnvironment(process.env, { ...options.env, ...launch.env });
         const secrets = Object.entries(environment).flatMap(([key, value]) =>
           value && /(?:API_KEY|AUTH_TOKEN|OAUTH_TOKEN)$/i.test(key) ? [value] : []);
         if (secret) secrets.push(secret);
+        secrets.push(...(options.secrets??[]));
         const redact = <T>(value:T) => redactSecrets(value,secrets);
-        const { args, input } = invocation(id, options.prompt, output, planning, options.sessionId, launch.args);
+        const { args, input } = invocation(id, options.prompt, output, planning, options.sessionId, launch.args, options.permission, mcpArgs);
         const gate = fileURLToPath(new URL('./process-gate.js', import.meta.url));
         const cliArgs = [...command, ...args];
         const gated = options.onProcess && (process.platform === 'linux' || process.platform === 'win32');
@@ -318,7 +346,7 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
           if (failure || turnFailure) throw Error(redact(turnFailure || failure!.message));
           try {
             const result = planning ? await parseAnswer(id, Buffer.concat(stdout).toString('utf8'), output)
-              : options.structured === false && answer !== undefined ? { message: typeof answer === 'string' ? answer : JSON.stringify(answer) }
+              : options.structured === false ? { message: answer === undefined ? '' : typeof answer === 'string' ? answer : JSON.stringify(answer) }
               : parseFinal(answer);
             yield { kind: 'result', output: redact(result) };
           } catch (error) { throw Error(redact(error instanceof Error ? error.message : String(error))); }

@@ -1,3 +1,5 @@
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { execSync, spawn } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
@@ -76,6 +78,27 @@ if(prompt.includes('[leak]')){
 if(prompt.includes('[large]'))for(let i=0;i<610;i++)console.log(JSON.stringify({type:'unknown',line:'a'.repeat(3000)}));
 const output = prompt.includes('本次序号和上次标记') ?
   { item: data, done: sequence >= 3, cursor: 'cursor-' + sequence } : data;
+const codexSetting = key => {
+ const entry=args.find(arg=>arg.startsWith('mcp_servers.weave.'+key+'='));
+ return entry&&JSON.parse(entry.split('=').slice(1).join('='));
+};
+const config = format==='codex' && codexSetting('command') ? {command:codexSetting('command'),args:codexSetting('args')}
+ : format==='claude' && value('--mcp-config') && !planning ? JSON.parse(await readFile(value('--mcp-config'),'utf8')).mcpServers.weave : undefined;
+if(config&&!free&&!planning&&!prompt.includes('[invalid]')){
+ const client=new Client({name:'weave-fake-cli',version:'1'});
+ try{
+  await client.connect(new StdioClientTransport(config));
+  if(!(await client.listTools()).tools.some(t=>t.name==='weave_submit'))throw Error('Missing submit tool');
+  if(prompt.includes('[correct-submit]')){
+   const invalid=await client.callTool({name:'weave_submit',arguments:{fields:{}}});
+   if(!invalid.isError)throw Error('Invalid submission was accepted');
+  }
+  if(!prompt.includes('[remind]')||prompt.includes('提交提醒')){
+   const result=await client.callTool({name:'weave_submit',arguments:{fields:data,done:output.done,cursor:output.cursor}});
+   if(result.isError)throw Error(JSON.stringify(result.content));
+  }
+ }finally{await client.close();}
+}
 let answer = free?'续接 '+history.length+' : '+prompt:prompt.includes('[invalid]') ? 'invalid JSON' : '\x60\x60\x60json\n' + JSON.stringify(output) + '\n\x60\x60\x60';
 if (planning) {
   const safe = format === 'codex' ? args.includes('read-only') && args.includes('shell_tool')

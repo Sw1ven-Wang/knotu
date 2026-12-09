@@ -106,8 +106,8 @@ async function refreshSessionPanel(){
     row={card,container:card.querySelector('.sessionEvents'),seen:new Set(),events:new Map()};
     panel.rows.set(turn.id,row);
    }
-   row.card.querySelector('summary').textContent=(turn.turn_kind==='takeover'?'继续对话':'回合 '+(index+1))+' · '+
-    ({running:'执行中',done:'已完成',failed:'失败',cancelled:'已取消',interrupted:'已中断',retrying:'待重试',retried:'已重试'})[turn.status];
+   row.card.querySelector('summary').textContent=(({takeover:'继续对话',delegate:'委托回合',message:'消息回合'})[turn.turn_kind]||'回合 '+(index+1))+' · '+
+    ({running:'执行中',waiting:'等待委托结果',done:'已完成',failed:'失败',cancelled:'已取消',interrupted:'已中断',retrying:'待重试',retried:'已重试'})[turn.status];
    let after=0;
    while(row.seen.has(after+1))after++;
    const events=await cliApi('dispatches/'+turn.id+'/events?after='+after);

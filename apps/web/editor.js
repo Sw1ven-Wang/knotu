@@ -5,7 +5,7 @@ function node(id,type,name,x,y,prompt=''){return {id,type,name,x,y,prompt}}
 function edge(from,to,op='always',value=''){return {id:key(),from,to,op,value}}
 const openingDesign={id:webState.workflow?.id,resumeView:true};
 let graph=webState.workflow?.graph;
-let zoom=1,pan={x:0,y:0},active=new Set(),running=false,records=[],message='就绪',drag=null
+let zoom=1,pan={x:0,y:0},active=new Set(),waiting=new Set(),running=false,records=[],message='就绪',drag=null
 const find=id=>graph.nodes.find(n=>n.id===id)
 const dims=n=>['start','end'].includes(n.type)?[110,48]:['loop','branch','join'].includes(n.type)?[132,60]:[170,93]
 // Saved layouts use the original grid units. Painting and pointer input share this conversion.
@@ -75,8 +75,9 @@ function draw(){
  nodes.innerHTML=graph.nodes.map(n=>{
    const terminal=['start','end'].includes(n.type),meta=appearance(n);
    const box=boxes.get(n.id),name=esc(n.name);
-   const classes=['node',terminal?'terminal':!isTaskNode(n)?'mini':'',active.has(n.id)?'active':badgesDone.has(n.id)?'done':''].join(' ');
-   return '<div role="button" tabindex="0" aria-label="'+name+'" class="'+classes+'" data-id="'+esc(n.id)+'" style="left:'+box.x+'px;top:'+box.y+'px;width:'+box.width+'px;height:'+box.height+'px"><div class=nodehead>'+roleBadge(meta)+'<b dir="auto" title="'+name+'">'+name+'</b></div><div class=meta>'+esc(nodeSub(n))+'</div>'+(n.type==='start'?'':'<i class=port></i>')+(n.type==='end'?'':'<i class="port out"></i>')+'</div>'
+   const classes=['node',terminal?'terminal':!isTaskNode(n)?'mini':'',waiting.has(n.id)?'nodeWaiting':active.has(n.id)?'active':badgesDone.has(n.id)?'done':''].join(' ');
+   return '<div role="button" tabindex="0" aria-label="'+name+'" class="'+classes+'" data-id="'+esc(n.id)+'" style="left:'+box.x+'px;top:'+box.y+'px;width:'+box.width+'px;height:'+box.height+'px"><div class=nodehead>'+roleBadge(meta)+'<b dir="auto" title="'+name+'">'+name+'</b></div><div class=meta>'+esc(nodeSub(n))+'</div>'+(n.type==='start'?'':'<i class=port></i>')+(n.type==='end'?'':'<i class="port out"></i>')+
+    (isTaskNode(n)?'<i class="port out channelPort" title="拖出 Agent 通道"></i>':'')+'</div>'
  }).join('')
  wires.innerHTML='';tags.innerHTML=''
  for(let e of graph.edges){const a=boxes.get(e.from),b=boxes.get(e.to);
@@ -99,10 +100,19 @@ function draw(){
  const returning=a.type==='loop'||b.type==='loop';
  wires.insertAdjacentHTML('beforeend','<path class="wire'+(returning?' returnWire':'')+'" d="'+path+'" fill="none"/><path class=hit data-edge="'+esc(e.id)+'" d="'+path+'" fill="none" stroke="transparent" stroke-width="16"/>')
  tags.insertAdjacentHTML('beforeend','<button class="tag '+(returning?'loop':'')+'" data-edge="'+esc(e.id)+'" style="height:auto;left:' +labelX+'px;top:'+labelY+'px">'+esc(friendlyRule(e))+'</button>')}
+ for(const channel of graph.channels||[]){
+  const a=boxes.get(channel.from),b=boxes.get(channel.to);
+  if(!a||!b)continue;
+  const x=a.x+a.width,y=a.y+a.height*.78,X=b.x,Y=b.y+b.height*.78;
+  const path='M '+x+' '+y+' C '+(x+70)+' '+(y+25)+' '+(X-70)+' '+(Y+25)+' '+X+' '+Y;
+  wires.insertAdjacentHTML('beforeend','<path class="channelWire" d="'+path+'" fill="none"/>');
+  tags.insertAdjacentHTML('beforeend','<button class="tag channelTag" data-channel="'+esc(channel.id)+'" style="left:'+
+   ((x+X)/2)+'px;top:'+((y+Y)/2+18)+'px">'+(channel.kinds.map(k=>k==='delegate'?'委托':'消息').join(' / '))+'</button>');
+ }
 }
 function point(e){let r=view.getBoundingClientRect();return {x:(e.clientX-r.x+view.scrollLeft-pan.x)/(zoom*layoutScale.x),y:(e.clientY-r.y+view.scrollTop-pan.y)/(zoom*layoutScale.y)}}
 document.onpointerdown=e=>{
- if(drag||!e.isPrimary||dlg.open||(e.target.closest('button,[data-edge]')&&!e.target.closest('[data-kind]')))return
+ if(drag||!e.isPrimary||dlg.open||(e.target.closest('button,[data-edge],[data-channel]')&&!e.target.closest('[data-kind]')))return
  let chip=e.target.closest('[data-kind]'),card=e.target.closest('.node')
  if(!chip&&!view.contains(e.target))return
  if(running&&(chip||card))return
@@ -131,20 +141,41 @@ document.onpointermove=e=>{
    }
    Object.assign(floating.style,{left:e.clientX+4+'px',top:e.clientY+4+'px'});
  }
- else if(drag.wire){$('#draft')?.remove();const box=canvasBox(drag.n);wires.insertAdjacentHTML('beforeend','<path id=draft fill="none" stroke-dasharray="4 4" d="M '+(box.x+box.width)+' '+(box.y+box.height/2)+' L '+p.x*layoutScale.x+' '+p.y*layoutScale.y+'"/>')}
+ else if(drag.wire){$('#draft')?.remove();const box=canvasBox(drag.n);wires.insertAdjacentHTML('beforeend','<path id=draft fill="none" stroke-dasharray="4 4" d="M '+(box.x+box.width)+' '+(box.y+box.height*(drag.wire.classList.contains('channelPort') ? .78 : .5))+' L '+p.x*layoutScale.x+' '+p.y*layoutScale.y+'"/>')}
  else if(drag.n){drag.n.x=drag.origin.x+dx/(zoom*layoutScale.x);drag.n.y=drag.origin.y+dy/(zoom*layoutScale.y);draw()}
  else{pan={x:drag.pan.x+dx,y:drag.pan.y+dy};transform()}
 }
 function clearDrag(){drag=null;view.classList.remove('panning');$('#draft')?.remove();$('#float')?.remove()}
 document.onpointerup=e=>{if(drag?.pointerId!==e.pointerId)return;let d=drag;clearDrag()
  if(d.chip){const hit=document.elementFromPoint(e.clientX,e.clientY);if(!d.moved||view.contains(hit)||$('#stepList').contains(hit))paletteAction(d.chip,point(e),hit)}
- else if(d.wire){let target=document.elementFromPoint(e.clientX,e.clientY)?.closest('.node');if(target)connectNodes(d.n,find(target.dataset.id))}
+ else if(d.wire){let target=document.elementFromPoint(e.clientX,e.clientY)?.closest('.node');if(target){
+   const other=find(target.dataset.id);
+   if(d.wire.classList.contains('channelPort')){
+    if(isTaskNode(other)&&other!==d.n)editChannel((graph.channels||[]).find(c=>c.from===d.n.id&&c.to===other.id)||
+      {id:key(),from:d.n.id,to:other.id,kinds:['delegate'],maxCalls:3},true);
+   }else connectNodes(d.n,other);
+ }}
  else if(d.n){if(d.moved)save();else editNode(d.n)}}
 document.onpointercancel=e=>{if(drag?.pointerId===e.pointerId)clearDrag()};
 document.addEventListener('lostpointercapture',e=>{if(drag?.pointerId===e.pointerId&&drag.capture===e.target)clearDrag()});
 view.onclick=e=>{
  if(running){const card=e.target.closest('.node');if(card)editNode(find(card.dataset.id));return}
+ const channel=e.target.closest('[data-channel]');
+ if(channel){editChannel(graph.channels.find(c=>c.id===channel.dataset.channel));return}
  const hit=e.target.closest('[data-edge]');if(hit)editEdge(graph.edges.find(x=>x.id===hit.dataset.edge));
+}
+function editChannel(channel){
+ const existing=(graph.channels||[]).includes(channel);
+ form('编辑通道 · '+esc(find(channel.from).name)+' → '+esc(find(channel.to).name),
+  select('kinds','通道类型',{delegate:'委托',message:'消息','delegate,message':'委托和消息'},channel.kinds.join(','))+
+  '<label>每次运行调用上限<input name="calls" type="number" min="1" step="1" required value="'+channel.maxCalls+'"></label>'+
+  '<small>并行 Agent 共享同一工作区，可能同时修改同一文件。</small>',
+  values=>{
+   const maxCalls=Number(values.calls);
+   if(!Number.isSafeInteger(maxCalls)||maxCalls<=0)return false;
+   Object.assign(channel,{kinds:values.kinds.split(','),maxCalls});
+   if(!existing)(graph.channels??=[]).push(channel);
+  },existing?()=>{graph.channels=graph.channels.filter(item=>item!==channel)}:undefined);
 }
 view.onwheel=e=>{e.preventDefault();scaleBy(e.deltaY<0?1.08:.93)}
 const field=(name,title,value,type='text')=>'<label>'+title+'<input name="'+name+'" type="'+type+'" value="'+esc(value)+'"></label>'

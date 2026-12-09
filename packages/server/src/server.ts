@@ -187,6 +187,10 @@ export async function startServer(options: ServerOptions) {
     try {
       if (closing || !ready) throw new HttpError(503, '服务正在关闭。');
       checkRequest(request, port, token);
+      if(request.url==='/turn-tools'&&request.method==='POST'){
+        if(request.headers.origin||request.headers['sec-fetch-site'])throw new HttpError(403,'浏览器不可调用回合工具。');
+        return send(response,200,await engine.tools.request(request.headers.authorization,()=>body(request)));
+      }
       const target = request.url ?? '/';
       if (!target.startsWith('/') || target.startsWith('//')) throw new HttpError(400, '请求路径无效。');
       const pathname = new URL(target, 'http://127.0.0.1').pathname;
@@ -235,6 +239,7 @@ export async function startServer(options: ServerOptions) {
       server.listen(port, '127.0.0.1', () => { server.removeListener('error', reject); resolveListen(); });
     });
     port = (server.address() as { port: number }).port;
+    engine.tools.origin='http://127.0.0.1:'+port;
     await engine.recover();
     ready = true;
   } catch (error) {

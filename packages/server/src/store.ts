@@ -8,9 +8,9 @@ import type { Graph, RunLog, RunState } from '@weave/core';
 export type RunStatus = 'running' | 'paused' | 'done';
 export type RunRow = { id: string; workflow_id: string; workflow_version_id: string; status: RunStatus; state_json: string; reason: string | null; revision: number };
 export type DispatchRow = {
-  id: string; run_id: string; token_id: string; node_key: string; attempt: number; session_id: string | null; turn_kind: 'workflow' | 'takeover';
+  id: string; run_id: string; token_id: string; node_key: string; attempt: number; session_id: string | null; turn_kind: 'workflow' | 'takeover' | 'delegate' | 'message';
   process_json: string | null; process_clean: number; cleanup_error: string | null;
-  status: 'running' | 'interrupted' | 'retrying' | 'retried' | 'cancelled' | 'done' | 'failed';
+  status: 'running' | 'waiting' | 'interrupted' | 'retrying' | 'retried' | 'cancelled' | 'done' | 'failed';
 };
 type WorkflowRow = { id: string; name: string; pinned: number; version_id: string; graph_json: string };
 
@@ -64,7 +64,7 @@ export class Store {
     try {
       this.db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
       const version = Number(this.db.prepare('PRAGMA user_version').get()?.user_version);
-      if (version > 5) throw Error('此工作区数据库需要更新版本的 Weave。');
+      if (version > 6) throw Error('此工作区数据库需要更新版本的 Weave。');
       if (version === 0) this.transaction(() => this.db.exec(
         'CREATE TABLE workflows (id TEXT PRIMARY KEY, name TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);' +
         'CREATE TABLE workflow_versions (id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE, graph_json TEXT NOT NULL, created_at TEXT NOT NULL);' +
@@ -108,6 +108,18 @@ export class Store {
       ));
       if (version < 5) this.transaction(() => this.db.exec(
         "ALTER TABLE dispatches ADD COLUMN turn_directory TEXT; PRAGMA user_version=5;"
+      ));
+      if(version<6)this.transaction(()=>this.db.exec(
+        'ALTER TABLE delegations ADD COLUMN child_dispatch_id TEXT;' +
+        'ALTER TABLE delegations ADD COLUMN channel_id TEXT;' +
+        'ALTER TABLE delegations ADD COLUMN depth INTEGER NOT NULL DEFAULT 0;' +
+        'ALTER TABLE delegations ADD COLUMN delivered INTEGER NOT NULL DEFAULT 0;' +
+        'ALTER TABLE delegations ADD COLUMN completed_at TEXT;' +
+        'ALTER TABLE mailbox ADD COLUMN channel_id TEXT;' +
+        'ALTER TABLE mailbox ADD COLUMN hop INTEGER NOT NULL DEFAULT 1;' +
+        'CREATE INDEX delegations_by_parent ON delegations(parent_dispatch_id,status);' +
+        'CREATE INDEX delegations_by_child ON delegations(child_dispatch_id);' +
+        'CREATE INDEX mailbox_by_target ON mailbox(run_id,to_node,status); PRAGMA user_version=6;'
       ));
     } catch (error) { this.db.close(); throw error; }
   }
@@ -201,7 +213,8 @@ export class Store {
   recover(reset: (state: RunState) => RunState) {
     this.transaction(() => {
       const ids = this.runningIds(), now = this.timestamp();
-      this.db.prepare("UPDATE dispatches SET status='interrupted',ended_at=? WHERE status IN ('running','retrying')").run(now);
+      this.db.prepare("UPDATE dispatches SET status='interrupted',ended_at=? WHERE status IN ('running','waiting','retrying')").run(now);
+      this.db.exec("UPDATE delegations SET status='cancelled' WHERE status IN ('queued','running'); UPDATE mailbox SET status='cancelled' WHERE status='queued';");
       for (const id of ids) this.writeRun(id, reset(this.state(this.run(id))), 'paused', this.dispatches(id).find(dispatch=>dispatch.cleanup_error)?.cleanup_error ?? 'Weave 已重启，请确认后重试。');
     });
   }

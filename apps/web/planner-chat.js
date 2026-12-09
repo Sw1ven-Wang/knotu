@@ -231,6 +231,7 @@ if(plannerChat.pending){
   else{plannerChat.pending=null;chatMessage('system','上一条请求在发送前中断，可以重试。',{retry:true});persistChat()}
 }
 function newPlannerWorkspace(id){
+  if(id==='leader')return createLeaderDesign();
   const flow=createCliDesign(),starter=cliStarters[id];
   if(starter?.request)flow.starterId=id;
   if(starter?.workflowName)flow.name=starter.workflowName;

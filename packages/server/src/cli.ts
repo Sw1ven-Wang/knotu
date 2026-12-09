@@ -4,6 +4,19 @@ import { startServer } from './server.js';
 
 async function main() {
   const [command, ...args] = process.argv.slice(2);
+  if(command==='mcp'||command==='tool'){
+    const name=command==='tool'?args.shift():undefined;
+    const {values}=parseArgs({args,options:{'credential-file':{type:'string'},json:{type:'string'}}});
+    const path=values['credential-file']??process.env.WEAVE_TURN_FILE;
+    if(!path)throw Error('缺少回合授权文件。');
+    if(command==='mcp')return (await import('./mcp.js')).serveMcp(path);
+    if(!name||!values.json)throw Error('请指定工具名称和 --json 参数。');
+    const {toolClient}=await import('./agent-tools.js');
+    const result=await toolClient(path)({action:'call',name,arguments:JSON.parse(values.json)});
+    console.log(JSON.stringify(result));
+    if(result.error)process.exitCode=1;
+    return;
+  }
   if (command !== 'start') throw Error('用法：weave start --workspace <目录> [--port 4777] [--max-cli 2]');
   const { values } = parseArgs({ args, options: {
     workspace: { type: 'string' }, port: { type: 'string', default: '4777' }, 'max-cli': { type: 'string', default: '2' },

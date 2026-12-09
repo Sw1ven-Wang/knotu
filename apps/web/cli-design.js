@@ -4,6 +4,7 @@ const cliTools={
   claude:{title:'Claude Code',command:'claude',logo:'claude-color',color:'peach',docs:'https://code.claude.com/docs/en/quickstart'}
 };
 const cliStarters={
+  leader:{title:'指导者委托',description:'Codex 分别委托给 Claude Code 和 Antigravity，再汇总交付。',icon:'git-branch',color:'lilac'},
   blank:{title:'空白工作流',description:'描述你的目标，或在画布上添加步骤。',icon:'plus',color:'mint'},
   'question-review':{title:'双 Codex 出题与审核',workflowName:'试题生成与审核',description:'退回时修改原题，通过后发布题面。',icon:'book-open',color:'mint',
     request:'让一个 Codex 出题并给出参考答案，另一个 Codex 独立审核。两者都要对照本次任务输入中的要求。审核未通过，把原题、答案和具体意见送回出题者修改，直到通过。通过后只发布本轮题面。'},
@@ -31,4 +32,16 @@ function createCliDesign(){
   const flow={uid:key(),template:'cli-blank',name:'新协作流程',goal:'',material:'',
     limit:60,dispatch:'pipeline',nodes:[start,end],edges:[edge(start.id,end.id)]};
   arrange(flow);return flow;
+}
+
+function createLeaderDesign(){
+ const flow=createCliDesign(), [start,end]=flow.nodes;
+ const lead=cliStep('codex','指导者','分别调用 weave_delegate 委托两个子任务。Claude Code 给出建议，Antigravity 给出简短核对结果。等两项结果返回后，用 weave_submit 提交汇总。');
+ const claude=cliStep('claude','Claude Code 子任务','完成委托并提交一个简短建议。');
+ const agy=cliStep('antigravity','Antigravity 子任务','完成委托并交付简短核对结果。');
+ Object.assign(flow,{name:'指导者委托',goal:'收集建议和核对结果，交付简短汇总。',template:'cli-leader',
+  nodes:[start,lead,claude,agy,end],edges:[edge(start.id,lead.id),edge(lead.id,end.id)],
+  channels:[claude,agy].map(node=>({id:key(),from:lead.id,to:node.id,kinds:['delegate'],maxCalls:3}))});
+ arrange(flow);
+ return flow;
 }

@@ -95,3 +95,9 @@ dialog .providerSelect select{margin-top:0;padding-left:43px}
 .outputExtra{color:#53647d;font-size:12px}.outputExtra>summary{width:max-content}.outputExtra[open]>label,.outputExtra small:not(:empty){display:block;margin-top:7px}
 #outputIssue:empty{display:none}
 .deliveryField [aria-invalid=true]{border-color:#af525c}
+
+.channelWire{stroke:#7850ad;stroke-width:2;stroke-dasharray:5 5}
+.channelPort{top:78%}.channelPort:after{background:#7850ad}
+.channelTag{color:#58337e;background:#f3eafb}
+.nodeWaiting{outline:2px dashed #7850ad}
+.fullPermissionWarning{color:#ae2323}

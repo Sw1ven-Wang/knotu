@@ -23,7 +23,8 @@ function engineName(){
   return cliHost?'本机 CLI':'待连接 CLI';
 }
 function nodeSub(n){
-  if(active.has(n.id))return '正在处理';
+  if(waiting.has(n.id))return '等待委托结果';
+ if(active.has(n.id))return '正在处理';
   const meta=appearance(n);
   if(badgesDone.has(n.id))return '已完成 '+badgesDone.get(n.id)+' 次';
   if(n.type==='join')return n.joinMode==='any'?'收到一路即继续':'等各路结果到齐';

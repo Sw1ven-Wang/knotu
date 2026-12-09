@@ -16,6 +16,8 @@ function paintCliConnection(){
 function editCliStep(n){
   const body='<div class="cliToolSelect"><span id="cliMark">'+roleBadge(cliBadge(n.cli))+'</span>'+select('cli','执行工具',{'':'选择 CLI',...cliChoices},n.cli)+'</div>'+
     field('name','步骤名称',n.name)+
+    select('permission','权限级别',{'read-only':'只读','workspace-write':'工作区内可写',full:'完全访问'},n.permission||'workspace-write')+
+    '<small class="fullPermissionWarning" '+(n.permission==='full'?'':'hidden')+'>完全访问允许 Agent 读写工作区外文件，并跳过 CLI 权限确认。</small>'+
     '<details class="settingsDetails"><summary>会话与模型</summary>'+
     select('sessionPolicy','会话策略',policyLabels,n.sessionPolicy||'fresh')+
     '<small id="sessionPolicyHint">每次新建会开启独立会话。运行内复用延续本次运行的上下文，跨运行复用保留该节点的会话。</small>'+
@@ -23,7 +25,7 @@ function editCliStep(n){
     select('providerProfile','提供方配置',{'':'使用 CLI 本机登录'},'')+'<small>切换提供方或模型会新建会话。</small>'+field('model','模型 ID（可选）',n.model||'')+'</details>'+'<label>本步任务<textarea name="task" maxlength="24000" required>'+esc(n.prompt)+'</textarea></label>'+
     '<details class="settingsDetails" id="cliInputs"><summary>输入来源 · '+(n.inputs||[]).length+' 项</summary>'+inputPickerMarkup+'</details>'+outputFieldsMarkup+
     '<details class="settingsDetails"><summary>执行与交接</summary>'+select('delivery','输出方式',{single:'单次交付',stream:'逐项交付 · 每项完成即传给下游'},n.delivery||'single')+'</details>'+nextStepOptions(n)+'<p class="checkMessage" id="cliEditIssue" role="alert"></p>';
-  form('编辑 CLI 步骤',body,values=>apply(values),()=>{graph.nodes=graph.nodes.filter(p=>p!==n);graph.edges=graph.edges.filter(e=>e.to!==n.id&&e.from!==n.id)});
+  form('编辑 CLI 步骤',body,values=>apply(values),()=>{graph.nodes=graph.nodes.filter(p=>p!==n);graph.edges=graph.edges.filter(e=>e.to!==n.id&&e.from!==n.id);graph.channels=(graph.channels||[]).filter(c=>c.to!==n.id&&c.from!==n.id)});
   const inputs=mountInputPicker(n),outputs=mountOutputFields(n),controls=dlg.querySelector('form').elements;
   function updateAgentCapabilities(provider=n.providerProfile){
     const cli=controls.cli.value, caps=cliHost?.capabilities?.[cli];
@@ -35,6 +37,7 @@ function editCliStep(n){
     controls.providerProfile.value=[...controls.providerProfile.options].some(option=>option.value===provider)?provider:'';
     controls.providerProfile.disabled=!caps?.providerOverride;
   }
+  controls.permission.onchange=()=>{$('.fullPermissionWarning').hidden=controls.permission.value!=='full'};
   updateAgentCapabilities();
   controls.cli.onchange=()=>{
     updateAgentCapabilities(controls.providerProfile.value);
@@ -45,7 +48,7 @@ function editCliStep(n){
     if(!cliTools[v.cli]||!v.name.trim()||!v.task.trim()){$('#cliEditIssue').textContent='请选择 CLI，并填写步骤名称和本步任务。';return false}
     const declared=inputs();if(!declared){$('#cliInputs').open=true;return false}
     const fields=outputs();if(!fields)return false;
-    return applyNodeChanges(n,{cli:v.cli,name:v.name.trim(),prompt:v.task.trim(),delivery:v.delivery,sessionPolicy:v.sessionPolicy||'fresh',resumeFailure:v.resumeFailure||'fail',providerProfile:v.providerProfile||'',model:v.model.trim(),inputs:declared,fields});
+    return applyNodeChanges(n,{cli:v.cli,name:v.name.trim(),prompt:v.task.trim(),delivery:v.delivery,permission:v.permission,sessionPolicy:v.sessionPolicy||'fresh',resumeFailure:v.resumeFailure||'fail',providerProfile:v.providerProfile||'',model:v.model.trim(),inputs:declared,fields});
   }
   if($('#connectStep'))$('#connectStep').onclick=()=>{const v=Object.fromEntries(new FormData(dlg.querySelector('form')));if(apply(v)){save();connectNodes(n,find(v.connectTo))}};
 }
