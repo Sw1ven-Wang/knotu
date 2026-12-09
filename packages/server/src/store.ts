@@ -1,0 +1,151 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { closeSync, mkdirSync, openSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import type { Graph, RunLog, RunState } from '@weave/core';
+
+export type RunStatus = 'running' | 'paused' | 'done';
+export type RunRow = { id: string; workflow_id: string; workflow_version_id: string; status: RunStatus; state_json: string; reason: string | null; revision: number };
+export type DispatchRow = {
+  id: string; run_id: string; token_id: string; node_key: string; attempt: number;
+  status: 'running' | 'interrupted' | 'retrying' | 'retried' | 'cancelled' | 'done' | 'failed';
+};
+type WorkflowRow = { id: string; name: string; pinned: number; version_id: string; graph_json: string };
+
+export class HttpError extends Error {
+  constructor(public status: number, message: string) { super(message); }
+}
+
+export function databasePath(workspace: string): string {
+  const dir = process.platform === 'win32' ? join(process.env.LOCALAPPDATA ?? join(homedir(), 'AppData', 'Local'), 'Weave')
+    : join(homedir(), '.local', 'state', 'weave');
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const identity = process.platform === 'win32' ? workspace.toLowerCase() : workspace;
+  const path = join(dir, createHash('sha256').update(identity).digest('hex') + '.sqlite');
+  closeSync(openSync(path, 'a', 0o600));
+  return path;
+}
+
+
+/** A separate SQLite file keeps the writer lock independent of run transactions. */
+export function lockWorkspace(database: string): () => void {
+  if (database === ':memory:') return () => {};
+  const lock = new DatabaseSync(database + '.owner');
+  try { lock.exec('PRAGMA busy_timeout=0; BEGIN EXCLUSIVE;'); }
+  catch { lock.close(); throw Error('此工作区已有 Weave 服务正在运行。'); }
+  return () => lock.close();
+}
+
+export class Store {
+  readonly db: DatabaseSync;
+  constructor(path: string) {
+    this.db = new DatabaseSync(path);
+    try {
+      this.db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
+      const version = Number(this.db.prepare('PRAGMA user_version').get()?.user_version);
+      if (version > 1) throw Error('此工作区数据库需要更新版本的 Weave。');
+      if (version === 0) this.transaction(() => this.db.exec(
+        'CREATE TABLE workflows (id TEXT PRIMARY KEY, name TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);' +
+        'CREATE TABLE workflow_versions (id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE, graph_json TEXT NOT NULL, created_at TEXT NOT NULL);' +
+        'CREATE TABLE provider_profiles (id TEXT PRIMARY KEY, name TEXT, kind TEXT, base_url TEXT, model TEXT, secret_ref TEXT);' +
+        'CREATE TABLE runs (id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE, workflow_version_id TEXT NOT NULL REFERENCES workflow_versions(id) ON DELETE CASCADE, status TEXT NOT NULL, budget_json TEXT, state_json TEXT NOT NULL, reason TEXT, revision INTEGER NOT NULL DEFAULT 0, started_at TEXT NOT NULL);' +
+        'CREATE TABLE agent_sessions (id TEXT PRIMARY KEY, node_key TEXT, workflow_id TEXT REFERENCES workflows(id) ON DELETE CASCADE, cli TEXT, cli_session_id TEXT, policy TEXT, status TEXT, run_id TEXT REFERENCES runs(id) ON DELETE CASCADE);' +
+        'CREATE TABLE dispatches (id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE, token_id TEXT NOT NULL, node_key TEXT NOT NULL, session_id TEXT REFERENCES agent_sessions(id), attempt INTEGER NOT NULL, status TEXT NOT NULL, started_at TEXT NOT NULL, ended_at TEXT, UNIQUE(run_id, token_id, attempt));' +
+        'CREATE TABLE events (id INTEGER PRIMARY KEY, session_id TEXT REFERENCES agent_sessions(id), dispatch_id TEXT NOT NULL REFERENCES dispatches(id) ON DELETE CASCADE, seq INTEGER NOT NULL, kind TEXT NOT NULL, payload_json TEXT NOT NULL, ts TEXT NOT NULL, UNIQUE(dispatch_id, seq));' +
+        'CREATE TABLE submissions (id TEXT PRIMARY KEY, dispatch_id TEXT REFERENCES dispatches(id) ON DELETE CASCADE, payload_json TEXT, context_summary TEXT, valid INTEGER, error TEXT);' +
+        'CREATE TABLE delegations (id TEXT PRIMARY KEY, run_id TEXT REFERENCES runs(id) ON DELETE CASCADE, parent_dispatch_id TEXT REFERENCES dispatches(id) ON DELETE CASCADE, from_node TEXT, to_node TEXT, task_json TEXT, status TEXT, result_json TEXT);' +
+        'CREATE TABLE mailbox (id TEXT PRIMARY KEY, run_id TEXT REFERENCES runs(id) ON DELETE CASCADE, from_node TEXT, to_node TEXT, body TEXT, status TEXT);' +
+        'CREATE TABLE discussions (id TEXT PRIMARY KEY, run_id TEXT REFERENCES runs(id) ON DELETE CASCADE, node_key TEXT, round INTEGER, transcript_json TEXT, summary TEXT, status TEXT);' +
+        'CREATE TABLE orchestration_log (id INTEGER PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE, kind TEXT NOT NULL, payload_json TEXT NOT NULL, ts TEXT NOT NULL);' +
+        'CREATE INDEX workflow_versions_by_workflow ON workflow_versions(workflow_id);' +
+        'CREATE INDEX runs_by_workflow ON runs(workflow_id);' +
+        'CREATE INDEX runs_by_status ON runs(status);' +
+        'CREATE INDEX log_by_run ON orchestration_log(run_id,id);' +
+        'PRAGMA user_version=1;'
+      ));
+    } catch (error) { this.db.close(); throw error; }
+  }
+  transaction<T>(fn: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE');
+    try { const result = fn(); this.db.exec('COMMIT'); return result; }
+    catch (error) { this.db.exec('ROLLBACK'); throw error; }
+  }
+  timestamp(): string { return new Date().toISOString(); }
+  listWorkflows() {
+    return this.db.prepare('SELECT id,name,pinned,updated_at, (SELECT json_extract(graph_json,\'$.goal\') FROM workflow_versions WHERE workflow_id=workflows.id ORDER BY rowid DESC LIMIT 1) AS goal, (SELECT json_extract(graph_json,\'$.starterId\') FROM workflow_versions WHERE workflow_id=workflows.id ORDER BY rowid DESC LIMIT 1) AS starterId FROM workflows ORDER BY updated_at DESC,rowid DESC')
+      .all().map(row => ({ ...row, pinned: Boolean(row.pinned) }));
+  }
+  workflow(id: string): WorkflowRow {
+    const row = this.db.prepare('SELECT w.id,w.name,w.pinned,v.id AS version_id,v.graph_json FROM workflows w JOIN workflow_versions v ON v.workflow_id=w.id WHERE w.id=? ORDER BY v.rowid DESC LIMIT 1')
+      .get(id) as WorkflowRow | undefined;
+    if (!row) throw new HttpError(404, '找不到工作流。');
+    return row;
+  }
+  version(id: string): Graph {
+    const row = this.db.prepare('SELECT graph_json FROM workflow_versions WHERE id=?').get(id);
+    if (!row) throw new HttpError(404, '找不到工作流版本。');
+    return JSON.parse(String(row.graph_json)) as Graph;
+  }
+  saveWorkflow(graph: Graph, id: string, create = false, expected?: string) {
+    return this.transaction(() => {
+      const now = this.timestamp(), versionId = randomUUID();
+      if (create) this.db.prepare('INSERT INTO workflows (id,name,created_at,updated_at) VALUES (?,?,?,?)').run(id, graph.name, now, now);
+      else {
+        const previous = this.workflow(id);
+        if (expected && expected !== previous.version_id) throw new HttpError(409, '工作流已在另一页面保存，请重新加载。');
+        this.db.prepare('UPDATE workflows SET name=?,updated_at=? WHERE id=?').run(graph.name, now, id);
+      }
+      this.db.prepare('INSERT INTO workflow_versions VALUES (?,?,?,?)').run(versionId, id, JSON.stringify({ ...graph, uid: id }), now);
+      return { id, versionId };
+    });
+  }
+  pin(id: string, value: boolean) {
+    if (!this.db.prepare('UPDATE workflows SET pinned=? WHERE id=?').run(Number(value), id).changes) throw new HttpError(404, '找不到工作流。');
+  }
+  remove(id: string) {
+    this.transaction(() => {
+      this.workflow(id);
+      if (this.db.prepare("SELECT id FROM runs WHERE workflow_id=? AND status='running'").get(id)) throw new HttpError(409, '请先暂停运行。');
+      this.db.prepare('DELETE FROM workflows WHERE id=?').run(id);
+    });
+  }
+  run(id: string): RunRow {
+    const row = this.db.prepare('SELECT * FROM runs WHERE id=?').get(id) as RunRow | undefined;
+    if (!row) throw new HttpError(404, '找不到运行。');
+    return row;
+  }
+  state(row: RunRow): RunState { return JSON.parse(row.state_json) as RunState; }
+  listRuns(id: string) {
+    this.workflow(id);
+    return this.db.prepare('SELECT id,workflow_version_id,status,reason,started_at FROM runs WHERE workflow_id=? ORDER BY rowid DESC').all(id);
+  }
+  writeRun(id: string, state: RunState, status: RunStatus, reason: string | null = null) {
+    this.db.prepare('UPDATE runs SET state_json=?,status=?,reason=?,revision=revision+1 WHERE id=?').run(JSON.stringify(state), status, reason, id);
+  }
+  runningIds(): string[] {
+    return this.db.prepare("SELECT id FROM runs WHERE status='running' ORDER BY rowid").all().map(row => String(row.id));
+  }
+  dispatch(id: string): DispatchRow | undefined {
+    return this.db.prepare('SELECT * FROM dispatches WHERE id=?').get(id) as DispatchRow | undefined;
+  }
+  dispatches(id: string): DispatchRow[] {
+    return this.db.prepare('SELECT * FROM dispatches WHERE run_id=? ORDER BY rowid').all(id) as DispatchRow[];
+  }
+  logs(id: string, all = false): RunLog[] {
+    const limit = all ? '' : ' LIMIT 200';
+    return this.db.prepare("SELECT payload_json FROM orchestration_log WHERE run_id=? AND kind='record' ORDER BY id DESC" + limit)
+      .all(id).reverse().map(row => JSON.parse(String(row.payload_json)) as RunLog);
+  }
+  log(id: string, entries: RunLog[]) {
+    const insert = this.db.prepare("INSERT INTO orchestration_log (run_id,kind,payload_json,ts) VALUES (?,'record',?,?)");
+    for (const entry of entries) insert.run(id, JSON.stringify(entry), this.timestamp());
+  }
+  recover(reset: (state: RunState) => RunState) {
+    this.transaction(() => {
+      const ids = this.runningIds(), now = this.timestamp();
+      this.db.prepare("UPDATE dispatches SET status='interrupted',ended_at=? WHERE status IN ('running','retrying')").run(now);
+      for (const id of ids) this.writeRun(id, reset(this.state(this.run(id))), 'paused', 'Weave 已重启，请确认后重试。');
+    });
+  }
+}

@@ -1,0 +1,233 @@
+import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { realpath, stat } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { extname, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { WebSocket, WebSocketServer } from 'ws';
+import type { Cli, Data, Field } from '@weave/core';
+import { Engine } from './engine.js';
+import { asObject, fields, graphFrom } from './graph.js';
+import { cliIds } from './runner.js';
+import { databasePath, HttpError, lockWorkspace, Store } from './store.js';
+
+const defaultWeb = fileURLToPath(new URL('../../../apps/web/', import.meta.url));
+const maxBody = 2 * 1024 * 1024;
+const contentTypes: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml', '.png': 'image/png', '.txt': 'text/plain; charset=utf-8', '.ico': 'image/x-icon',
+};
+export type ServerOptions = { workspace: string; port?: number; maxCli?: number; database?: string; webRoot?: string; timeoutOverride?: number };
+
+function secured(response: ServerResponse) {
+  response.setHeader('Cache-Control', 'no-store');
+  response.setHeader('Referrer-Policy', 'no-referrer');
+  response.setHeader('X-Content-Type-Options', 'nosniff');
+  response.setHeader('X-Frame-Options', 'DENY');
+}
+function send(response: ServerResponse, status: number, value: unknown = null) {
+  response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+  response.end(JSON.stringify(value));
+}
+async function body(request: IncomingMessage): Promise<Record<string, unknown>> {
+  if (request.headers['content-type']?.split(';')[0]?.trim() !== 'application/json') throw new HttpError(415, '请发送 JSON。');
+  if (Number(request.headers['content-length']) > maxBody) throw new HttpError(413, '请求过大。');
+  const chunks: Buffer[] = [];
+  let bytes = 0, oversized = false;
+  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+    bytes += chunk.length;
+    if (bytes > maxBody) { oversized = true; break; }
+    chunks.push(chunk);
+  }
+  if (oversized) { request.resume(); throw new HttpError(413, '请求过大。'); }
+  try {
+    return asObject(JSON.parse(Buffer.concat(chunks).toString('utf8'), (_key, value: unknown) => {
+      if (typeof value === 'number' && !Number.isFinite(value)) throw Error('Invalid JSON number');
+      return value;
+    }));
+  } catch { throw new HttpError(400, '请求 JSON 格式无效。'); }
+}
+function matchesToken(actual: string, token: string): boolean {
+  const a = Buffer.from(actual), b = Buffer.from(token);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+export function checkRequest(request: IncomingMessage, port: number, token: string, websocket = false) {
+  const host = request.headers.host;
+  const allowed = port === 80 ? ['127.0.0.1', 'localhost', '127.0.0.1:80', 'localhost:80']
+    : ['127.0.0.1:' + port, 'localhost:' + port];
+  if (!host || !allowed.includes(host)) throw new HttpError(403, 'Host 无效。');
+  if (!websocket && !request.url?.startsWith('/api/')) return;
+  const origin = new URL('http://' + host).origin;
+  // Same-origin browser GET/HEAD commonly omits Origin and sends Fetch Metadata instead.
+  const sameOriginRead = !websocket && !request.headers.origin && ['GET', 'HEAD'].includes(request.method ?? '') &&
+    request.headers['sec-fetch-site'] === 'same-origin';
+  if (request.headers.origin !== origin && !sameOriginRead) throw new HttpError(403, 'Origin 无效。');
+  const actual = websocket
+    ? request.headers['sec-websocket-protocol']?.split(',').map(value => value.trim()).find(value => value.startsWith('token.'))?.slice(6)
+    : request.headers.authorization?.match(/^Bearer (.+)$/)?.[1];
+  if (!actual || !matchesToken(actual, token)) throw new HttpError(401, '请打开终端提供的 Weave 地址。');
+}
+
+export async function startServer(options: ServerOptions) {
+  const workspace = await realpath(options.workspace);
+  if (!(await stat(workspace)).isDirectory()) throw Error('请选择存在的工作区目录。');
+  const maxCli = options.maxCli ?? 2;
+  if (!Number.isSafeInteger(maxCli) || maxCli < 1) throw Error('并发上限必须为正整数。');
+  const webRoot = resolve(options.webRoot ?? defaultWeb), token = randomBytes(32).toString('base64url');
+  const database = options.database ?? databasePath(workspace);
+  const release = lockWorkspace(database);
+  let store: Store;
+  try { store = new Store(database); }
+  catch (error) { release(); throw error; }
+  const sockets = new WebSocketServer({ noServer: true, maxPayload: 1024,
+    handleProtocols: protocols => protocols.has('weave') ? 'weave' : false });
+  const engine = new Engine(store, workspace, maxCli, event => {
+    if (!sockets.clients.size) return;
+    const payload = JSON.stringify(event);
+    for (const socket of sockets.clients) {
+      if (socket.readyState !== WebSocket.OPEN) continue;
+      if (socket.bufferedAmount > 8 * 1024 * 1024) socket.terminate();
+      else socket.send(payload);
+    }
+  }, options.timeoutOverride);
+  let port = options.port ?? 4777, closing = false;
+
+  async function api(request: IncomingMessage, response: ServerResponse, pathname: string) {
+    const method = request.method, [, , resource, id, action, child, extra] = pathname.split('/');
+    if (extra !== undefined) throw new HttpError(404, 'API 不存在。');
+    if (resource === 'status' && !id && method === 'GET') return send(response, 200, { workspace, tools: await engine.detected(), plannerVersion: 1, maxCli });
+    if (resource === 'workflows') {
+      if (!id && method === 'GET') return send(response, 200, store.listWorkflows());
+      if (!id && method === 'POST') {
+        const data = await body(request), graph = graphFrom(data.graph);
+        const workflowId = randomUUID();
+        return send(response, 201, { ...store.saveWorkflow(graph, workflowId, true), graph: { ...graph, uid: workflowId } });
+      }
+      if (id && !action) {
+        if (method === 'GET') {
+          const row = store.workflow(id);
+          return send(response, 200, { id, pinned: Boolean(row.pinned), versionId: row.version_id, graph: JSON.parse(row.graph_json) });
+        }
+        if (method === 'PUT') {
+          const data = await body(request);
+          return send(response, 200, store.saveWorkflow(graphFrom(data.graph), id, false, version(data.versionId)));
+        }
+        if (method === 'PATCH') {
+          const data = await body(request);
+          if (typeof data.pinned === 'boolean') { store.pin(id, data.pinned); return send(response, 200, { id, pinned: data.pinned }); }
+          const row = store.workflow(id), graph = graphFrom({ ...JSON.parse(row.graph_json), name: data.name });
+          return send(response, 200, store.saveWorkflow(graph, id, false, version(data.versionId)));
+        }
+        if (method === 'DELETE') { store.remove(id); return send(response, 200, { id }); }
+      }
+      if (id && action === 'runs' && !child) {
+        if (method === 'GET') return send(response, 200, store.listRuns(id));
+        if (method === 'POST') return send(response, 201, engine.start(id));
+      }
+    }
+    if (resource === 'runs' && id) {
+      if (!action && method === 'GET') return send(response, 200, engine.view(id));
+      if (action === 'logs' && !child && method === 'GET') { store.run(id); return send(response, 200, store.logs(id, true)); }
+      if (action === 'dispatches' && !child && method === 'GET') { store.run(id); return send(response, 200, store.dispatches(id)); }
+      if (action === 'pause' && !child && method === 'POST') return send(response, 200, engine.pause(id));
+      if ((action === 'continue' && !child || action === 'retry' && child) && method === 'POST') {
+        const data = await body(request), limit = data.limit;
+        if (limit !== undefined && (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 0)) throw new HttpError(400, '执行上限无效。');
+        return send(response, 200, engine.continue(id, child, limit as number | undefined));
+      }
+    }
+    if (resource === 'plans' && !id && method === 'POST') {
+      const data = await body(request), inputs = asObject(data.inputs);
+      if (typeof data.id !== 'string' || !/^[a-f0-9-]{36}$/i.test(data.id) || !cliIds.includes(data.cli as Cli) ||
+        typeof data.task !== 'string' || !data.task.trim() || data.task.length > 24000) throw new HttpError(400, '编排请求无效。');
+      fields(data.fields);
+      if (!(data.fields as Field[]).length || !Number.isSafeInteger(data.round)) throw new HttpError(400, '编排字段或轮次无效。');
+      const plan = engine.plan({ id: data.id, cli: data.cli as Cli,
+        body: { task: data.task, inputs: inputs as Data, fields: data.fields as Field[], round: Number(data.round), planning: true } });
+      return send(response, 202, planResponse(plan));
+    }
+    if (resource === 'jobs' && id && !action && (method === 'GET' || method === 'DELETE')) {
+      return send(response, 200, planResponse(engine.getPlan(id, method === 'DELETE')));
+    }
+    throw new HttpError(404, 'API 不存在。');
+  }
+  const server = createServer(async (request, response) => {
+    secured(response);
+    try {
+      if (closing) throw new HttpError(503, '服务正在关闭。');
+      checkRequest(request, port, token);
+      const target = request.url ?? '/';
+      if (!target.startsWith('/') || target.startsWith('//')) throw new HttpError(400, '请求路径无效。');
+      const pathname = new URL(target, 'http://127.0.0.1').pathname;
+      if (pathname.startsWith('/api/') && !target.startsWith('/api/')) throw new HttpError(403, 'API 路径无效。');
+      if (pathname.startsWith('/api/')) return await api(request, response, pathname);
+      if (!['GET', 'HEAD'].includes(request.method ?? '')) throw new HttpError(405, '方法不支持。');
+      const decoded = pathname === '/' ? '/index.html' : decodeURIComponent(pathname);
+      const path = resolve(webRoot, '.' + decoded), type = contentTypes[extname(path)];
+      if (!path.startsWith(webRoot + sep) || !type) throw new HttpError(404, '资源不存在。');
+      const real = await realpath(path).catch(() => '');
+      if (!real.startsWith(webRoot + sep)) {
+        if (pathname === '/vendor/weave-core.js') throw new HttpError(503, '请先运行 npm run build。');
+        throw new HttpError(404, '资源不存在。');
+      }
+      const info = await stat(real);
+      if (!info.isFile()) throw new HttpError(404, '资源不存在。');
+      response.writeHead(200, { 'Content-Type': type, 'Content-Length': info.size });
+      if (request.method === 'HEAD') response.end();
+      else createReadStream(real).on('error', () => response.destroy()).pipe(response);
+    } catch (error) {
+      if (response.headersSent) { response.destroy(); return; }
+      if (error instanceof HttpError) send(response, error.status, { error: error.message });
+      else send(response, 500, { error: 'Weave 无法完成此请求。' });
+    }
+  });
+
+  server.on('upgrade', (request, socket, head) => {
+    try {
+      if (closing || request.url !== '/api/events') throw new HttpError(404, 'WebSocket 不存在。');
+      checkRequest(request, port, token, true);
+      sockets.handleUpgrade(request, socket, head, connection => {
+        connection.on('error', () => {});
+        sockets.emit('connection', connection, request);
+      });
+    } catch (error) {
+      const status = error instanceof HttpError ? error.status : 400;
+      socket.end('HTTP/1.1 ' + status + ' Rejected\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+    }
+  });
+
+  try {
+    await new Promise<void>((resolveListen, reject) => {
+      server.once('error', reject);
+      server.listen(port, '127.0.0.1', () => { server.removeListener('error', reject); resolveListen(); });
+    });
+    port = (server.address() as { port: number }).port;
+    engine.recover();
+  } catch (error) {
+    server.close();
+    await engine.close(true);
+    store.db.close();
+    sockets.close();
+    release();
+    throw error;
+  }
+  return { port, token, store, engine, url: 'http://127.0.0.1:' + port + '/', async close({ crash = false } = {}) {
+    if (closing) return;
+    closing = true;
+    for (const socket of sockets.clients) socket.terminate();
+    sockets.close();
+    const stopped = new Promise<void>(done => server.close(() => done()));
+    try { await engine.close(crash); }
+    finally { await stopped; store.db.close(); release(); }
+  } };
+}
+
+function version(value: unknown): string | undefined {
+  if (value === undefined) return;
+  if (typeof value !== 'string') throw new HttpError(400, '工作流版本无效。');
+  return value;
+}
+function planResponse(plan: { id: string; status: string; output?: Data; error?: string }) {
+  return { id: plan.id, status: plan.status, output: plan.output, error: plan.error };
+}
