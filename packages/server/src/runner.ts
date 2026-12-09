@@ -197,6 +197,17 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
         }
         const exited = new Promise<void>(resolveExit => {
           child.once('error', error => { failure ??= error; });
+          child.once('exit', () => {
+            if (child.pid) killTree(child.pid, () => {});
+            // Buffered output may still arrive after exit. A descendant must not hold the turn open.
+            const drain = setTimeout(() => {
+              child.stdin.destroy();
+              child.stdout.destroy();
+              child.stderr.destroy();
+            }, 250);
+            drain.unref();
+            child.once('close', () => clearTimeout(drain));
+          });
           child.once('close', code => {
             closed = true;
             if (code !== 0 && !failure) {

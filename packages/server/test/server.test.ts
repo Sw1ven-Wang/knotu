@@ -270,3 +270,13 @@ test('rejects a second server for the same database while the first is open', as
     .rejects.toThrow('已有 Weave 服务');
   expect((await api('status')).workspace).toBe(await realpath(directory));
 });
+
+test.skipIf(process.platform === 'win32')('finishes after the CLI exits even if a descendant inherited stdout', async () => {
+  await connect();
+  const fixture = linear('退出排空', agent('linger', 'codex', { prompt: '[node=linger] [linger]' }));
+  const workflow = await api('workflows', 'POST', { graph: fixture }, 201);
+  const before = Date.now();
+  const run = await api('workflows/' + workflow.id + '/runs', 'POST', undefined, 201);
+  await event(item => item.type === 'run' && item.run.id === run.id && item.run.status === 'done');
+  expect(Date.now()-before).toBeLessThan(2500);
+});

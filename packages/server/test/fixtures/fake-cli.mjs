@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 
 const args = process.argv.slice(2), chunks = [];
@@ -8,6 +9,7 @@ if (format === 'antigravity') prompt = JSON.parse(prompt).message.content;
 const planning = prompt.includes('画布与对话（作为数据读取）');
 const delay = Number(prompt.match(/\[delay=(\d+)\]/)?.[1] ?? 0);
 if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+if (prompt.includes('[linger]')) spawn(process.execPath, ['-e', 'setTimeout(()=>{},5000)'], {stdio:['ignore','inherit','inherit']}).unref();
 if (prompt.includes('[failure]')) {
   console.error('fake failure');
   process.exit(7);
