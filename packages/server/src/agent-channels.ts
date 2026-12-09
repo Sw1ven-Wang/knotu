@@ -43,9 +43,9 @@ export class AgentChannels {
     if(!channel)return reject('未声明此通道。');
     const content=kind==='delegate'?args.task:args.body;
     if(typeof content!=='string'||!content.trim()||content.length>24000)return reject('任务或消息必须是最多 24000 字的非空文本。');
-    const used=Number(this.store.db.prepare(`SELECT count(*) AS n FROM ${kind==='delegate'?'delegations':'mailbox'} WHERE run_id=? AND channel_id=?`)
+    const used=Number(this.store.db.prepare(`SELECT count(*) AS n FROM ${kind==='delegate'?'delegations':'mailbox'} WHERE run_id=? AND channel_id=? AND status!='cancelled'`)
       .get(dispatch.run_id,channel.id)?.n);
-    const other=Number(this.store.db.prepare(`SELECT count(*) AS n FROM ${kind==='delegate'?'mailbox':'delegations'} WHERE run_id=? AND channel_id=?`)
+    const other=Number(this.store.db.prepare(`SELECT count(*) AS n FROM ${kind==='delegate'?'mailbox':'delegations'} WHERE run_id=? AND channel_id=? AND status!='cancelled'`)
       .get(dispatch.run_id,channel.id)?.n);
     if(used+other>=channel.maxCalls)return reject('已达到通道调用上限。');
     const id=randomUUID();
@@ -72,7 +72,7 @@ export class AgentChannels {
   }
 
   hasBudget(runId:string) {
-    const count=this.store.db.prepare("SELECT (SELECT count(*) FROM delegations WHERE run_id=?) + "+
+    const count=this.store.db.prepare("SELECT (SELECT count(*) FROM delegations WHERE run_id=? AND status!='cancelled') + "+
       "(SELECT count(*) FROM dispatches WHERE run_id=? AND turn_kind='message') AS n").get(runId,runId);
     return Number(count?.n)<100;
   }

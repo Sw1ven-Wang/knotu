@@ -708,3 +708,22 @@ test('keeps a waiting leader session reserved and queues the subordinate message
   expect(app.store.db.prepare("SELECT status FROM mailbox WHERE run_id=?").get(run.id)?.status).toBe('delivered');
   expect(JSON.stringify(await api('runs/'+run.id+'/logs'))).toContain('创建委托');
 },14000);
+
+test('recovers a waiting leader and returns cancelled delegation budget before retry',async()=>{
+  const design=linear('Waiting crash',agent('lead','codex',{prompt:'[node=lead] '+tool('weave_delegate',{to:'sub',task:'Check'})}));
+  design.nodes.push(agent('sub','claude',{prompt:'[node=sub] [delay=1800]'}));
+  design.channels=[channel('lead','sub',['delegate'],1)];
+  const run=await launch(design);
+  const dispatch=await vi.waitFor(()=>{
+    const parent=app.store.dispatches(run.id).find(row=>row.status==='waiting');
+    expect(parent).toBeDefined();
+    return parent!;
+  });
+  await app.close({crash:true});
+  app=await startServer({workspace:directory,port:0,database:join(directory,'weave.sqlite')});
+  expect((await api('runs/'+run.id)).status).toBe('paused');
+  await api('runs/'+run.id+'/retry/'+dispatch.id,'POST',{});
+  await runStatus(run.id,'done');
+  const rows=app.store.db.prepare('SELECT status FROM delegations WHERE run_id=? ORDER BY rowid').all(run.id);
+  expect(rows.map(row=>row.status)).toEqual(['cancelled','done']);
+},14000);
