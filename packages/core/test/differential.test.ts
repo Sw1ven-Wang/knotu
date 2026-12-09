@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { createContext, runInContext } from 'node:vm';
 import { expect, test } from 'vitest';
 import { commit, createRun, prepare, reserveDispatches, schema, summarize, validateGraph } from '../src/index.js';
@@ -7,7 +7,7 @@ import { agent, edge, end, start, workflow } from './fixtures.js';
 
 const labels: Record<AgentNode['cli'], string> = { codex: 'Codex CLI', antigravity: 'Antigravity CLI', claude: 'Claude Code' };
 const m0Files = ['cli-design', 'protocol', 'contracts', 'expressions', 'field-map', 'handoff', 'engine', 'scheduler'];
-const m0Source = m0Files.map(file => execFileSync('git', ['show', '703dde1:apps/web/' + file + '.js'], { encoding: 'utf8' })).join('\n');
+const m0Source = m0Files.map(file => readFileSync(new URL('./fixtures/m0/' + file + '.js', import.meta.url), 'utf8')).join('\n');
 
 const join: Node = { type: 'join', id: 'join', name: '汇合', joinMode: 'all' };
 const fork: Node = { type: 'branch', id: 'fork', name: '分路' };
