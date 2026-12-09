@@ -372,6 +372,7 @@ export class Engine {
       if (!this.sessions.canTakeOver(session)) throw new HttpError(409,'任务执行中不可接管，或此会话尚无可恢复的 CLI ID。');
       const row = this.store.run(session.run_id), graph = this.runGraph(row), node = getNode(graph,session.node_key);
       if (node.type!=='agent') throw new HttpError(409,'此节点没有可恢复的 Agent。');
+      if (node.providerProfile) this.providers.load(node.providerProfile,node.cli);
       const dispatch: DispatchRow = { id:randomUUID(), run_id:row.id, token_id:randomUUID(), node_key:node.id,
         session_id:session.id, attempt:1, status:'running', turn_kind:'takeover', process_json:null,process_clean:1,cleanup_error:null };
       this.store.db.prepare("INSERT INTO dispatches (id,run_id,token_id,node_key,session_id,attempt,status,started_at,turn_kind) VALUES (?,?,?,?,?,1,'running',?,'takeover')")

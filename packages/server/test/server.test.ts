@@ -539,3 +539,17 @@ test('rejects option-like or malformed model IDs in workflows and provider profi
   await api('providers','POST',{...config,model:'vendor/models.text:v2@local'},201);
   await api('workflows','POST',{graph:linear('有效型号',agent('a','codex',{model:'vendor/text:v2@local'}))},201);
 });
+
+test('requires the configured Anthropic credential again before reserving a takeover', async()=>{
+  await connect();
+  const config={name:'提供方',kind:'anthropic',baseUrl:'http://127.0.0.1:15555',model:'fixture'};
+  const profile=await api('providers','POST',{...config,secret:'fake-helper-key'},201);
+  const graph=linear('续接认证',agent('a','claude',{providerProfile:profile.id,sessionPolicy:'persistent'}));
+  const {id}=await api('workflows','POST',{graph},201);
+  const run=await api('workflows/'+id+'/runs','POST',undefined,201);
+  await event(update=>update.type==='run'&&update.run.id===run.id&&update.run.status==='done');
+  const [session]=await api('workflows/'+id+'/sessions/a');
+  await api('providers/'+profile.id,'PUT',{...config,secret:''});
+  await api('sessions/'+session.id+'/takeover','POST',{prompt:'missing credentials'},422);
+  expect(await api('sessions/'+session.id+'/turns')).toHaveLength(1);
+});

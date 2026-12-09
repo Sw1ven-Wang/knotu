@@ -16,12 +16,12 @@ Codex 使用本次进程的 `-c model_provider`、`base_url`、`wire_api="respon
 
 本机模拟端点确认 Codex 访问 `/v1/responses`，配置了密钥时只发送配置值，未配置时不发送认证头。Claude Code 访问 `/v1/messages`，通过 `--bare` 和本回合的 `apiKeyHelper` 读取 0600 临时文件。模拟端点确认收到的认证值都来自该 helper，且没有 OAuth beta。模拟任务中的 Bash 环境探针未发现密钥。构建后可运行 `node packages/server/test/fixtures/provider-header-smoke.mjs` 复测，所有模型答复由本机 HTTP 模拟端点生成。
 
-Claude 自定义提供方必须填写密钥。端点与模型使用 `ANTHROPIC_BASE_URL` 和 `ANTHROPIC_MODEL`，认证使用 helper。启动时移除环境中的 OAuth 值、其他 Anthropic 认证源及云端路由覆盖。Weave 保持项目工作目录和 Claude 的会话目录一致，以便同一会话可 headless 或在终端续接。已验证 `--bare` 的 helper 方式可以续接，因此没有为生产回合另设 `CLAUDE_CONFIG_DIR`。
+Claude 自定义提供方必须填写密钥。端点与模型使用 `ANTHROPIC_BASE_URL` 和 `ANTHROPIC_MODEL`，认证使用 helper。启动时移除环境中的 OAuth 值、其他 Anthropic 认证源及云端路由覆盖。Weave 保持项目工作目录和 Claude 的会话目录一致，以便同一会话可 headless 或在终端续接。已验证 `--bare` 的 helper 方式在临时和本机配置目录都可以续接，因此没有为生产回合另设 `CLAUDE_CONFIG_DIR`。
 
 子进程默认继承工具链、SSH、桌面及云配置环境。Runner 剔除父 Orca、Claude、Codex 的会话或通信变量与 Weave 令牌。密钥存储使用 Linux 0600 文件和 Windows 用户目录 ACL。状态 API 只返回是否设置密钥。Claude 的密钥文件由临时目录管理，回合结束后清除。输出与日志替换已知密钥。helper 只把密钥移出环境，同一操作系统用户权限下的文件访问仍由 CLI 自身权限和沙箱控制。
 
 ## 会话与进程边界
 
-`fresh` 每次派发新会话，`run` 按运行和节点复用，`persistent` 按工作流、节点和 CLI 跨运行复用。复用的会话同时只有一个在途回合。默认在续接失败时报告错误，节点可设置在明确找不到旧会话时开启新会话。只有已结束或暂停且没有在途派发的会话可以接管。
+`fresh` 每次派发新会话，`run` 按运行和节点复用，`persistent` 按工作流、节点、CLI、提供方和有效模型跨运行复用。更换提供方、端点或模型会开启新会话。复用的会话同时只有一个在途回合。默认在续接失败时报告错误，节点可设置在明确找不到旧会话时开启新会话。只有已结束或暂停且没有在途派发的会话可以接管。同一工作流运行期间禁止接管 persistent 会话。终端命令会切换至工作区，提供方会话在终端使用本机登录。
 
 Linux 派发记录 PID、进程组、启动时间、内核启动标识与进程启动 tick。运行器确认身份并持久化后才启动 CLI。程序退出后会收尾进程组。服务重启在允许重试前尝试终止残留树。Windows 实现使用进程创建时间与 `taskkill /T /F`，此路径未在 Windows 上实测，无法验证身份时会暂停派发并禁用重试。

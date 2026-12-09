@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
@@ -54,7 +55,7 @@ async function call(cmd,args,env,configDir){
 }
 try{
  const claude=providerLaunch('claude',{kind:'anthropic',baseUrl:origin,model:'claude-sonnet-4-5',secret},undefined,keyfile);
- const config=join(root,'claude-config'), id='adefab25-9dda-40d3-b4ba-5af1266f2760';
+ const config=process.argv.includes('--native-claude-config')?undefined:join(root,'claude-config'), id=randomUUID();
  const opts=['-p','--output-format','stream-json','--verbose','--allowedTools','Bash',...claude.args];
  const first=await call('claude',[...opts,'--session-id',id],claude.env,config);
  const second=await call('claude',[...opts,'--resume',id],claude.env,config);
