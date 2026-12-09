@@ -727,3 +727,14 @@ test('recovers a waiting leader and returns cancelled delegation budget before r
   const rows=app.store.db.prepare('SELECT status FROM delegations WHERE run_id=? ORDER BY rowid').all(run.id);
   expect(rows.map(row=>row.status)).toEqual(['cancelled','done']);
 },14000);
+
+test('resumes a leader once when both successful children finish at the same scheduling boundary',async()=>{
+  const parent=agent('lead','codex',{prompt:'[node=lead] '+tool('weave_delegate',{to:'one',task:'Check'})+tool('weave_delegate',{to:'two',task:'Check'})});
+  const design=linear('Concurrent delegates',parent);
+  design.nodes.push(...['one','two'].map(id=>agent(id,'claude',{prompt:'[node='+id+'] [delay=150]'})));
+  design.channels=[channel('lead','one'),channel('lead','two')];
+  const run=await launch(design);
+  await runStatus(run.id,'done');
+  const row=app.store.dispatches(run.id).find(item=>item.node_key==='lead')!;
+  expect((await api('dispatches/'+row.id+'/events')).filter((item:{event:{kind:string}})=>item.event.kind==='session')).toHaveLength(2);
+},14000);
