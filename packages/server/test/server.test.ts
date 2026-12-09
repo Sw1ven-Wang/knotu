@@ -82,7 +82,7 @@ function graph(name: string, nodes: Node[], edges: Edge[]): Graph {
   return { name, goal: '完成目标', nodes, edges, material: '', limit: 40, dispatch: 'pipeline' };
 }
 function linear(name: string, ...agents: AgentNode[]) {
-  const nodes = [start, ...agents, end];
+  const nodes = [{...start}, ...agents, {...end}];
   return graph(name, nodes, nodes.slice(1).map((node, index) => link(nodes[index].id, node.id)));
 }
 const loop: Node = { id: 'loop', name: '返工', type: 'loop', maxReworks: 2 };
@@ -129,14 +129,14 @@ function direct(fixture: Graph) {
 }
 
 test('creates and reopens the versioned SQLite schema with all architecture tables', () => {
-  expect(app.store.db.prepare('PRAGMA user_version').get()?.user_version).toBe(9);
+  expect(app.store.db.prepare('PRAGMA user_version').get()?.user_version).toBe(10);
   expect(app.store.db.prepare('PRAGMA foreign_keys').get()?.foreign_keys).toBe(1);
   expect(app.store.db.prepare('PRAGMA journal_mode').get()?.journal_mode).toBe('wal');
   const tables = app.store.db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(row => row.name);
   expect(tables).toEqual(expect.arrayContaining(['workflows','workflow_versions','provider_profiles','agent_sessions','runs','dispatches',
     'events','submissions','delegations','mailbox','discussions','orchestration_log']));
   const second = new Store(join(directory, 'weave.sqlite'));
-  expect(second.db.prepare('PRAGMA user_version').get()?.user_version).toBe(9);
+  expect(second.db.prepare('PRAGMA user_version').get()?.user_version).toBe(10);
   second.db.close();
 });
 
@@ -1142,4 +1142,149 @@ test('runs a writable parallel node with omitted workspace in an isolated direct
     if(row.node_key==='judge')expect(cwd).toBe(directory);
     else expect(cwd?.startsWith(app.engine.worktrees.root)).toBe(true);
   }
+},15000);
+
+function checkMap(result:{checks:{id:string;status:string;summary:string;detail?:string}[]}){
+  return Object.fromEntries(result.checks.map(check=>[check.id,check]));
+}
+
+test('free environment probes report known versions, sanitized login, missing sandbox and Git state',async()=>{
+  vi.stubEnv('PATH','/nonexistent-weave-test');
+  vi.stubEnv('FAKE_PROBE_VERSION','0.172.0');
+  vi.stubEnv('FAKE_STATUS_SECRET','never-return-this-login-token');
+  const initial=await api('environment');
+  const checks=checkMap(initial);
+  expect(checks['codex.version'].status).toBe('ok');
+  expect(checks['claude.version'].status).toBe('warn');
+  expect(checks['codex.login'].summary).toContain('ChatGPT');
+  expect(checks['claude.login'].status).toBe('ok');
+  expect(checks['antigravity.login'].status).toBe('skip');
+  expect(checks['claude.permission.workspace-write'].status).toBe('fail');
+  expect(checks['claude.permission.workspace-write-no-shell'].status).toBe('ok');
+  expect(checks['host.repository'].status).toBe('warn');
+  expect(JSON.stringify(initial)).not.toContain('never-return-this-login-token');
+  vi.stubEnv('FAKE_PROBE_UNSIGNED','1');
+  expect(checkMap(await api('environment'))['codex.login'].status).toBe('ok');
+  const fresh=checkMap(await api('environment?refresh=1'));
+  expect(fresh['codex.login'].status).toBe('fail');
+  expect(fresh['claude.login'].status).toBe('fail');
+},15000);
+
+test.skipIf(process.platform==='win32')('reports missing CLI and skips dependent checks',async()=>{
+  vi.stubEnv('PATH','/nonexistent-weave-test');
+  vi.stubEnv('HOME',directory);
+  vi.stubEnv('WEAVE_TEST_CLI_CODEX',undefined);
+  const checks=checkMap(await api('environment'));
+  expect(checks['codex.install'].status).toBe('fail');
+  expect(checks['codex.version'].status).toBe('skip');
+  expect(checks['codex.login'].status).toBe('skip');
+});
+
+test('provider list probes distinguish authentication from reachability and discard bodies',async()=>{
+  const secret='provider-key-never-output';
+  let passedHeader=false;
+  const mock=createServer((request,response)=>{
+    if(request.url==='/slow/models')return;
+    passedHeader ||= request.headers.authorization==='Bearer '+secret;
+    const path=request.url?.split('/')[1];
+    response.writeHead(path==='deny'?401:path==='unsupported'?404:200);
+    response.end('echo '+secret);
+  });
+  await new Promise<void>(resolve=>mock.listen(0,'127.0.0.1',resolve));
+  try{
+    const port=(mock.address() as {port:number}).port;
+    const profile=async(name:string)=>(await api('providers','POST',{name,kind:'openai',model:'fixture',
+      baseUrl:'http://127.0.0.1:'+port+'/'+name,secret},201)).id as string;
+    const [accepted,denied,unsupported,slow]=await Promise.all(['valid','deny','unsupported','slow'].map(profile));
+    const value=await api('environment');
+    const at=(id:string,check:string)=>checkMap(value)['provider.'+id+'.'+check];
+    expect(passedHeader).toBe(true);
+    expect(at(accepted,'auth').status).toBe('ok');
+    expect(at(denied,'reach').status).toBe('ok');
+    expect(at(denied,'auth').status).toBe('fail');
+    expect(at(unsupported,'auth').status).toBe('skip');
+    expect(at(slow,'reach').summary).toContain('超时');
+    expect(JSON.stringify(value)).not.toContain(secret);
+  }finally{
+    mock.closeAllConnections();
+    await new Promise<void>(resolve=>mock.close(()=>resolve()));
+  }
+},15000);
+
+test('streams completed checks before an independent probe times out',async()=>{
+  await app.close();
+  vi.stubEnv('FAKE_PROBE_SLOW','1');
+  app=await startServer({workspace:directory,database:join(directory,'weave.sqlite'),port:0,environmentTimeout:800});
+  const res=await fetch(app.url+'api/environment?stream=1',{headers:{
+    Authorization:'Bearer '+app.token,Origin:new URL(app.url).origin,
+  }});
+  const reader=res.body!.getReader(), decoder=new TextDecoder();
+  let accumulated='';
+  for(;;){const part=await reader.read();if(part.done)break;accumulated+=decoder.decode(part.value,{stream:true});}
+  const events=accumulated.trim().split('\n').map(line=>JSON.parse(line));
+  expect(events[0].type).toBe('begin');
+  const host=events.findIndex(event=>event.check?.id==='host.node');
+  const version=events.findIndex(event=>event.check?.id==='codex.version');
+  expect(host).toBeGreaterThan(0);
+  expect(version).toBeGreaterThan(host);
+  expect(events[version].check).toMatchObject({status:'fail',summary:'检测超时。'});
+  expect(events.at(-1).type).toBe('deep');
+},10000);
+
+test('preflight identifies node failures, blocks checked launch, and allows warnings',async()=>{
+  vi.stubEnv('FAKE_PROBE_UNSIGNED','1');
+  const flow=await api('workflows','POST',{graph:linear('Preflight',agent('main','codex'))},201);
+  let result=await api('workflows/'+flow.id+'/preflight','POST');
+  expect(result.blocked).toBe(true);
+  expect(result.issues).toContainEqual(expect.objectContaining({nodeId:'main',id:'main.codex.login',status:'fail'}));
+  await api('workflows/'+flow.id+'/runs?preflight='+result.versionId,'POST',undefined,422);
+  vi.unstubAllEnvs();
+  const fake=fileURLToPath(new URL('./fixtures/fake-cli.mjs',import.meta.url));
+  vi.stubEnv('WEAVE_TEST_CLI_CODEX',fake);
+  await api('environment?refresh=1');
+  result=await api('workflows/'+flow.id+'/preflight','POST');
+  expect(result.blocked).toBe(false);
+  expect(result.issues).toContainEqual(expect.objectContaining({nodeId:'main',status:'warn'}));
+  const started=await api('workflows/'+flow.id+'/runs?preflight='+result.versionId,'POST',undefined,201);
+  await runStatus(started.id,'done');
+},15000);
+
+test.each([
+  ['none','codex','failed','fail','fail'],['wrong','codex','failed','ok','fail'],['ok','claude','done','ok','ok'],
+  ['json','antigravity','done','skip','ok'],
+] as const)('persists a deep check for %s with its four stage results',async(mode,cli,status,toolStatus,codeStatus)=>{
+  vi.stubEnv('FAKE_DEEP',mode);
+  const accepted=await api('environment/deep/'+cli,'POST',undefined,202);
+  expect(accepted.status).toBe('running');
+  const snapshot=await vi.waitFor(async()=>{
+    const all=await api('environment/deep');
+    expect(all[cli].status).toBe(status);
+    return all[cli];
+  });
+  expect(snapshot.stages.map((stage:{status:string})=>stage.status)).toEqual(['ok','ok',toolStatus,codeStatus]);
+  expect(JSON.parse(String(app.store.db.prepare('SELECT result FROM environment_deep WHERE cli=?').get(cli)?.result))).toEqual(snapshot);
+},15000);
+
+test('environment checks valid Git HEAD and reports dirt without blocking shared runs',async()=>{
+  const base=await initArtifactRepo();
+  const clean=checkMap(await api('environment'));
+  expect(clean['host.git'].status).toBe('ok');
+  expect(clean['host.head'].summary).toContain(base.slice(0,12));
+  expect(clean['host.clean'].status).toBe('ok');
+  await writeFile(join(directory,'not-committed.txt'),'scratch');
+  const dirty=checkMap(await api('environment?refresh=1'));
+  expect(dirty['host.clean'].status).toBe('warn');
+  expect(dirty['host.tmp'].status).toBe('warn');
+  expect(dirty['host.state'].status).toBe('ok');
+},15000);
+
+test('preflight ties missing Git and incompatible provider to the configured nodes',async()=>{
+  const flow=await api('workflows','POST',{graph:linear('Requirements',
+    agent('a','codex',{workspace:'worktree'}),agent('b','codex',{providerProfile:randomUUID()}))},201);
+  const result=await api('workflows/'+flow.id+'/preflight','POST');
+  expect(result.blocked).toBe(true);
+  expect(result.issues).toEqual(expect.arrayContaining([
+    expect.objectContaining({id:'a.worktree',nodeId:'a',status:'fail'}),
+    expect.objectContaining({id:'b.profile',nodeId:'b',status:'fail'}),
+  ]));
 },15000);

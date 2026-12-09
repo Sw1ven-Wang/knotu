@@ -44,7 +44,7 @@ async function changeRun(path,payload){
  if(runAction)return;
  runAction=true;
  try{const run=await cliApi(path,'POST',payload);applyRun(run,true)}
- catch(error){report(error.message)}
+ catch(error){if(error.data?.blocked)showPreflight(error.data);report(error.message)}
  finally{runAction=false}
 }
 function stopRun(){if(running)changeRun('runs/'+currentRun.id+'/pause')}

@@ -1,3 +1,6 @@
+import { deepTurn, pendingDeep } from './environment-deep.js';
+import type { DeepResult } from './environment-deep.js';
+import { resolveCommand } from './runner.js';
 import { fileURLToPath } from 'node:url';
 import { redactSecrets } from './cli-environment.js';
 import { AgentTools, contextIssue, fallbackCommand, latestSubmission, submit } from './agent-tools.js';
@@ -58,6 +61,16 @@ export class Engine {
       const identity = JSON.parse(dispatch.process_json!) as ProcessIdentity;
       this.store.recordCleanup(dispatch.id, await stopRecordedProcess(identity));
     }
+    for(const row of this.store.db.prepare('SELECT cli,result,process_json FROM environment_deep').all()){
+      if(row.process_json&&await stopRecordedProcess(JSON.parse(String(row.process_json)) as ProcessIdentity))
+        this.store.db.prepare('UPDATE environment_deep SET process_json=NULL WHERE cli=?').run(row.cli);
+      const saved=JSON.parse(String(row.result)) as DeepResult;
+      if(saved.status==='running'){
+        saved.status='failed';
+        for(const stage of saved.stages)if(stage.status==='pending'){stage.status='skip';stage.summary='服务重启，检测已中断。';}
+        this.store.db.prepare('UPDATE environment_deep SET result=? WHERE cli=?').run(JSON.stringify(saved),row.cli);
+      }
+    }
     this.turnFiles.sweep();
     this.store.db.prepare("UPDATE dispatches SET turn_directory=NULL WHERE turn_directory IS NOT NULL").run();
     this.store.recover(resume);
@@ -66,6 +79,50 @@ export class Engine {
   }
 
   capabilities() { return Object.fromEntries(cliIds.map(id=>[id,cliCapabilities(id)])); }
+
+  async environmentSlot<T>(fn:()=>Promise<T>,signal:AbortSignal):Promise<T>{
+    while(this.active.size>=this.maxCli){
+      signal.throwIfAborted();
+      if(this.closed)throw Error('服务正在关闭。');
+      await new Promise(resolve=>setTimeout(resolve,20));
+    }
+    signal.throwIfAborted();
+    if(this.closed)throw Error('服务正在关闭。');
+    return new Promise<T>((resolve,reject)=>{
+      this.track('check:'+randomUUID(),async()=>resolve(await fn()),reject);
+    });
+  }
+
+  deepResults(){
+    return Object.fromEntries(this.store.db.prepare('SELECT cli,result FROM environment_deep').all()
+      .map(row=>[String(row.cli),JSON.parse(String(row.result)) as DeepResult]));
+  }
+
+  startDeep(cli:Cli){
+    const key='deep:'+cli;
+    if(this.active.has(key))throw new HttpError(409,'此 CLI 的深度检测正在进行。');
+    if(this.active.size>=this.maxCli)throw new HttpError(409,'CLI 槽位已满，请等当前回合结束。');
+    if(!resolveCommand(cli,this.workspace))throw new HttpError(422,'没有找到该 CLI，请先安装。');
+    if(this.store.db.prepare('SELECT process_json FROM environment_deep WHERE cli=?').get(cli)?.process_json)
+      throw new HttpError(409,'上次检测进程未能确认退出，清理后重启 Weave。');
+    const initial=pendingDeep(cli);
+    const save=(result:DeepResult)=>{
+      if(!this.crashing)this.store.db.prepare('INSERT INTO environment_deep(cli,result) VALUES(?,?) ON CONFLICT(cli) DO UPDATE SET result=excluded.result')
+        .run(cli,JSON.stringify(result));
+    };
+    save(initial);
+    this.track(key,signal=>deepTurn({cli,adapter:this.adapters.get(cli)!,tools:this.tools,turns:this.turnFiles,
+      denyRead:[this.turnFiles.root,this.providers.directory],signal,update:save,
+      onProcess:identity=>this.store.db.prepare('UPDATE environment_deep SET process_json=? WHERE cli=?').run(JSON.stringify(identity),cli),
+      onCleanup:clean=>{if(clean&&!this.crashing)this.store.db.prepare('UPDATE environment_deep SET process_json=NULL WHERE cli=?').run(cli);},
+    }),()=>{
+      initial.status='failed';
+      initial.stages[0].status='fail';
+      initial.stages[0].summary='未能完成深度检测，请检查本机 CLI 和状态目录。';
+      save(initial);
+    });
+    return initial;
+  }
 
   async detected() {
     const tools = await Promise.all(cliIds.map(async id => [id, (await this.adapters.get(id)!.detect()).installed] as const));

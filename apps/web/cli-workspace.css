@@ -5,29 +5,3 @@
 .workspaceStatus{padding:12px 15px;border:1px solid #dce4ed;border-radius:15px;background:#fff}.workspaceStatus>div,.workspaceStatus li{display:flex;align-items:center;gap:9px}.workspaceStatus>div{justify-content:space-between}.workspaceStatus button{height:28px;padding:0 9px;font-size:12px;background:#edf1f6}.workspaceStatus>code{display:block;margin:6px 0;font-size:12px;color:#55657a;overflow-wrap:anywhere}.workspaceStatus ul{list-style:none;margin:12px 0 0;padding:0}.workspaceStatus li{padding:5px 0}.workspaceStatus .roleIcon{width:26px;height:26px;border-radius:8px}.workspaceStatus .providerLogo{width:17px;height:17px}.workspaceStatus li small{margin-left:auto}.workspaceStatus small.available{color:#347458}
 .fileLink{display:inline-block;font-size:13px;color:#365f96;text-underline-offset:3px}.cliChip{flex:none}.cliPicks .pickCard{min-width:0}
 @media(max-width:800px){#quickRoles:has(.cliChip){display:flex;overflow:auto}.cliChip{padding:0 7px;font-size:12px}}
-
-#dlg:has(#agentLibrary){width:min(490px,94vw)}
-#agentLibrary{color:var(--ink)}
-.agentHost,.agentToolLine,.agentTestLine{display:flex;align-items:center;gap:10px}
-.agentHost{margin-top:14px;padding:12px;border:1px solid var(--line);border-radius:15px;background:var(--card)}
-.agentPlug{width:34px;height:34px;border-radius:50%;display:grid;place-items:center;flex:none;background:var(--quiet-fill);color:var(--quiet-ink)}
-.agentIdentity{display:grid;gap:2px;min-width:0;flex:1}
-.agentIdentity b{font-size:14px}.agentIdentity small,.agentIdentity code,.probeHint,.probeDetail{color:var(--sub);overflow-wrap:anywhere}
-.agentIdentity small,.agentIdentity code{font-size:12px}
-#agentHostPath{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#agentLibrary h3{margin:20px 0 2px;font-size:15px}
-.probeHint{font-size:13px;margin:0 0 10px}
-.agentTools{list-style:none;padding:0;margin:0;border:1px solid var(--line);border-radius:15px;background:var(--card);overflow:hidden}
-.agentTools li{padding:11px 13px}
-.agentTools li+li{border-top:1px solid var(--line)}
-.agentTools .roleIcon{width:32px;height:32px;border-radius:10px}
-.agentTestLine{justify-content:space-between;margin:5px 0 0 42px}
-.agentTestLine button,.agentHost button{flex:none;font-size:13px;height:29px;padding:0 11px;border:1px solid var(--line);background:var(--chip);color:var(--ink)}
-.probeState{font-size:12px;padding:2px 8px;border-radius:99px;color:var(--sub);background:var(--quiet-fill);white-space:nowrap}
-[data-state=ok] .probeState{background:#deebe2;color:#385d46}
-[data-state=failed] .probeState{background:#f3e3e6;color:var(--return-ink)}
-[data-state=testing] .probeState{background:var(--selection);color:var(--quiet-ink)}
-.probeDetail{font-size:12px;line-height:1.45}
-#agentConnectionNote{font-size:13px;color:var(--return-ink)}
-#agentConnectionNote:empty{display:none}
-#agentLibrary .settingsDetails{margin-bottom:0}

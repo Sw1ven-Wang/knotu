@@ -1,6 +1,5 @@
 const cliChoices=Object.fromEntries(Object.entries(cliTools).map(([id,t])=>[id,t.title+(id==='antigravity'?'（反重力）':'')]));
 let cliHost=webState.status;
-function cliToolStatus(host,id){return !host?'待检测':host.tools[id]?'已安装':'未检测到'}
 function cliConnectionCard(){
   const pending=graph.nodes.filter(n=>n.type==='agent'&&!cliTools[n.cli]).length;
   return '<button class="workspaceLink '+(cliHost?'connected':'')+'" onclick="cliSettings()" '+(running?'disabled':'')+'>'+I['folder-open']+'<span><b>'+esc(cliHost?cliHost.workspace.split(/[\\/]/).filter(Boolean).at(-1)||cliHost.workspace:'连接本机工作区')+'</b><small>'+esc(cliHost?cliHost.workspace:pending?'有 '+pending+' 个步骤待选择 CLI':'选择保存项目的电脑目录')+'</small></span>'+I['chevron-right']+'</button>';
@@ -120,7 +119,7 @@ async function inspectCliHost(){
 }
 function cliSettings(note=''){
  if(running)return;
- const status='<div class="workspaceStatus"><div><b>本机工作区</b><button type="button" id="refreshCli">重新检测</button></div><code>'+esc(cliHost?.workspace||'')+'</code><ul>'+Object.entries(cliTools).map(([id,t])=>'<li>'+roleBadge(cliBadge(id))+'<span>'+t.title+'</span><small data-availability="'+id+'">'+esc(cliToolStatus(cliHost,id))+'</small></li>').join('')+'</ul></div>';
+ const status='<div class="workspaceStatus"><div><b>本机工作区</b><button type="button" id="openEnvSettings">环境检测</button></div><code>'+esc(cliHost?.workspace||'')+'</code></div>';
  form('本机工作区',status+'<button type=button id="providerSettings">提供方配置</button>'+'<p id="cliStatusMessage" class="checkMessage" role="status">'+esc(note)+'</p>'+
   select('dispatch','步骤执行方式',{pipeline:'允许不同步骤并行执行',serial:'一次执行一个步骤'},graph.dispatch||'pipeline')+
   field('limit','每次最多执行步数（0 为不限）',graph.limit,'number'),v=>{
@@ -128,9 +127,5 @@ function cliSettings(note=''){
    graph.dispatch=v.dispatch;graph.limit=limit;return true;
   });
  $('#providerSettings').onclick=configureProviders;
- $('#refreshCli').onclick=async()=>{
-  const target=$('#cliStatusMessage');
-  try{await inspectCliHost();if(target.isConnected)cliSettings('已刷新本机 CLI 状态。')}
-  catch(error){if(target.isConnected)target.textContent=error.message}
- };
+ $('#openEnvSettings').onclick=openEnvironment;
 }

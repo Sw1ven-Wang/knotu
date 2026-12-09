@@ -194,7 +194,7 @@
     const item=e.target.closest('[data-section]');if(!item||item.disabled)return;
     const section=item.dataset.section;
     leaveOverlay();selectSection(section);
-    if(section==='agents')openAgentLibrary();
+    if(section==='agents')openEnvironment();
     if(section==='templates')templates('模板');
     if(section==='recent')library(true);
     if(section==='workflows')closeAndDesign();

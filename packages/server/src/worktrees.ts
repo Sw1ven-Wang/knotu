@@ -31,16 +31,23 @@ function checkedWorktree(cwd:string): string[] {
   return [];
 }
 
-export function git(cwd: string, args: string[], limit = 4 * 1024 * 1024) {
-  const env = cliEnvironment(process.env);
-  for (const name of Object.keys(env)) if (/^GIT_/i.test(name)) delete env[name];
-  Object.assign(env, {GIT_TERMINAL_PROMPT:'0', GIT_EDITOR:'true', GIT_NO_REPLACE_OBJECTS:'1', LC_ALL:'C'});
-  return execFileSync('git', ['--no-pager',...checkedWorktree(cwd),'-c','core.hooksPath='+ (process.platform==='win32'?'NUL':'/dev/null'),
+export function gitArgs(cwd:string,args:string[]){
+  return ['--no-pager',...checkedWorktree(cwd),'-c','core.hooksPath='+ (process.platform==='win32'?'NUL':'/dev/null'),
     '-c','core.fsmonitor=false','-c','core.untrackedCache=false','-c','submodule.recurse=false',
     '-c','diff.ignoreSubmodules=all','-c','status.submoduleSummary=false','-c','protocol.allow=never',
     '-c','core.sshCommand=false','-c','credential.helper=','-c','diff.external=','-c','core.pager=',
-    '-c','commit.gpgSign=false','-c','rerere.enabled=false','-c','merge.autoStash=false', ...args], {
-    cwd, env, encoding:'utf8', stdio:['ignore','pipe','pipe'], maxBuffer:limit, timeout:30000, windowsHide:true,
+    '-c','commit.gpgSign=false','-c','rerere.enabled=false','-c','merge.autoStash=false', ...args];
+}
+
+export function gitEnvironment(base=process.env){
+  const env=cliEnvironment(base);
+  for(const name of Object.keys(env))if(/^GIT_/i.test(name))delete env[name];
+  return Object.assign(env,{GIT_TERMINAL_PROMPT:'0',GIT_EDITOR:'true',GIT_NO_REPLACE_OBJECTS:'1',LC_ALL:'C'});
+}
+
+export function git(cwd: string, args: string[], limit = 4 * 1024 * 1024) {
+  return execFileSync('git',gitArgs(cwd,args),{
+    cwd,env:gitEnvironment(),encoding:'utf8',stdio:['ignore','pipe','pipe'],maxBuffer:limit,timeout:30000,windowsHide:true,
   });
 }
 

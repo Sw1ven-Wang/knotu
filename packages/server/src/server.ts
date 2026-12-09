@@ -1,3 +1,4 @@
+import { Environment } from './environment.js';
 import { collectHistory } from './git-history.js';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { createReadStream } from 'node:fs';
@@ -21,7 +22,7 @@ const contentTypes: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml', '.png': 'image/png', '.txt': 'text/plain; charset=utf-8', '.ico': 'image/x-icon',
 };
-export type ServerOptions = { workspace: string; port?: number; maxCli?: number; database?: string; webRoot?: string; timeoutOverride?: number };
+export type ServerOptions = { workspace: string; port?: number; maxCli?: number; database?: string; webRoot?: string; timeoutOverride?: number; environmentTimeout?: number };
 
 function secured(response: ServerResponse) {
   response.setHeader('Cache-Control', 'no-store');
@@ -96,17 +97,38 @@ export async function startServer(options: ServerOptions) {
       else socket.send(payload);
     }
   }, providers, turnFiles, options.timeoutOverride, databasePath(workspace)+'.work');
+  const environment=new Environment(workspace,dirname(database===':memory:'?databasePath(workspace):resolve(database)),providers,maxCli,
+    options.environmentTimeout,(fn,signal)=>engine.environmentSlot(fn,signal));
   let port = options.port ?? 4777, closing = false, ready = false;
 
   async function api(request: IncomingMessage, response: ServerResponse, pathname: string) {
     const method = request.method, [, , resource, id, action, child, extra] = pathname.split('/');
     if (extra !== undefined) throw new HttpError(404, 'API 不存在。');
     if (resource === 'status' && !id && method === 'GET') return send(response, 200, { workspace, gitWorkspace:Boolean(engine.worktrees.baseline()), tools: await engine.detected(), plannerVersion: 1, maxCli, turnPeerVerified:process.platform==='linux', capabilities: engine.capabilities() });
+    const query=new URL(request.url??'/', 'http://127.0.0.1').searchParams;
+    if(resource==='environment'){
+      if(!id&&method==='GET'){
+        const force=query.get('refresh')==='1';
+        if(query.get('stream')==='1'){
+          response.writeHead(200,{'Content-Type':'application/x-ndjson; charset=utf-8','Cache-Control':'no-store'});
+          await environment.scan(force,event=>{
+            if(!response.destroyed)response.write(JSON.stringify(event)+'\n');
+          });
+          if(!response.destroyed)response.end(JSON.stringify({type:'deep',results:engine.deepResults()})+'\n');
+          return;
+        }
+        return send(response,200,{...await environment.scan(force),deep:engine.deepResults()});
+      }
+      if(id==='deep'&&!child){
+        if(!action&&method==='GET')return send(response,200,engine.deepResults());
+        if(action&&cliIds.includes(action as Cli)&&method==='POST')return send(response,202,engine.startDeep(action as Cli));
+      }
+    }
     if (resource === 'providers') {
       if (!id && method === 'GET') return send(response,200,providers.list());
-      if (!id && method === 'POST') return send(response,201,providers.save(await body(request)));
-      if (id && !action && method === 'PUT') return send(response,200,providers.save(await body(request),id));
-      if (id && !action && method === 'DELETE') {providers.remove(id);return send(response,200,{id});}
+      if (!id && method === 'POST') {const value=providers.save(await body(request));environment.invalidate();return send(response,201,value);}
+      if (id && !action && method === 'PUT') {const value=providers.save(await body(request),id);environment.invalidate();return send(response,200,value);}
+      if (id && !action && method === 'DELETE') {providers.remove(id);environment.invalidate();return send(response,200,{id});}
     }
     if (resource === 'sessions' && id) {
       if (action === 'turns' && !child && method === 'GET') return send(response,200,engine.sessions.turns(engine.sessions.get(id)));
@@ -158,9 +180,22 @@ export async function startServer(options: ServerOptions) {
         if(!engine.worktrees.baseline())throw new HttpError(409,'历史 Git 引用清理需要 Git 项目。');
         return send(response,200,collectHistory(store,workspace,id,data.includeResults));
       }
+      if(id&&action==='preflight'&&!child&&method==='POST'){
+        const workflow=store.workflow(id);
+        return send(response,200,{versionId:workflow.version_id,...await environment.preflight(store.version(workflow.version_id))});
+      }
       if (id && action === 'runs' && !child) {
         if (method === 'GET') return send(response, 200, store.listRuns(id));
-        if (method === 'POST') return send(response, 201, engine.start(id));
+        if(method==='POST'){
+          if(query.has('preflight')){
+            const versionId=store.workflow(id).version_id;
+            if(query.get('preflight')!==versionId)throw new HttpError(409,'画布已更新，请重新执行运行前检查。');
+            const check=await environment.preflight(store.version(versionId));
+            if(check.blocked)return send(response,422,{error:'运行前检查发现阻止启动的问题。',...check});
+            if(store.workflow(id).version_id!==versionId)throw new HttpError(409,'画布已更新，请重新执行运行前检查。');
+          }
+          return send(response,201,engine.start(id));
+        }
       }
     }
     if (resource === 'runs' && id) {

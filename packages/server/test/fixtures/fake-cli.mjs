@@ -10,6 +10,18 @@ import { randomUUID } from 'node:crypto';
 
 const args = process.argv.slice(2), chunks = [];
 const value = flag => args.includes(flag) ? args[args.indexOf(flag)+1] : undefined;
+if(args.length===1&&args[0]==='--version'){
+ if(process.env.FAKE_PROBE_SLOW)await new Promise(resolve=>setTimeout(resolve,2500));
+ console.log(process.env.FAKE_PROBE_VERSION??'99.1.0');
+ process.exit(0);
+}
+if(args.join(' ')==='login status'||args.join(' ')==='auth status'){
+ const signedIn=process.env.FAKE_PROBE_UNSIGNED!=='1';
+ console.log(args[0]==='login'?(signedIn?'Logged in using ChatGPT':'Not logged in')+' '+(process.env.FAKE_STATUS_SECRET??''):
+  JSON.stringify({loggedIn:signedIn,authMethod:'claudeai',token:process.env.FAKE_STATUS_SECRET}));
+ process.exit(signedIn?0:1);
+}
+
 for await (const chunk of process.stdin) chunks.push(chunk);
 let prompt = Buffer.concat(chunks).toString('utf8');
 const format = args[0]==='exec'?'codex':args[0]==='-p'?'claude':'antigravity';
@@ -116,6 +128,14 @@ const phase=prompt.match(/当前阶段 (weave_discuss_say|weave_moderate|weave_c
 if(phase==='weave_discuss_say')Object.assign(data,{position:'立场 '+task,reasoning:'详细理由 '+task,agree:!prompt.includes('[disagree]')});
 if(phase==='weave_moderate')Object.assign(data,{round_summary:'主持小结',decision:prompt.includes('[stop]')?'stop':'continue',...(prompt.includes('[stop]')?{conclusion:'主持结论'}:{})});
 if(phase==='weave_conclude')Object.assign(data,{conclusion:'总结结论'});
+const deepCode=prompt.includes('Weave 环境验证')?prompt.match(/weave-[a-f0-9]{8}/)?.[0]:undefined;
+if(config&&deepCode&&process.env.FAKE_DEEP!=='none'){
+ const client=new Client({name:'weave-fake-deep',version:'1'});
+ try{
+  await client.connect(new StdioClientTransport(config));
+  await client.callTool({name:'weave_submit',arguments:{fields:{code:process.env.FAKE_DEEP==='wrong'?'invalid':deepCode}}});
+ }finally{await client.close();}
+}
 if(config&&phase&&!prompt.includes('[abstain]')){
  const client=new Client({name:'weave-discussion-fake',version:'1'});
  try{
@@ -186,6 +206,7 @@ if(prompt.includes('[credential-probe]')){
  await writeFile(join(process.cwd(),'credential-probe.json'),JSON.stringify({path,token}));
 }
 let answer = free?'续接 '+history.length+' : '+prompt:prompt.includes('[invalid]') ? 'invalid JSON' : '\x60\x60\x60json\n' + JSON.stringify(output) + '\n\x60\x60\x60';
+if(deepCode&&format==='antigravity'&&process.env.FAKE_DEEP==='json')answer=JSON.stringify({code:deepCode});
 if (planning) {
   const safe = format === 'codex' ? args.includes('read-only') && args.includes('shell_tool')
     : format === 'claude' ? args.includes('--strict-mcp-config') && args.includes('--tools')
