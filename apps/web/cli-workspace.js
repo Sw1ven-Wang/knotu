@@ -1,5 +1,5 @@
 const cliChoices=Object.fromEntries(Object.entries(cliTools).map(([id,t])=>[id,t.title+(id==='antigravity'?'（反重力）':'')]));
-const pairStorage='relay.cliPair.v1';
+const pairStorage='weave.cliPair.v1';
 let cliPair=null,cliHost=null;
 function pairing(port,secret){
   const number=Number(port);
@@ -8,9 +8,9 @@ function pairing(port,secret){
 }
 function loadCliPair(){
   const hash=new URLSearchParams(location.hash.slice(1));
-  if(hash.has('relay-key')){
+  if(hash.has('weave-key')){
     history.replaceState(null,'',location.pathname+location.search);
-    try{const p=pairing(hash.get('relay-port'),hash.get('relay-key'));sessionStorage.setItem(pairStorage,JSON.stringify(p))}catch{}
+    try{const p=pairing(hash.get('weave-port'),hash.get('weave-key'));sessionStorage.setItem(pairStorage,JSON.stringify(p))}catch{}
   }
   try{const p=JSON.parse(sessionStorage.getItem(pairStorage));cliPair=pairing(p.port,p.secret)}catch{}
 }
@@ -37,8 +37,7 @@ function cliConnectionCard(){
   return '<button class="workspaceLink '+(cliHost?'connected':'')+'" onclick="cliSettings()" '+(running?'disabled':'')+'>'+I['folder-open']+'<span><b>'+esc(cliHost?cliHost.workspace.split(/[\\/]/).filter(Boolean).at(-1)||cliHost.workspace:'连接本机工作区')+'</b><small>'+esc(cliHost?cliHost.workspace:pending?'有 '+pending+' 个步骤待选择 CLI':'选择保存项目的电脑目录')+'</small></span>'+I['chevron-right']+'</button>';
 }
 function paintCliConnection(){
-  window.dispatchEvent(new Event('relay:cli-status'));
-  if(graph.engine!=='cli')return;
+  window.dispatchEvent(new Event('weave:cli-status'));
   const link=document.querySelector('.workspaceLink');
   if(link)link.outerHTML=cliConnectionCard();
   const badge=$('.engineLabel');
@@ -107,10 +106,10 @@ function cliPairingMarkup(expanded=false){
   const upgrade=cliHost&&!cliHost.plannerVersion;
   const guide=upgrade?'下载新版连接器，在同一项目目录重新启动并配对。':'在项目电脑上用 Python 3.9 或更新版本启动连接器。';
   const file=location.protocol==='file:',origin=file?'http://127.0.0.1:8765':location.origin;
-  const command='python relay_cli.py --workspace "."'+(origin==='https://relay-flow-sw.majorarena3.chatgpt.site'?'':' --site '+esc(origin));
+  const command='python weave_cli.py --workspace "." --site '+esc(origin);
   const local=file?'<p>在解压目录启动网页服务，然后在另一个终端启动连接器。</p><pre class="cliCommand">python -m http.server 8765 --bind 127.0.0.1</pre>':'';
   const manual=file?'':'<details class="manualPair"><summary>输入配对码</summary>'+field('port','本机端口',current,'number')+'<label>配对码<input name="pairCode" type="password" autocomplete="off"></label><button type="button" id="pairNow">连接工作区</button></details>';
-  return '<details class="settingsDetails" id="pairPanel" '+(expanded?'open':'')+'><summary>连接本机工作区</summary><p>'+guide+'</p><a class="fileLink" href="relay_cli.py" download="relay_cli.py">下载本机连接器</a>'+local+'<pre class="cliCommand">'+command+'</pre>'+
+  return '<details class="settingsDetails" id="pairPanel" '+(expanded?'open':'')+'><summary>连接本机工作区</summary><p>'+guide+'</p><a class="fileLink" href="weave_cli.py" download="weave_cli.py">下载本机连接器</a>'+local+'<pre class="cliCommand">'+command+'</pre>'+
     '<a class="fileLink" id="pairPage" href="http://127.0.0.1:'+current+'/" target="_blank" rel="noreferrer">打开本机配对页</a>'+manual+'</details>';
 }
 function bindCliPairing(root,connect,showError){

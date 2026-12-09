@@ -168,8 +168,8 @@ function editFieldMap(edge){
    const err=fieldMapIssue(edge,map,upstream,downstream);if(err){tab(false);notify(err,true);return false}
   }
   const before=structuredClone(graph),previousIssues=new Set(graphIssues()),savedEdge={...edge};
-  const oldFields=from.fields,oldRole=from.role,oldInputs=to.inputs;
-  if(sourceEdited)Object.assign(from,preserveNodeRole(from,{fields:upstream.fields}));
+  const oldFields=from.fields,oldInputs=to.inputs;
+  if(sourceEdited)from.fields=upstream.fields;
   if(targetEdited)to.inputs=downstream.inputs;
   if(reset||mapEdited){delete edge.inputMap;delete edge.bindings;if(reset)delete edge.fieldMap;else edge.fieldMap=map}
   if(rulesEdited)edge.phases=ruleDraft;
@@ -179,7 +179,6 @@ function editFieldMap(edge){
    Object.assign(edge,savedEdge);
    if(sourceEdited){
     if(oldFields===undefined)delete from.fields;else from.fields=oldFields;
-    if(oldRole===undefined)delete from.role;else from.role=oldRole;
    }
    if(targetEdited){if(oldInputs===undefined)delete to.inputs;else to.inputs=oldInputs}
    notify(issue,true);return false;
@@ -202,7 +201,7 @@ function editFieldMap(edge){
   map=defaultFieldMap({...edge,inputMap:null,bindings:null},upstream,downstream);mapEdited=false;reset=true;
   get('.mapMore').open=false;tab(false);canvas.render();updateCount();notify('已恢复节点默认来源，保存后生效');
  };
- get('#insertHere').onclick=()=>{if(saveChanges()){dlg.close();stepLibrary(edge.id)}};
+ get('#insertHere').onclick=()=>{if(saveChanges()){dlg.close();cliStepLibrary(edge.id)}};
  get('#deleteMapEdge').onclick=()=>{
   const previous=graph.edges,before=structuredClone(graph);
   if(guardedEdit(()=>graph.edges=previous.filter(e=>e!==edge),()=>graph.edges=previous)){

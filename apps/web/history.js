@@ -6,8 +6,8 @@
   drawer.id='historyDrawer';drawer.setAttribute('aria-labelledby','historyTitle');
   const narrow=matchMedia('(max-width: 800px)');
   const reducedMotion=matchMedia('(prefers-reduced-motion: reduce)');
-  const preference='relay.history.expanded.v1';
-  const pinPreference='relay.sidebar.pinned.v1',favoritesKey='relay.sidebar.pinnedWorkflows.v1';
+  const preference='weave.history.expanded.v1';
+  const pinPreference='weave.sidebar.pinned.v1',favoritesKey='weave.sidebar.pinnedWorkflows.v1';
   const defaultExpanded=()=>matchMedia('(min-width: 1101px)').matches;
   let expanded=(localStorage.getItem(preference)??String(defaultExpanded()))==='true';
   let pinned=localStorage.getItem(pinPreference)!=='false';
@@ -42,7 +42,7 @@
     if(!text){
       let chat;
       if(id===graph.uid)chat=plannerChat;
-      else try{chat=JSON.parse(localStorage.getItem('relay.planner.v1.'+id))}catch{}
+      else try{chat=JSON.parse(localStorage.getItem('weave.planner.v1.'+id))}catch{}
       text=chat?.draft?.trim()||chat?.messages?.findLast(m=>m.role==='user')?.text||'';
     }
     return text?text.replace(/\s+/g,' ').slice(0,120):flow.nodes.length>2?flow.nodes.length+' 个节点':'空白画布';
@@ -224,8 +224,8 @@
   document.addEventListener('keydown',e=>{
     if(e.key==='Escape'&&!dlg.open&&slot.classList.contains('floating')){e.preventDefault();setDesktop(false,false,opener)}
   });
-  window.addEventListener('relay:workspace-render',updateActions);
-  window.addEventListener('relay:history-change',e=>{
+  window.addEventListener('weave:workspace-render',updateActions);
+  window.addEventListener('weave:history-change',e=>{
     if(e.detail.indexChanged)render();else refreshRow(e.detail.id);
   });
   window.addEventListener('storage',e=>{
@@ -234,8 +234,8 @@
       pinned=localStorage.getItem(pinPreference)!=='false';
       canvasWidth=view.clientWidth;cancelDockAnimation();syncLayout();alignCanvas();return;
     }
-    if(e.key==='relay.designIndex'||e.key===favoritesKey){render();return}
-    for(const prefix of ['relay.design.','relay.planner.v1.']){
+    if(e.key==='weave.designIndex'||e.key===favoritesKey){render();return}
+    for(const prefix of ['weave.design.','weave.planner.v1.']){
       if(e.key.startsWith(prefix)){refreshRow(e.key.slice(prefix.length));return}
     }
   });

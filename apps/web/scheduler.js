@@ -1,20 +1,19 @@
-const checkpointKey='relay.checkpoint.v1.'+graph.uid
-const lastRunKey='relay.lastRun.'+graph.uid
+const checkpointKey='weave.checkpoint.v1.'+graph.uid
+const lastRunKey='weave.lastRun.'+graph.uid
 let snapshot=null
 try{snapshot=JSON.parse(localStorage.getItem(checkpointKey))}catch{}
 function recoverySignature(config){
  const {goal,edges,nodes}=config;
- const shape={goal,edges,nodes:nodes.map(({x,y,prompt,focus,model,cli,useOwnModel,ownModel,name,maxReworks,...rest})=>rest)};
+ const shape={goal,edges,nodes:nodes.map(({x,y,prompt,cli,name,maxReworks,...rest})=>rest)};
  if(Object.hasOwn(config,'material'))shape.material=config.material;
  return JSON.stringify(shape);
 }
 function signature(){
  return recoverySignature(graph)
 }
-function modelCheckpoint(){return snapshot?.mode==='cli'||snapshot?.mode==='live'}
 function refreshRecovery(){
  $('#recovery')?.remove()
- if(modelCheckpoint()&&!running){document.getElementById('toolbar').insertAdjacentHTML('beforeend','<button id=recovery onclick="resumeRun()">恢复运行</button>')}
+ if(snapshot&&!running){document.getElementById('toolbar').insertAdjacentHTML('beforeend','<button id=recovery onclick="resumeRun()">恢复运行</button>')}
 }
 function persist(){
  if(!snapshot)return
@@ -23,21 +22,17 @@ function persist(){
 }
 async function resumeRun(){
  if(running||!snapshot)return
- if(!modelCheckpoint()){report('此断点来自旧版的本地执行。请从任务页开始新的模型运行。');return}
  const issues=graphIssues();if(issues.length){record('配置校验',issues.join('\n'));report(issues[0]);logs();return}
- const saved=JSON.parse(snapshot.signature),current={...graph};
- if(!Object.hasOwn(saved,'material'))delete current.material;
- if(recoverySignature(current)!==recoverySignature(saved)){report('工作流结构已更改，恢复原配置后可继续，或开始新运行');return}
- if(snapshot.mode==='live'&&missingConnection()){report('恢复运行前请补全模型连接');mode='live';settings();return}
- if(snapshot.mode==='cli'&&!(await cliReady(true)))return
- mode=snapshot.mode;run(true)
+ if(signature()!==snapshot.signature){report('工作流结构已更改，恢复原配置后可继续，或开始新运行');return}
+ if(!(await cliReady(true)))return
+ run(true)
 }
 function enqueue(target,token,checkpoint){
  if(target.type!=='join'){checkpoint.queue.push(token);return}
  let parts=[token]
  if(target.joinMode!=='any'){
   const oldGroup=target.id+'@'+token.round
-  const group=target.pairMode==='arrival'||checkpoint.waiting[oldGroup]?oldGroup:oldGroup+'@'+(token.taskId||'root')
+  const group=target.pairMode==='arrival'?oldGroup:oldGroup+'@'+(token.taskId||'root')
   const inbox=checkpoint.waiting[group]??={}
   ;(inbox[token.message.edge]??=[]).push(token)
   const incoming=graph.edges.filter(e=>e.to===target.id)
@@ -72,11 +67,11 @@ function commitResult(token,result){
 async function run(resume=false){
  if(running)return
  if(!resume){
-  badgesDone.clear();lastResult=null;records=[];snapshot={signature:signature(),mode,count:0,revision:0,ends:0,waiting:{},queue:[{uid:key(),id:graph.nodes.find(n=>n.type==='start').id,round:1,taskId:'root',state:{'var.goal':graph.goal,'var.material':graph.material||''},version:{},message:{fields:{}}}]}
-  if(mode==='cli')snapshot.workspace=cliHost.workspace;
+  badgesDone.clear();lastResult=null;records=[];snapshot={signature:signature(),count:0,revision:0,ends:0,waiting:{},queue:[{uid:key(),id:graph.nodes.find(n=>n.type==='start').id,round:1,taskId:'root',state:{'var.goal':graph.goal,'var.material':graph.material||''},version:{},message:{fields:{}}}]}
+  snapshot.workspace=cliHost.workspace;
  }else records=snapshot.records||[]
  delete snapshot.failure;delete snapshot.failedNode
- sideTab='result';mobilePane='task';if(graph.engine==='cli')panelView='run';running=true;controller=new AbortController()
+ sideTab='result';mobilePane='task';panelView='run';running=true;controller=new AbortController()
  const signal=controller.signal,inflight=new Map(),busy=new Set()
  shell();view.classList.add('running')
  try{
@@ -94,7 +89,7 @@ async function run(resume=false){
    }
    active=new Set(busy);draw();if($('#progressSteps'))$('#progressSteps').innerHTML=progressView()
    if(!inflight.size)break
-   report((snapshot.failure?'正在保存其余在途结果':mode==='cli'?'本机 CLI 运行':'模型运行')+' · '+busy.size+' 个节点处理中 · 已完成 '+snapshot.count+' 步')
+   report((snapshot.failure?'正在保存其余在途结果':'本机 CLI 运行')+' · '+busy.size+' 个节点处理中 · 已完成 '+snapshot.count+' 步')
    const {token,result,error}=await Promise.race(inflight.values())
    inflight.delete(token.uid);busy.delete(token.id)
    try{
@@ -125,8 +120,8 @@ async function run(resume=false){
  }catch(error){controller.abort();await Promise.all(inflight.values());report('运行中断 · '+error.message+'（可尝试恢复）')}
  finally{running=false;active.clear();view.classList.remove('running');shell();draw()}
 }
-if(!snapshot){try{const last=JSON.parse(localStorage.getItem(lastRunKey));if(last){records=last.records;message=last.message;lastResult=last.result||(last.records?.at(-1)?.title==='最终输出'?{items:[last.records.at(-1).output]}:null)}}catch{}}
-if(snapshot){records=snapshot.records||[];message=snapshot.failure||'发现未完成运行';if(modelCheckpoint()){mode=snapshot.mode;message+=' · 可恢复'}else message+=' · 旧版执行记录'}
+if(!snapshot){try{const last=JSON.parse(localStorage.getItem(lastRunKey));if(last){records=last.records;message=last.message;lastResult=last.result}}catch{}}
+if(snapshot){records=snapshot.records||[];message=snapshot.failure||'发现未完成运行';message+=' · 可恢复'}
 shell();draw();requestAnimationFrame(refitViewport);
 $('#stepList').onclick=e=>{if(running)return;const item=e.target.closest('[data-node],[data-route]');if(item?.dataset.node)editNode(find(item.dataset.node));else if(item)editEdge(graph.edges.find(route=>route.id===item.dataset.route))};
 document.addEventListener('keydown',e=>{if(running||dlg.open||!['Enter',' '].includes(e.key))return;const card=e.target.closest('.node[data-id]');if(card){e.preventDefault();editNode(find(card.dataset.id))}});

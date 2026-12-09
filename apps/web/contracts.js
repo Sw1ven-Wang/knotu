@@ -1,31 +1,9 @@
 const def=(name,type,note,publish='')=>({name,type,note,publish})
 const input=(name,type,source,first=true,rework=true)=>({name,type,source,first,rework})
 const goalInput=()=>input('goal','string','var.goal')
-const roleOutputs={
- a:[def('facts','array','可核实的事实'),def('sources','array','事实的来源')],
- b:[def('recommendations','array','可执行的建议')],
- w:[def('draft','string','完整简报','latestDraft')],
- r:[def('approved','boolean','简报是否达到目标'),def('feedback','string','需要修改的内容','reviewFeedback')]
-}
-const roleInputs={
- a:[goalInput()],b:[goalInput()],
- w:[goalInput(),input('evidence','array','a.facts'),input('sources','array','a.sources'),input('suggestions','array','b.recommendations'),input('previousDraft','string','var.latestDraft',false,true),input('feedback','string','var.reviewFeedback',false,true)],
- r:[goalInput(),input('draft','string','w.draft')]
-}
 function schema(n){
  if(isTaskNode(n))return n.fields??[def('result','string','节点的工作成果')]
  return baseFields.concat(n.type==='join'?[def('messages','array','汇合的上游消息')]:n.type==='start'?[]:[def('received','object','收到的消息')])
-}
-function migrate(){
- if(graph.contractVersion===2)return
- const pristine=graph.nodes.length===sample.nodes.length&&graph.edges.length===sample.edges.length&&graph.nodes.every(n=>{let original=sample.nodes.find(x=>x.id===n.id);return original&&n.prompt===original.prompt&&n.name===original.name&&!n.fields?.length})&&graph.edges.every(e=>!e.bindings&&sample.edges.some(s=>s.from===e.from&&s.to===e.to&&s.op===e.op&&s.value===e.value))
- for(const n of graph.nodes.filter(n=>providers.includes(n.type))){
-  if(pristine&&roleInputs[n.id]){n.fields=structuredClone(roleOutputs[n.id]);n.inputs=structuredClone(roleInputs[n.id])}
-  else {n.fields=[...baseFields.slice(0,2),...(n.fields||[])];n.inputs=[goalInput(),input('message','object','var.incoming')]}
- }
- if(pristine){find('r').prompt='检查简报是否满足目标。给出是否通过的决定和具体修改意见。'
- for(const e of graph.edges.filter(e=>e.from==='r'))Object.assign(e,{op:'equals',field:'approved',value:e.to==='e'?'true':'false'})}
- graph.contractVersion=2;save()
 }
 function ancestors(id){
  const seen=new Set([id]),list=[]
@@ -138,15 +116,6 @@ function mountInputPicker(n){
   return inputs;
  };
 }
-function editNodeInputs(n,updateDefinition=false){
- form('配置输入',inputPickerMarkup,()=>{
-  const inputs=read();if(!inputs)return false;
-  const previous=n.inputs,ok=guardedEdit(()=>{n.inputs=inputs},()=>{n.inputs=previous});
-  if(ok&&updateDefinition)saveAgentDefinition(n);
-  return ok;
- });
- const read=mountInputPicker(n);
-}
 const outputFieldsMarkup='<section class="deliveryFields" aria-labelledby="deliveryHeading"><div class="outputTools"><div class="outputHeading"><h3 id="deliveryHeading">交付内容</h3><button type="button" id="addField">'+I.plus+'添加字段</button></div>'+
  '<p class="checkMessage" id="outputIssue" role="alert"></p></div><p class="muted">后续步骤可以分别选择这些字段作为输入。</p><div id="outputList"></div></section>';
 function mountOutputFields(n,fields=schema(n)){
@@ -154,14 +123,8 @@ function mountOutputFields(n,fields=schema(n)){
  function add(f){
   list.insertAdjacentHTML('beforeend',fieldRow(f));
   const row=list.lastElementChild;originals.set(row,f);
-  row.insertAdjacentHTML('beforeend','<label class="termLabel" hidden>供模型判断的依据<input class="matchTerms" placeholder="什么情况下应当为真" value="'+esc(f.terms||'')+'"></label>'+
-   '<details class="outputExtra"><summary>更多设置</summary><label>写入工作流变量<input class="publish" placeholder="变量名（可选）" value="'+esc(f.publish||'')+'"></label></details>');
-  const name=row.querySelector('.fieldName'),type=row.querySelector('.fieldType');
-  const sync=()=>{
-   const nativeCheck=roleKey(n)==='review'&&name.value.trim()==='approved';
-   row.querySelector('.termLabel').hidden=n.type==='cli'||type.value!=='boolean'||nativeCheck;
-  };
-  name.oninput=sync;type.onchange=sync;sync();
+  row.insertAdjacentHTML('beforeend','<details class="outputExtra"><summary>更多设置</summary><label>写入工作流变量<input class="publish" placeholder="变量名（可选）" value="'+esc(f.publish||'')+'"></label></details>');
+  const name=row.querySelector('.fieldName');
   row.querySelector('.removeField').onclick=()=>{row.remove();issue.textContent='';addButton.focus()};
   return name;
  }
@@ -187,57 +150,21 @@ function mountOutputFields(n,fields=schema(n)){
    if(!Object.hasOwn(types,type))return invalid('请选择有效的字段类型。',menu);
    if(publish&&(!validFieldName(publish)||variables.has(publish)))return invalid('工作流变量名无效或已被占用，请换一个名称。',variable);
    used.add(name);if(publish)variables.add(publish);
-   const field={...originals.get(row),name,type},note=row.querySelector('.fieldNote').value.trim(),terms=row.querySelector('.matchTerms').value.trim();
+   const field={...originals.get(row),name,type},note=row.querySelector('.fieldNote').value.trim();
    if(note||Object.hasOwn(field,'note'))field.note=note;
    if(publish||Object.hasOwn(field,'publish'))field.publish=publish;
-   if(type==='boolean'&&(terms||Object.hasOwn(field,'terms')))field.terms=terms;
-   else delete field.terms;
    result.push(field);
   }
   return result;
  };
 }
-function preserveNodeRole(n,patch){
- // Some older Agents infer their role from output names. Editing their contract
- // should keep the executor they were using before the edit.
- if(!n.role&&patch.fields){
-  const role=roleKey(n);
-  if(roleKey({...n,...patch})!==role)patch={...patch,role};
- }
- return patch;
-}
 function applyNodeChanges(n,patch){
- patch=preserveNodeRole(n,patch);
  const previous={...n};
  return guardedEdit(()=>Object.assign(n,patch),()=>{
   for(const key of Object.keys(patch)){
    if(Object.hasOwn(previous,key))n[key]=previous[key];else delete n[key];
   }
  });
-}
-function editDetailedNode(n,updateDefinition=false){
- if(!providers.includes(n.type))return controlEditor(n)
- const shared=graph.connection?.shared!==false;
- const allocation='<div'+(shared?'':' hidden')+'>'+select('ownModel','模型来源',{team:'跟随团队连接',own:'单独指定提供商和模型'},n.useOwnModel?'own':'team')+'</div>';
- const team='<div id="inheritedModel">'+modelLead(agentBrand({...n,useOwnModel:false}))+'</div>';
- const own='<div id="nodeModelFields">'+select('type','AI 提供商',Object.fromEntries(providers.map(p=>[p,p])),n.type)+field('model','单独使用的模型 ID',n.model)+'</div>';
- const info=field('name','节点名称',n.name)+allocation+team+own+area('prompt','角色与指令',n.prompt)+select('delivery','输出方式',{single:'单次输出',stream:'连续输出 · 每次生成一条，直到完成'},n.delivery||'single')+'<small>连续输出每条调用一次模型，下一条依据续传标记生成。</small>';
- form('编辑 Agent','<div class=switcher><button type=button data-tab=contract class=dark>输入与输出</button><button type=button data-tab=config>节点配置</button></div><section id=contract><h3>输入来源</h3>'+inputPickerMarkup+outputFieldsMarkup+'</section><section id=config hidden>'+info+'</section>',v=>{
- const inputs=readInputsForm();if(!inputs)return false;
- const fields=readOutputs();if(!fields)return false;
- const ok=applyNodeChanges(n,{...v,fields,inputs,useOwnModel:v.ownModel==='own',focus:v.prompt});
- if(ok&&updateDefinition)saveAgentDefinition(n);
- return ok;
- },()=>{graph.nodes=graph.nodes.filter(p=>p!==n);graph.edges=graph.edges.filter(e=>e.from!==n.id&&e.to!==n.id)})
- const readInputsForm=mountInputPicker(n),readOutputs=mountOutputFields(n);
- const controls=dlg.querySelector('form').elements;
- mountProviderMark(controls.type,controls.model);
- const syncModelSource=()=>{
-   const inherits=shared&&controls.ownModel.value==='team';
-   $('#nodeModelFields').hidden=inherits;$('#inheritedModel').hidden=!inherits;
- };
- controls.ownModel.onchange=syncModelSource;syncModelSource();
- for(const tab of dlg.querySelectorAll('[data-tab]'))tab.onclick=()=>{for(const name of ['contract','config'])$('#'+name).hidden=name!==tab.dataset.tab;dlg.querySelectorAll('[data-tab]').forEach(b=>b.classList.toggle('dark',b===tab))}
 }
 function readInputs(n,token){
  const result=Object.create(null),catalog=inputSources(n)
@@ -265,5 +192,4 @@ function readInputs(n,token){
  }
  return result
 }
-migrate()
 

@@ -1,21 +1,17 @@
 const $=s=>document.querySelector(s), esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
-const titles={branch:'条件分支',join:'合并',loop:'循环',start:'开始',end:'达成目标'},providers=['OpenAI','Anthropic','Gemini','DeepSeek']
 const key=()=>crypto.randomUUID()
-const isTaskNode=n=>n?.type==='cli'||providers.includes(n?.type)
-function node(id,type,name,x,y,prompt=''){return {id,type,name,x,y,prompt,model:''}}
+const isTaskNode=n=>n?.type==='cli'
+function node(id,type,name,x,y,prompt=''){return {id,type,name,x,y,prompt}}
 function edge(from,to,op='always',value=''){return {id:key(),from,to,op,value}}
-const sample={name:'研究简报工作流',goal:'撰写一份团队可执行的研究简报，包含结论、依据和下一步。',limit:60,nodes:[
- node('s','start','开始',0,185),node('a','Gemini','资料研究员',180,45,'分析任务，整理已知依据与待核实信息。'),node('b','Anthropic','策略分析师',180,290,'提出不同角度与可行建议。'),node('j','join','汇合观点',420,165),node('w','OpenAI','简报撰写员',655,165,'整合输入并撰写简报，收到评审反馈时修订全文。'),node('r','DeepSeek','质量评审员',905,165,'根据目标检查简报。output 中保留完整简报与反馈，score 为 0 到 100 的质量分。'),node('l','loop','返工循环',825,400),node('e','end','达成目标',1170,185)],edges:[edge('s','a'),edge('s','b'),edge('a','j'),edge('b','j'),edge('j','w'),edge('w','r'),edge('r','e','gte','85'),edge('r','l','lt','85'),edge('l','w')]}
 // A history selection belongs to this tab even if a different tab saves during navigation.
 let openingDesign=null;
-try{openingDesign=JSON.parse(sessionStorage.getItem('relay.openDesign'))}catch{}
-const savedGraph=(openingDesign?.id&&localStorage.getItem('relay.design.'+openingDesign.id))||localStorage.getItem('relayGraph');
-sessionStorage.removeItem('relay.openDesign');
-const hadSavedWorkflow=Boolean(savedGraph);
-let graph=structuredClone(sample)
+try{openingDesign=JSON.parse(sessionStorage.getItem('weave.openDesign'))}catch{}
+const savedGraph=(openingDesign?.id&&localStorage.getItem('weave.design.'+openingDesign.id))||localStorage.getItem('weave.activeDesign');
+sessionStorage.removeItem('weave.openDesign');
+let graph
 try{const saved=JSON.parse(savedGraph);if(saved?.nodes?.length)graph=saved}catch{}
 let zoom=1,pan={x:0,y:0},active=new Set(),running=false,records=[],message='就绪',drag=null
-const save=()=>{localStorage.relayGraph=JSON.stringify(graph);if(typeof storeDesign==='function')storeDesign(graph)}, find=id=>graph.nodes.find(n=>n.id===id)
+const save=()=>{localStorage['weave.activeDesign']=JSON.stringify(graph);if(typeof storeDesign==='function')storeDesign(graph)}, find=id=>graph.nodes.find(n=>n.id===id)
 const dims=n=>['start','end'].includes(n.type)?[110,48]:['loop','branch','join'].includes(n.type)?[132,60]:[170,93]
 // Saved layouts use the original grid units. Painting and pointer input share this conversion.
 const layoutScale={x:1.4,y:1.25};
@@ -110,7 +106,6 @@ function draw(){
  tags.insertAdjacentHTML('beforeend','<button class="tag '+(returning?'loop':'')+'" data-edge="'+esc(e.id)+'" style="height:auto;left:' +labelX+'px;top:'+labelY+'px">'+esc(friendlyRule(e))+'</button>')}
 }
 function point(e){let r=view.getBoundingClientRect();return {x:(e.clientX-r.x+view.scrollLeft-pan.x)/(zoom*layoutScale.x),y:(e.clientY-r.y+view.scrollTop-pan.y)/(zoom*layoutScale.y)}}
-function add(type,p){let n=node(key(),type,titles[type]||type+' Agent',p.x,p.y);graph.nodes.push(n);save();draw();editNode(n)}
 document.onpointerdown=e=>{
  if(drag||!e.isPrimary||dlg.open||(e.target.closest('button,[data-edge]')&&!e.target.closest('[data-kind]')))return
  let chip=e.target.closest('[data-kind]'),card=e.target.closest('.node')

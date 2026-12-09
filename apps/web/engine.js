@@ -22,7 +22,6 @@ function combine(tokens){
 async function processMessage(t,signal){
  let continuation=null
  const n=find(t.id),round=t.round+(n.type==='loop'?1:0),incoming=t.message.fields
- const perform=n.type==='cli'?(node,req,abort)=>invokeCli(node,req,abort,t):invoke;
  const loopCounts={...t.loopCounts}
  if(n.type==='loop'){
   const count=loopCounts[n.id]||0
@@ -36,11 +35,11 @@ async function processMessage(t,signal){
  const request={round,inputs:received}
  if(n.delivery==='stream'){
   request.sequence=t.sequence??1;request.cursor=t.cursor??''
-  const packet=await perform(n,request,signal)
+  const packet=await invokeCli(n,request,signal,t)
   if(typeof packet.done!=='boolean'||typeof packet.cursor!=='string'||(!packet.done&&(!packet.cursor||packet.cursor===request.cursor)))throw Error('连续输出需要新的续传标记')
   data=packet.item
   if(!packet.done)continuation={...t,sequence:request.sequence+1,cursor:packet.cursor}
- }else data=await perform(n,request,signal)
+ }else data=await invokeCli(n,request,signal,t)
  }else{
  data={output:incoming.output??JSON.stringify(incoming),score:t.score??0,round}
  if(n.type==='start')data.output=(graph.template&&graph.material)||graph.goal
@@ -50,7 +49,7 @@ async function processMessage(t,signal){
     if(n.deliver&&n.deliver!=='auto'){
       if(!Object.hasOwn(state,n.deliver))throw Error('本条任务尚未产生选定的交付物 '+n.deliver)
       const chosen=state[n.deliver];data.output=typeof chosen==='string'?chosen:JSON.stringify(chosen,null,2);
-    }else if(t.message.from&&(find(t.message.from)?.role==='custom'||find(t.message.from)?.type==='cli')){
+    }else if(find(t.message.from)?.type==='cli'){
       const values=Object.values(incoming),chosen=values.length===1?values[0]:incoming;
       data.output=typeof chosen==='string'?chosen:JSON.stringify(chosen,null,2);
     }else data.output=plainValue(incoming.draft??state['var.latestDraft']??incoming)

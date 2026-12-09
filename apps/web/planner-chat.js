@@ -1,7 +1,7 @@
 const plannerInstructions=[
-  '你是 Relay 的协作流程设计师。基于用户的当前画布和多轮对话设计工作流。你负责生成结构化图变更，不执行图中的任务。不要调用工具、读取文件或改写项目。用中文答复。',
+  '你是 Weave 的协作流程设计师。基于用户的当前画布和多轮对话设计工作流。你负责生成结构化图变更，不执行图中的任务。不要调用工具、读取文件或改写项目。用中文答复。',
   '根据这一次的目标自行设计分工、节点、字段和走向。用户给出具体示例并请你搭建时直接建图；明确要求解释时只回答问题。多人共用同一种 CLI 时，为不同职责创建独立节点，尊重用户指定的工具。',
-  '有复审环节时，由复审模型根据实际成果和标准判定。返工者必须收到上一版成果、供核对的配套材料和具体意见，为这些输入分别用发布的变量绑定 first:false、rework:true。复审者只作判断时，其交付字段是判断和意见，不重写或复制成果。通过分支的 end.deliver 直接选原生产者本轮的 节点ID.字段名（允许祖先节点），保留已通过的原件。未指定外部目的地时，交付到 Relay 的结果面板。',
+  '有复审环节时，由复审模型根据实际成果和标准判定。返工者必须收到上一版成果、供核对的配套材料和具体意见，为这些输入分别用发布的变量绑定 first:false、rework:true。复审者只作判断时，其交付字段是判断和意见，不重写或复制成果。通过分支的 end.deliver 直接选原生产者本轮的 节点ID.字段名（允许祖先节点），保留已通过的原件。未指定外部目的地时，交付到 Weave 的结果面板。',
   '回复 JSON {"reply":"简短说明实际变更，或一个具体的澄清问题","change":{...}}。用户提问时可以只解释或澄清，此时 change 必须为 {}。目标清楚时直接构建可运行架构。可编排的执行工具为 codex、antigravity、claude（它们是 CLI）。若未指定工具，优先使用 installed 中的 CLI。每步根据用户任务定义输入、指令和具名交付字段。',
   'change 是补丁。修改当前画布时仅包含有变化的属性、节点或边，沿用 current 中已有 ID（包括 UUID），保持其他编辑。面对只有开始与结束的空白画布，或应要求新建流程，使用 reset:true 并给出 name、goal、完整 nodes 和 edges。可选顶层键只有 reset,name,goal,dispatch(pipeline/serial),limit,nodes,edges,removeNodes:[id],removeEdges:[{from,to}]。新增节点 ID 用简短的英文字母、数字和下划线。不要返回坐标。',
   '节点类型 start/cli/branch/join/loop/end。每个新 CLI 节点必须给出 id,type:"cli",cli,name,prompt,inputs,fields。prompt 写独立职责和判断标准。需要读取当次任务输入的节点要绑定 var.material 或由上游转交该内容。至少一个交付字段。fields:[{name,type,note,publish?}]，类型为 string/number/boolean/array/object。inputs:[{name,type,source,first:true,rework:true}]，first 和 rework 表示各轮是否必填。字段列表一旦提供便完整替换。可用 delivery:"stream" 逐项交付，默认 single。',
@@ -12,18 +12,18 @@ const plannerInstructions=[
   '并行和返工组合使用时，返工回到汇合之后的修改步骤，或回到分派节点重新启动所有分支。等待全部的 join 在同一返工轮需要每条入边重新到达。返工经过 loop 时想读取早先的交付，使用上游已发布的变量，并保留本轮反馈。',
   '仅换执行工具的示例 change={"nodes":[{"id":"原有步骤ID","cli":"claude"}]}。只改返工上限示例 change={"nodes":[{"id":"原有循环ID","maxReworks":2}]}。如 inputs.repair 提供校验错误，请依据实际 current 重生成同一用户请求的完整修正版。'
 ].join('\n');
-const chatStorage='relay.planner.v1.'+graph.uid;
+const chatStorage='weave.planner.v1.'+graph.uid;
 const emptyChat={messages:[],draft:'',driver:'auto',pending:null,undo:null};
 let plannerChat;
 try{plannerChat={...emptyChat,...JSON.parse(localStorage.getItem(chatStorage)||'{}')}}catch{plannerChat={...emptyChat}}
 if(plannerChat.driver!=='auto'&&!Object.hasOwn(cliTools,plannerChat.driver))plannerChat.driver='auto';
 let plannerFlight=null,chatStorageFull=false;
-let panelView=graph.engine==='cli'?(sessionStorage.getItem('relay.panel.'+graph.uid)||'chat'):'run';
+let panelView=sessionStorage.getItem('weave.panel.'+graph.uid)||'chat';
 function persistChat(){
   if(plannerChat.messages.length>48)plannerChat.messages=plannerChat.messages.slice(-48);
   try{
     localStorage.setItem(chatStorage,JSON.stringify(plannerChat));chatStorageFull=false;
-    window.dispatchEvent(new CustomEvent('relay:history-change',{detail:{id:graph.uid}}));
+    window.dispatchEvent(new CustomEvent('weave:history-change',{detail:{id:graph.uid}}));
   }
   catch{chatStorageFull=true}
 }
@@ -31,7 +31,7 @@ function chatMessage(role,text,details={}){
   const m={id:key(),role,text,...details};plannerChat.messages.push(m);return m;
 }
 function openPanel(name){
-  panelView=name;sessionStorage.setItem('relay.panel.'+graph.uid,name);mobilePane='task';renderRunner();updateMobile();
+  panelView=name;sessionStorage.setItem('weave.panel.'+graph.uid,name);mobilePane='task';renderRunner();updateMobile();
 }
 function plannerDriver(){
   if(!cliHost?.plannerVersion)return '';
@@ -65,7 +65,7 @@ function renderPlannerPanel(){
     $('#freePlanning').onclick=()=>cliSettings();
   }else for(const msg of plannerChat.messages){
     const row=document.createElement('article');row.className='chatMessage '+(msg.role==='user'?'userMessage':'replyMessage');
-    const label=document.createElement('small');label.textContent=msg.role==='user'?'你':msg.driver||'Relay';
+    const label=document.createElement('small');label.textContent=msg.role==='user'?'你':msg.driver||'Weave';
     const bubble=document.createElement('div');bubble.className='chatBubble';bubble.textContent=msg.text;row.append(label,bubble);
     if(msg.changes){
       const info=document.createElement('div');info.className='planReceipt';info.innerHTML=I.workflow;
@@ -85,7 +85,7 @@ function renderPlannerPanel(){
   }
   if(busy){
     const state=document.createElement('div');state.className='chatWorking';state.setAttribute('role','status');
-    const log=plannerChat.pending;state.textContent=log.waiting?'等待当前编辑窗口关闭…':log.suspended?'编排结果待接收':log.repairs?'正在校正字段与连线…':(cliTools[log.tool]?.title||'Relay')+' 正在编排…';
+    const log=plannerChat.pending;state.textContent=log.waiting?'等待当前编辑窗口关闭…':log.suspended?'编排结果待接收':log.repairs?'正在校正字段与连线…':(cliTools[log.tool]?.title||'Weave')+' 正在编排…';
     if(log.suspended){const read=document.createElement('button');read.textContent='继续接收';read.onclick=resumePlanner;state.append(read)}
     list.append(state);
   }
@@ -101,7 +101,7 @@ function renderPlannerPanel(){
   setSend();if(typing&&!running)input.focus({preventScroll:true});
   list.scrollTop=nearEnd?list.scrollHeight:oldTop;
 }
-function repaintChat(){if(graph.engine==='cli'&&panelView==='chat')renderPlannerPanel()}
+function repaintChat(){if(panelView==='chat')renderPlannerPanel()}
 function retryChat(){
   const user=plannerChat.messages.slice().reverse().find(m=>m.role==='user');
   if(user)sendPlannerMessage(user.text,true);
@@ -218,7 +218,7 @@ async function sendPlannerMessage(raw,retry=false){
   let user;
   if(retry)user=plannerChat.messages.slice().reverse().find(m=>m.role==='user');
   else{user=chatMessage('user',text);plannerChat.draft=''}
-  const pending={text,userId:user.id,tool:'',label:'Relay',job:'',base:'',repairs:0};
+  const pending={text,userId:user.id,tool:'',label:'Weave',job:'',base:'',repairs:0};
   const base=revisionText(graph);plannerChat.pending=pending;persistChat();repaintChat();
   pending.base=await revisionId(base);
   if(plannerChat.pending===pending)await processPlanner(pending);
@@ -241,8 +241,8 @@ if(plannerChat.pending){
 function newPlannerWorkspace(id){
   const flow=createCliDesign(),starter=cliStarters[id];
   if(starter?.workflowName){flow.name=starter.workflowName;flow.starterId=id}
-  if(starter?.request)localStorage.setItem('relay.planner.v1.'+flow.uid,JSON.stringify({draft:starter.request}));
-  sessionStorage.setItem('relay.panel.'+flow.uid,'chat');
+  if(starter?.request)localStorage.setItem('weave.planner.v1.'+flow.uid,JSON.stringify({draft:starter.request}));
+  sessionStorage.setItem('weave.panel.'+flow.uid,'chat');
   return flow;
 }
 // A shared suggestion opens an editable prompt. Only sending it starts a model job.
@@ -250,13 +250,13 @@ function openQuestionExample(){
   const url=new URL(location.href);
   if(url.searchParams.get('example')!=='question-review')return;
   url.searchParams.delete('example');history.replaceState(null,'',url.pathname+url.search+url.hash);
-  const ref='relay.modelExample.question-review',id=localStorage.getItem(ref)||readDesigns().find(d=>d.starterId==='question-review')?.id;
+  const ref='weave.modelExample.question-review',id=localStorage.getItem(ref)||readDesigns().find(d=>d.starterId==='question-review')?.id;
   let example=graph.uid===id?graph:null;
   if(id&&!example){
-    try{const saved=JSON.parse(localStorage.getItem(designKey(id)));if(saved?.uid===id&&saved.engine==='cli')example=saved}catch{}
+    try{const saved=JSON.parse(localStorage.getItem(designKey(id)));if(saved?.uid===id)example=saved}catch{}
   }
   if(!example)example=newPlannerWorkspace('question-review');
-  localStorage.setItem(ref,example.uid);sessionStorage.setItem('relay.panel.'+example.uid,'chat');
+  localStorage.setItem(ref,example.uid);sessionStorage.setItem('weave.panel.'+example.uid,'chat');
   if(example.uid!==graph.uid){activateDesign(example);return}
   panelView='chat';renderRunner();updateMobile();
 }

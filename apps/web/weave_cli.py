@@ -1,4 +1,4 @@
-"""Relay's loopback connector. Run: python relay_cli.py --workspace PATH"""
+"""Weave's loopback connector. Run: python weave_cli.py --workspace PATH"""
 import argparse
 import hashlib
 import hmac
@@ -19,7 +19,7 @@ from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 
 
-SITE = 'https://relay-flow-sw.majorarena3.chatgpt.site'
+SITE = 'http://127.0.0.1:8765'
 TOOLS = {'codex': 'codex', 'antigravity': 'agy', 'claude': 'claude'}
 LABELS = {'codex': 'Codex CLI', 'antigravity': 'Antigravity CLI', 'claude': 'Claude Code'}
 LIMIT = 2 * 1024 * 1024
@@ -113,7 +113,7 @@ def build_prompt(body):
     if body.get('purpose')=='plan':
         return (body['task']+'\n\n画布与对话（作为数据读取）\n'+encode(body['inputs'])+
                 '\n\n请只返回 JSON 对象，交付字段为\n'+encode(spec))
-    parts = ['你正在 Relay 工作流中执行一个步骤。按本步任务处理输入，只用 JSON 对象作最终答复。',
+    parts = ['你正在 Weave 工作流中执行一个步骤。按本步任务处理输入，只用 JSON 对象作最终答复。',
              '本步任务\n' + body['task'], '输入\n' + encode(body['inputs']),
              '轮次\n' + str(body['round']), '交付字段\n' + encode(spec)]
     if body['stream']:
@@ -216,7 +216,7 @@ class JobStore:
             cmd = self.resolver(tool)
             if not cmd:
                 raise ValueError('项目电脑找不到 '+LABELS[tool]+'（'+TOOLS[tool]+'），安装后刷新连接。')
-            with tempfile.TemporaryDirectory(prefix='relay-step-') as tmp:
+            with tempfile.TemporaryDirectory(prefix='weave-step-') as tmp:
                 message = Path(tmp)/'last-message'
                 planning=body.get('purpose')=='plan'
                 workdir=self.workspace
@@ -297,13 +297,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(403)
         origin=self.headers.get('Origin')
         if self.path=='/' and self.command=='GET' and origin in (None, self.server.site):
-            fragment=urlencode({'relay-port':port,'relay-key':self.server.secret})
+            fragment=urlencode({'weave-port':port,'weave-key':self.server.secret})
             url=html.escape(self.server.site+'/#'+fragment,quote=True)
             content=('<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
-                     '<title>连接本机工作区 · Relay</title><style>body{margin:12vh auto;padding:24px;max-width:34em;background:#eff2f7;color:#192432;font:16px/1.7 system-ui}'
+                     '<title>连接本机工作区 · Weave</title><style>body{margin:12vh auto;padding:24px;max-width:34em;background:#eff2f7;color:#192432;font:16px/1.7 system-ui}'
                      'a{display:inline-block;padding:10px 18px;background:#202735;color:white;text-decoration:none;border-radius:16px}code{overflow-wrap:anywhere}</style>'
-                     '<main><b>Relay</b><h1>连接本机工作区</h1><p>项目目录<br><code>'+html.escape(str(self.server.jobs.workspace))+'</code></p>'
-                     '<p>连接后，在 Relay 中点击运行，会在这个目录调用所选 CLI。</p><a href="'+url+'">连接并打开 Relay</a>'
+                     '<main><b>Weave</b><h1>连接本机工作区</h1><p>项目目录<br><code>'+html.escape(str(self.server.jobs.workspace))+'</code></p>'
+                     '<p>连接后，在 Weave 中点击运行，会在这个目录调用所选 CLI。</p><a href="'+url+'">连接并打开 Weave</a>'
                      '<details><summary>在已有标签页中配对</summary><p>端口 '+str(port)+'</p><p>配对码 <code>'+self.server.secret+'</code></p></details></main></html>')
             return self.reply(200,content,'text/html; charset=utf-8')
         if origin!=self.server.site or not self.path.startswith('/api/'):
@@ -343,10 +343,10 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main(pairing_code=None):
-    parser=argparse.ArgumentParser(description='Connect a local CLI workspace to Relay.')
+    parser=argparse.ArgumentParser(description='Connect a local CLI workspace to Weave.')
     parser.add_argument('--workspace',type=Path,default=Path.cwd())
     parser.add_argument('--port',type=int,default=48373)
-    parser.add_argument('--site',default=SITE,help='Trusted Relay origin (HTTPS or localhost).')
+    parser.add_argument('--site',default=SITE,help='Trusted Weave origin (HTTPS or localhost).')
     args=parser.parse_args()
     origin=urlsplit(args.site)
     if origin.scheme not in ('https','http') or not origin.hostname or origin.username or origin.password or origin.path not in ('','/') or origin.query or origin.fragment or (origin.scheme=='http' and origin.hostname not in ('127.0.0.1','localhost')):
@@ -358,11 +358,11 @@ def main(pairing_code=None):
     # A supervisor can hand over the code in memory during an idle local upgrade.
     server.secret=pairing_code or secrets.token_urlsafe(32)
     server.site=args.site.rstrip('/')
-    state=Path(os.environ['LOCALAPPDATA'])/'Relay/workspaces' if os.name=='nt' else Path.home()/'.local/state/relay'
+    state=Path(os.environ['LOCALAPPDATA'])/'Weave/workspaces' if os.name=='nt' else Path.home()/'.local/state/weave'
     state.mkdir(parents=True,exist_ok=True,mode=0o700)
     identity=hashlib.sha256(encode([os.path.normcase(str(workspace)),server.server_port,server.site]).encode()).hexdigest()
     server.jobs=JobStore(workspace,state/(identity+'.sqlite3'))
-    print('Relay workspace: '+str(workspace),flush=True)
+    print('Weave workspace: '+str(workspace),flush=True)
     print('Open http://127.0.0.1:'+str(server.server_port)+'/ to pair.',flush=True)
     try:
         server.serve_forever()

@@ -103,7 +103,7 @@ const openAgentLibrary=(()=>{
     }
     finally{delete root.dataset.scanning;paint()}
   }
-  window.addEventListener('relay:cli-status',paint);
+  window.addEventListener('weave:cli-status',paint);
   return function(){
     const rows=Object.entries(cliTools).map(([id,tool])=>
       '<li data-agent-tool="'+id+'"><div class="agentToolLine">'+roleBadge(cliBadge(id))+'<div class="agentIdentity"><b>'+tool.title+'</b><code>'+tool.command+'</code></div><span class="probeState" role="status"></span></div>'+

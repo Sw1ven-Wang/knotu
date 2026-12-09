@@ -59,31 +59,23 @@ function fieldRow(f={name:'',type:'string',note:''}){
    '<label class="fieldPurpose">用途（可选）<input class="fieldNote" aria-label="字段用途" placeholder="字段用途" value="'+esc(f.note)+'"></label></div>';
 }
 function controlEditor(n){
- const agent=isTaskNode(n)
- const info=field('name','节点名称',n.name)+(agent?select('type','AI 提供商',Object.fromEntries(providers.map(p=>[p,p])),n.type)+field('model','模型 ID',n.model)+area('prompt','角色与指令',n.prompt):'')
- const required=schema(n).filter(f=>!(agent&&n.fields?.some(x=>x.name===f.name)))
- const contract=portsSection(n,'to','接收上游消息')+'<h3>本节点输出</h3><div class="required">'+required.map(f=>'<div><code>'+esc(f.name)+'</code><small>'+types[f.type]+' · '+f.note+'</small></div>').join('')+'</div>'+(agent?'<div id="customFields">'+(n.fields||[]).map(fieldRow).join('')+'</div><button type=button id=addField>＋ 添加必填输出字段</button>':'')+portsSection(n,'from','发送给下游')+'<p class=muted>勾选要传递的字段，右侧可修改接收名称。目标和轮次作为运行上下文提供给 Agent。</p>'
- form(agent?'编辑 Agent':'编辑节点','<div class=switcher><button type=button data-tab=contract class=dark>通信协议</button><button type=button data-tab=config>节点配置</button></div><section id=contract>'+(n.type==='join'?select('joinMode','汇合策略',{all:'等待全部入边',any:'任一到达即继续'},n.joinMode||'all'):'')+contract+'</section><section id=config hidden>'+info+'</section>',v=>{
- const fields=[...dlg.querySelectorAll('.customField')].map(el=>({name:el.querySelector('.fieldName').value.trim(),type:el.querySelector('.fieldType').value,note:el.querySelector('.fieldNote').value.trim()}))
- if(fields.some(f=>!validFieldName(f.name))||new Set([...required,...fields].map(f=>f.name)).size!==required.length+fields.length){alert('请填写有效且唯一的输出字段名。');return false}
+ const info=field('name','节点名称',n.name)
+ const required=schema(n)
+ const contract=portsSection(n,'to','接收上游消息')+'<h3>本节点输出</h3><div class="required">'+required.map(f=>'<div><code>'+esc(f.name)+'</code><small>'+types[f.type]+' · '+f.note+'</small></div>').join('')+'</div>'+portsSection(n,'from','发送给下游')+'<p class=muted>勾选要传递的字段，右侧可修改接收名称。目标和轮次作为运行上下文提供给 Agent。</p>'
+ form('编辑节点','<div class=switcher><button type=button data-tab=contract class=dark>通信协议</button><button type=button data-tab=config>节点配置</button></div><section id=contract>'+(n.type==='join'?select('joinMode','汇合策略',{all:'等待全部入边',any:'任一到达即继续'},n.joinMode||'all'):'')+contract+'</section><section id=config hidden>'+info+'</section>',v=>{
  const changes=[]
  for(const e of graph.edges.filter(e=>e.from===n.id||e.to===n.id)){
   if(e.fieldMap)continue;
   const original=schema(find(e.from)), selected=[...dlg.querySelectorAll('.route')].map(route=>[...route.querySelectorAll('[data-line]')].filter(el=>el.dataset.line===e.id)).find(rows=>rows.length)||[]
   const pairs=selected.filter(el=>el.children[0].checked).map(el=>({source:el.dataset.source,target:el.children[3].value.trim()}))
-  const next=original.filter(f=>e.from!==n.id||[...required,...fields].some(s=>s.name===f.name))
-  const retained=pairs.filter(pair=>next.some(f=>f.name===pair.source))
-  if(isTaskNode(find(e.to))&&retained.some(p=>!agentMessageNames(e,next.find(f=>f.name===p.source)).has(p.target))){alert('请从可选项中选择消息接收字段');return false}
+  const retained=pairs.filter(pair=>original.some(f=>f.name===pair.source))
+  if(isTaskNode(find(e.to))&&retained.some(p=>!agentMessageNames(e,original.find(f=>f.name===p.source)).has(p.target))){alert('请从可选项中选择消息接收字段');return false}
   const automatic=e.bindings==null&&pairs.length===original.length&&pairs.every(p=>p.target===p.source)
   if(retained.some(p=>!validFieldName(p.target))||new Set(retained.map(p=>p.target)).size!==retained.length){alert('同一消息内的接收字段名必须有效且唯一。');return false}
   changes.push([e,automatic?null:retained])
  }
- Object.assign(n,v);if(agent)n.fields=fields
+ Object.assign(n,v)
  for(const [e,pairs] of changes)e.bindings=pairs
  },n.type==='start'?null:()=>{graph.nodes=graph.nodes.filter(a=>a!==n);graph.edges=graph.edges.filter(e=>e.from!==n.id&&e.to!==n.id)})
  for(const button of dlg.querySelectorAll('[data-tab]'))button.onclick=()=>{for(const tab of ['contract','config'])$('#'+tab).hidden=tab!==button.dataset.tab;dlg.querySelectorAll('[data-tab]').forEach(b=>b.classList.toggle('dark',b===button))}
- if(agent){
-  $('#addField').onclick=()=>$('#customFields').insertAdjacentHTML('beforeend',fieldRow());
-  $('#customFields').onclick=event=>event.target.closest('.removeField')?.closest('.customField').remove();
- }
 }

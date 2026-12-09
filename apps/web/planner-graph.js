@@ -1,4 +1,4 @@
-// The planner describes changes to Relay's graph. It never supplies executable code.
+// The planner describes changes to Weave's graph. It never supplies executable code.
 function planObject(value,label){
   if(!value||typeof value!=='object'||Array.isArray(value))throw Error(label+'需要是一个对象');
   return value;
