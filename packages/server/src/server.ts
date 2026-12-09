@@ -100,7 +100,7 @@ export async function startServer(options: ServerOptions) {
   async function api(request: IncomingMessage, response: ServerResponse, pathname: string) {
     const method = request.method, [, , resource, id, action, child, extra] = pathname.split('/');
     if (extra !== undefined) throw new HttpError(404, 'API 不存在。');
-    if (resource === 'status' && !id && method === 'GET') return send(response, 200, { workspace, tools: await engine.detected(), plannerVersion: 1, maxCli, capabilities: engine.capabilities() });
+    if (resource === 'status' && !id && method === 'GET') return send(response, 200, { workspace, tools: await engine.detected(), plannerVersion: 1, maxCli, turnPeerVerified:process.platform==='linux', capabilities: engine.capabilities() });
     if (resource === 'providers') {
       if (!id && method === 'GET') return send(response,200,providers.list());
       if (!id && method === 'POST') return send(response,201,providers.save(await body(request)));
@@ -189,7 +189,7 @@ export async function startServer(options: ServerOptions) {
       checkRequest(request, port, token);
       if(request.url==='/turn-tools'&&request.method==='POST'){
         if(request.headers.origin||request.headers['sec-fetch-site'])throw new HttpError(403,'浏览器不可调用回合工具。');
-        return send(response,200,await engine.tools.request(request.headers.authorization,()=>body(request)));
+        return send(response,200,await engine.tools.request(request.headers.authorization,()=>body(request),request.socket.remotePort,port));
       }
       const target = request.url ?? '/';
       if (!target.startsWith('/') || target.startsWith('//')) throw new HttpError(400, '请求路径无效。');

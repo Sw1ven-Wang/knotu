@@ -23,7 +23,7 @@ const resultLimit = 2 * 1024 * 1024, outputLimit = 16 * resultLimit;
 
 export type TurnOptions = {
   sessionId?: string; prompt: string; cwd: string; env: NodeJS.ProcessEnv;
-  mcp?: { command: string; args: string[] }; permission?: Permission; toolRule?: string; secrets?: string[]; profile?: ProviderConfig; model?: string; structured?: boolean; turnDirectory?: string;
+  mcp?: { command: string; args: string[] }; permission?: Permission; denyRead?: string[]; toolRule?: string; secrets?: string[]; profile?: ProviderConfig; model?: string; structured?: boolean; turnDirectory?: string;
   signal: AbortSignal; planning?: boolean; onProcess?: (identity: ProcessIdentity) => void; onCleanup?: (clean: boolean) => void;
 };
 export interface CliAdapter {
@@ -196,7 +196,7 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
           const index=launch.args.indexOf('--settings');
           const settings=index<0?{}:JSON.parse(launch.args[index+1]);
           settings.sandbox={enabled:true,failIfUnavailable:true,autoAllowBashIfSandboxed:true,allowUnsandboxedCommands:false,
-            filesystem:{allowWrite:[],denyWrite:options.permission==='read-only'?['.']:[]}};
+            filesystem:{denyRead:options.denyRead??[],allowWrite:[],denyWrite:options.permission==='read-only'?['.']:[]}};
           if(index<0)launch.args.push('--settings',JSON.stringify(settings));
           else launch.args[index+1]=JSON.stringify(settings);
         }

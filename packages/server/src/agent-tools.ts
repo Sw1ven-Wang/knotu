@@ -15,22 +15,23 @@ export const submitTool: Tool = {
 
 export class AgentTools {
   origin = '';
-  private turns = new Map<string, {expires: number; list: Tool[]; call: (name: string,args: Record<string,unknown>)=>unknown}>();
+  private turns = new Map<string, {expires: number; list: Tool[]; call: (name: string,args: Record<string,unknown>)=>unknown; authorize?: (client:number,server:number)=>boolean}>();
 
-  open(directory: string, list: Tool[], call: (name: string,args: Record<string,unknown>)=>unknown) {
+  open(directory: string, list: Tool[], call: (name: string,args: Record<string,unknown>)=>unknown, authorize?: (client:number,server:number)=>boolean) {
     const token = randomBytes(32).toString('base64url'), path = join(directory,'capability.json');
     writeFileSync(path,JSON.stringify({origin:this.origin,token}),{mode:0o600,flag:'wx'});
-    this.turns.set(token,{expires:Date.now()+60*60*1000,list,call});
+    this.turns.set(token,{expires:Date.now()+60*60*1000,list,call,authorize});
     return {path,token,close:()=>this.turns.delete(token)};
   }
 
-  request(header: string | undefined, getInput: ()=>Promise<Record<string,unknown>>) {
+  request(header: string | undefined, getInput: ()=>Promise<Record<string,unknown>>, clientPort=0, serverPort=0) {
     const getTurn = () => {
       const turn = this.turns.get(header?.match(/^Bearer ([A-Za-z0-9_-]{43})$/)?.[1] ?? '');
       if(!turn||turn.expires<=Date.now())throw new HttpError(401,'回合授权无效或已结束。');
       return turn;
     };
-    getTurn();
+    const authorized=getTurn();
+    if(authorized.authorize&&!authorized.authorize(clientPort,serverPort))throw new HttpError(403,'回合进程身份不匹配。');
     return getInput().then(input=>{
       const turn=getTurn();
       if(input.action==='list')return {tools:turn.list};

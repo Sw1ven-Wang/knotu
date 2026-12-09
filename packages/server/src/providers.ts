@@ -12,7 +12,7 @@ export const providerForCli = (cli: Cli) => cli === 'codex' ? 'openai' : cli ===
 const visible = (row: ProviderRow) => ({ id: row.id, name: row.name, kind: row.kind, baseUrl: row.base_url, model: row.model, hasSecret: Boolean(row.secret_ref) });
 
 export class Providers {
-  constructor(private store: Store, private directory: string) {}
+  constructor(private store: Store, readonly directory: string) {}
   list() { return (this.store.db.prepare('SELECT * FROM provider_profiles ORDER BY name,id').all() as ProviderRow[]).map(visible); }
   private row(id: string): ProviderRow {
     const row = this.store.db.prepare('SELECT * FROM provider_profiles WHERE id=?').get(id) as ProviderRow | undefined;

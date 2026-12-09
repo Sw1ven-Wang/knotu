@@ -664,3 +664,19 @@ test('returns subordinate failures to the parent and opens the fuse after three 
   expect(app.store.db.prepare('SELECT status FROM delegations ORDER BY rowid').all().map(row=>row.status)).toEqual(['failed','failed','failed']);
   expect(JSON.stringify(await api('runs/'+run.id+'/logs'))).toContain('已熔断');
 },14000);
+
+test.skipIf(process.platform!=='linux')('rejects a credential presented outside its assigned CLI process session',async()=>{
+  const run=await launch(linear('Turn peer ownership',agent('mcp','codex',{
+    prompt:'[node=mcp] [delay=800] [remind]',
+  })));
+  const capability=await vi.waitFor(async()=>{
+    const row=app.store.db.prepare("SELECT turn_directory FROM dispatches WHERE run_id=? AND process_json IS NOT NULL").get(run.id);
+    expect(row?.turn_directory).toBeTruthy();
+    return JSON.parse(await readFile(join(String(row!.turn_directory),'capability.json'),'utf8')) as { token: string };
+  });
+  const response=await fetch(app.url+'turn-tools',{method:'POST',headers:{Authorization:'Bearer '+capability.token,'Content-Type':'application/json'},
+    body:JSON.stringify({action:'list'})});
+  expect(response.status).toBe(403);
+  await runStatus(run.id,'done');
+  expect(JSON.stringify(await api('runs/'+run.id+'/logs'))).toContain('疑似冒用');
+},14000);

@@ -14,7 +14,7 @@ import { Sessions } from './sessions.js';
 import type { SessionRow } from './sessions.js';
 import type { WeaveEvent } from '@weave/core';
 import { HttpError, Store } from './store.js';
-import { stopRecordedProcess } from './process-tree.js';
+import { ownsTurnConnection, stopRecordedProcess } from './process-tree.js';
 import type { ProcessIdentity } from './process-tree.js';
 import type { DispatchRow, RunRow } from './store.js';
 
@@ -465,6 +465,12 @@ export class Engine {
           else result=submit(this.store,dispatch,node,body,name==='weave_reply'?{fields:clean.result}:clean);
           if(this.sessions.sequence(dispatch.id)<500)this.emitTurnEvent(dispatch,this.sessions.sequence(dispatch.id)+1,{kind:'tool_result',id:name,output:result});
           return result;
+        },(client,server)=>{
+          const saved=this.store.dispatch(dispatch.id)?.process_json;
+          const identity=saved?JSON.parse(saved) as ProcessIdentity:undefined;
+          const allowed=ownsTurnConnection(identity,client,server);
+          if(!allowed)this.store.log(dispatch.run_id,[{title:'疑似冒用',nodeId:dispatch.node_key,output:'回合工具请求来自其他进程。'}]);
+          return allowed;
         });
       }
       let prompt=freeText??buildPrompt(body);
@@ -489,7 +495,7 @@ export class Engine {
         if(dispatch)this.emitTurnEvent(dispatch,this.sessions.sequence(dispatch.id)+1,{kind:'message',text:'收到 '+mailbox.length+' 条 Agent 消息'});
       }
       const mcp=useMcp&&credential?{command:process.execPath,args:[command,'mcp','--credential-file',credential.path]}:undefined;
-      const turn = this.adapters.get(cli)!.startTurn({ prompt, mcp, toolRule, permission:node?.permission,
+      const turn = this.adapters.get(cli)!.startTurn({ prompt, mcp, toolRule, permission:node?.permission, denyRead:[this.turnFiles.root,this.providers.directory],
         cwd: this.workspace, env: credential?{WEAVE_TURN_FILE:credential.path}:{}, secrets:credential?[credential.token]:[], signal, turnDirectory:directory, planning: body.planning, model: node?.model, profile,
         sessionId: session?.cli_session_id ?? undefined, structured: freeText === undefined && !useTools,
         ...(dispatch ? {

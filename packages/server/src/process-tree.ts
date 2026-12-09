@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync, readdirSync, readlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 
@@ -73,4 +73,37 @@ export async function stopRecordedProcess(identity: ProcessIdentity, rootExited 
     }
     return rootExited;
   } catch { return false; }
+}
+
+/** The TCP peer must own its socket in this dispatch's recorded Linux session. */
+export function ownsTurnConnection(identity: ProcessIdentity | undefined, clientPort: number, serverPort: number): boolean {
+  if (process.platform !== 'linux') return true;
+  if (!identity || identity.platform !== 'linux' || identity.pid !== identity.pgid || !clientPort || !serverPort) return false;
+  try {
+    const [boot, start] = identity.birth.split(':');
+    if (linuxBoot() !== boot || proc(identity.pid)?.start !== start) return false;
+    const port = (value: number) => value.toString(16).toUpperCase().padStart(4, '0');
+    // The listener binds IPv4. An IPv6 client can reach it with an IPv4-mapped address.
+    const inodes = new Set<string>();
+    for (const [table, address] of [['tcp','0100007F'],['tcp6','0000000000000000FFFF00000100007F']]) {
+      const local = address + ':' + port(clientPort), remote = address + ':' + port(serverPort);
+      for (const line of readFileSync('/proc/net/' + table, 'utf8').split('\n').slice(1)) {
+        const [, source, destination, state, , , , , , inode] = line.trim().split(/\s+/);
+        if (source === local && destination === remote && state === '01' && inode !== '0') inodes.add('socket:[' + inode + ']');
+      }
+    }
+    if (!inodes.size) return false;
+    for (const pid of readdirSync('/proc')) {
+      if (!/^\d+$/.test(pid) || proc(Number(pid))?.session !== identity.pgid) continue;
+      const directory = '/proc/' + pid + '/fd';
+      try {
+        for (const fd of readdirSync(directory)) {
+          try {
+            if (inodes.has(readlinkSync(join(directory,fd))) && proc(Number(pid))?.session === identity.pgid) return true;
+          } catch { /* File descriptors can close while the peer is being checked. */ }
+        }
+      } catch { /* Processes can exit while the peer is being checked. */ }
+    }
+  } catch { /* Deny if the kernel cannot provide a verified identity. */ }
+  return false;
 }

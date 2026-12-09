@@ -18,6 +18,7 @@ function editCliStep(n){
     field('name','步骤名称',n.name)+
     select('permission','权限级别',{'read-only':'只读','workspace-write':'工作区内可写',full:'完全访问'},n.permission||'workspace-write')+
     '<small class="fullPermissionWarning" '+(n.permission==='full'?'':'hidden')+'>完全访问允许 Agent 读写工作区外文件，并跳过 CLI 权限确认。</small>'+
+    (cliHost?.turnPeerVerified===false?'<small>当前平台使用回合令牌认证，同一系统用户的其他进程可能读取令牌。</small>':'')+
     '<details class="settingsDetails"><summary>会话与模型</summary>'+
     select('sessionPolicy','会话策略',policyLabels,n.sessionPolicy||'fresh')+
     '<small id="sessionPolicyHint">每次新建会开启独立会话。运行内复用延续本次运行的上下文，跨运行复用保留该节点的会话。</small>'+

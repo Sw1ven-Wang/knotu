@@ -4,7 +4,7 @@ import { dirname, join, resolve } from 'node:path';
 
 /** A database holds the workspace lock while this namespace is in use. */
 export class TurnFiles {
-  private root: string;
+  readonly root: string;
   constructor(path: string) { this.root = resolve(path); }
   create(): string {
     mkdirSync(this.root, { recursive:true, mode:0o700 });

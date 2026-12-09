@@ -42,3 +42,5 @@ Codex 通过 `-c mcp_servers.weave.command`、`args` 及 `default_tools_approval
 Antigravity 没有使用全局或项目级的 MCP 配置注入。运行时用同一个回合能力文件，通过 `weave tool <name> --json <args>` 调用。Linux 安全路径下的回合专用启动器只预批准当前工具清单中指定形式的单条命令。真实 Antigravity 回合验证了通过该启动器提交，也验证了工具被 CLI 拒绝时的最终 JSON 和提醒路径。Windows 的启动器授权、CLI 沙箱和工具接线需要实机验证。
 
 回合能力目录与提供方密钥目录均由锁定工作区状态管理。能力文件和 Claude 的 helper 密钥文件使用 0600 权限。运行期间，同一操作系统用户的 Agent 可读取该密钥文件。
+
+Linux 回合端点通过 TCP 对端 socket 的 inode 核对进程会话及派发身份。Windows 和 macOS 目前依靠回合令牌，同一系统用户的其他进程可能读取令牌。
