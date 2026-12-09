@@ -697,3 +697,14 @@ test.skipIf(process.platform!=='linux')('preflights unavailable Claude sandbox a
     await runStatus(run.id,'done');
   }
 },12000);
+
+test('keeps a waiting leader session reserved and queues the subordinate message',async()=>{
+  const design=linear('Waiting mailbox',agent('lead','codex',{sessionPolicy:'persistent',prompt:'[node=lead] '+tool('weave_delegate',{to:'sub',task:'Send update'})}));
+  design.nodes.push(agent('sub','claude',{prompt:'[node=sub] '+tool('weave_send',{to:'lead',body:'update'})}));
+  design.channels=[channel('lead','sub'),channel('sub','lead',['message'])];
+  const run=await launch(design);
+  await runStatus(run.id,'done');
+  expect(app.store.db.prepare("SELECT count(*) n FROM dispatches WHERE run_id=? AND turn_kind='message'").get(run.id)?.n).toBe(0);
+  expect(app.store.db.prepare("SELECT status FROM mailbox WHERE run_id=?").get(run.id)?.status).toBe('delivered');
+  expect(JSON.stringify(await api('runs/'+run.id+'/logs'))).toContain('创建委托');
+},14000);
