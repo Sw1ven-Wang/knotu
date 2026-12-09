@@ -14,3 +14,9 @@
 | M4 通信 | MCP 服务与 `weave_submit/delegate/reply/send`；通道、委托等待与 resume、委托环检测、预算熔断；无提交时的提醒；指导者委托编排 | 串行（依赖 M3） |
 | M5 讨论与共享 | 讨论节点、`weave_discuss_say`、压缩后共享 `context_summary`；AI 编排助手认识新节点 | 可与 M6 并行 |
 | M6 产物与隔离 | worktree 隔离、产物哈希快照、合并流程；端到端真实 CLI 冒烟测试（Windows + Linux） | 可与 M5 并行 |
+
+## 第一阶段状态
+
+- M0–M2 已完成基线、核心状态机、本机执行服务与恢复。
+- M3–M5 已完成 CLI 适配、会话、委托通信、讨论和共享摘要。
+- M6 实现 Git worktree、产物快照、冲突处理和审核后发布。实机验证范围与 Windows 待办见 [验证清单](windows-verification.md)。

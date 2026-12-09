@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import type { Graph, RunLog, RunState } from '@weave/core';
 
 export type RunStatus = 'running' | 'paused' | 'done';
-export type RunRow = { id: string; workflow_id: string; workflow_version_id: string; status: RunStatus; state_json: string; reason: string | null; revision: number };
+export type RunRow = { id: string; workflow_id: string; workflow_version_id: string; status: RunStatus; state_json: string; reason: string | null; revision: number; base_sha?:string|null };
 export type DispatchRow = {
   id: string; run_id: string; token_id: string; node_key: string; attempt: number; session_id: string | null; turn_kind: 'workflow' | 'takeover' | 'delegate' | 'message' | 'discussion';
   process_json: string | null; process_clean: number; cleanup_error: string | null;
@@ -64,7 +64,7 @@ export class Store {
     try {
       this.db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
       const version = Number(this.db.prepare('PRAGMA user_version').get()?.user_version);
-      if (version > 6) throw Error('此工作区数据库需要更新版本的 Weave。');
+      if (version > 7) throw Error('此工作区数据库需要更新版本的 Weave。');
       if (version === 0) this.transaction(() => this.db.exec(
         'CREATE TABLE workflows (id TEXT PRIMARY KEY, name TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);' +
         'CREATE TABLE workflow_versions (id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE, graph_json TEXT NOT NULL, created_at TEXT NOT NULL);' +
@@ -120,6 +120,16 @@ export class Store {
         'CREATE INDEX delegations_by_parent ON delegations(parent_dispatch_id,status);' +
         'CREATE INDEX delegations_by_child ON delegations(child_dispatch_id);' +
         'CREATE INDEX mailbox_by_target ON mailbox(run_id,to_node,status); PRAGMA user_version=6;'
+      ));
+      if(version<7)this.transaction(()=>this.db.exec(
+        'ALTER TABLE runs ADD COLUMN base_sha TEXT;'+
+        'ALTER TABLE agent_sessions ADD COLUMN cwd TEXT;'+
+        'CREATE TABLE worktrees (path TEXT PRIMARY KEY, run_id TEXT NOT NULL, base TEXT NOT NULL, persistent INTEGER NOT NULL, branch TEXT NOT NULL);'+
+        'CREATE TABLE artifacts (id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE, node TEXT NOT NULL, dispatch TEXT, kind TEXT NOT NULL, sha TEXT NOT NULL, tree TEXT, parent TEXT, path TEXT, bytes INTEGER, created_at TEXT NOT NULL);'+
+        'CREATE TABLE artifact_reviews (run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE, node TEXT NOT NULL, revision INTEGER NOT NULL, sha TEXT NOT NULL, approved INTEGER NOT NULL, PRIMARY KEY(run_id,node,revision,sha));'+
+        'CREATE TABLE artifact_conflicts (run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE, token_id TEXT NOT NULL, path TEXT NOT NULL, payload TEXT NOT NULL, agent TEXT);'+
+        'CREATE TABLE releases (run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE, sha TEXT NOT NULL, branch TEXT NOT NULL, merged_sha TEXT);'+
+        'PRAGMA user_version=7;'
       ));
     } catch (error) { this.db.close(); throw error; }
   }

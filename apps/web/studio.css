@@ -111,3 +111,4 @@ dialog .providerSelect select{margin-top:0;padding-left:43px}
 .discussionRound article p{margin:5px 0}
 .discussionPerson{display:flex;gap:6px;align-items:center}
 .discussionPerson input{width:auto}
+.artifactPanel{margin:0 0 1rem;padding:1rem;border:1px solid var(--line);border-radius:.65rem}.artifactPanel code,.artifactPanel pre,.artifactPanel li{overflow-wrap:anywhere}.artifactPanel pre,.artifactDiff{white-space:pre-wrap;max-height:55vh;overflow:auto}.artifactPanel button{margin:.4rem .4rem .4rem 0}

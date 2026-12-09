@@ -1,3 +1,4 @@
+import { git, head } from '../src/worktrees.js';
 import { runInNewContext } from 'node:vm';
 import * as core from '@weave/core';
 import { spawn } from 'node:child_process';
@@ -36,7 +37,9 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   socket?.terminate();socket=undefined;
+  const worktreeRoot=app?.engine.worktrees.root;
   await app?.close();
+  if(worktreeRoot)await rm(worktreeRoot,{recursive:true,force:true});
   vi.unstubAllEnvs();
   await rm(directory, { recursive: true, force: true });
 });
@@ -126,14 +129,14 @@ function direct(fixture: Graph) {
 }
 
 test('creates and reopens the versioned SQLite schema with all architecture tables', () => {
-  expect(app.store.db.prepare('PRAGMA user_version').get()?.user_version).toBe(6);
+  expect(app.store.db.prepare('PRAGMA user_version').get()?.user_version).toBe(7);
   expect(app.store.db.prepare('PRAGMA foreign_keys').get()?.foreign_keys).toBe(1);
   expect(app.store.db.prepare('PRAGMA journal_mode').get()?.journal_mode).toBe('wal');
   const tables = app.store.db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(row => row.name);
   expect(tables).toEqual(expect.arrayContaining(['workflows','workflow_versions','provider_profiles','agent_sessions','runs','dispatches',
     'events','submissions','delegations','mailbox','discussions','orchestration_log']));
   const second = new Store(join(directory, 'weave.sqlite'));
-  expect(second.db.prepare('PRAGMA user_version').get()?.user_version).toBe(6);
+  expect(second.db.prepare('PRAGMA user_version').get()?.user_version).toBe(7);
   second.db.close();
 });
 
@@ -884,3 +887,134 @@ test('discussion waits for a persistent participant session used by another Run'
   expect(completed[0].session_id).toBe(completed[1].session_id);
   expect(String(completed[1].started_at)>=String(completed[0].ended_at)).toBe(true);
 },16000);
+
+async function initArtifactRepo() {
+  git(directory,['init','-b','main']);
+  await writeFile(join(directory,'.gitignore'),'weave.sqlite*\n.fake-sessions/\nbwrap\nsocat\n');
+  await writeFile(join(directory,'common.txt'),'base\n');
+  git(directory,['add','.']);
+  git(directory,['-c','user.name=Test','-c','user.email=test@localhost','commit','-m','base']);
+  vi.stubEnv('FAKE_CLI_SESSION_ROOT',directory);
+  return head(directory);
+}
+const artifactField={name:'artifact',type:'artifact'} as const;
+const reviewer=agent('judge','claude',{permission:'read-only',prompt:'[node=judge] [approve-artifact]',
+  fields:[{name:'approved',type:'boolean'}],inputs:[{...artifactField,source:'join.artifact',first:true,rework:true}]});
+function artifactGraph(conflicting=false){
+  const writer=(id:string,cli:Cli,file:string)=>agent(id,cli,{workspace:'worktree',prompt:'[node='+id+'] [write='+file+':'+id+']',fields:[artifactField]});
+  const a=writer('a','codex',conflicting?'common.txt':'a.txt'), b=writer('b','antigravity',conflicting?'common.txt':'b.txt');
+  return graph('Artifact pipeline',[start,a,b,{id:'join',name:'join',type:'join',mergeArtifacts:true},reviewer,
+    {...end,type:'end',deliver:'join.artifact'}],
+    [link('start','a'),link('start','b'),link('a','join'),link('b','join'),link('join','judge'),link('judge','end')]);
+}
+test('snapshots parallel writes, reviews exact merge, and publishes without touching the project branch',async()=>{
+  const base=await initArtifactRepo();
+  const run=await launch(artifactGraph());
+  const finished=await runStatus(run.id,'done');
+  expect(head(directory)).toBe(base);
+  const result=await api('runs/'+run.id+'/result');
+  expect(result.sha).toBe(finished.release.sha);
+  expect(result.diff).toContain('+a');
+  expect(result.diff).toContain('+b');
+  expect(git(directory,['rev-parse',result.branch]).trim()).toBe(result.sha);
+  const artifacts=app.store.db.prepare('SELECT node,sha,tree FROM artifacts WHERE run_id=? ORDER BY node').all(run.id);
+  expect(artifacts.map(item=>item.node)).toEqual(['a','b','join']);
+  for(const item of artifacts)expect(git(directory,['rev-parse',String(item.sha)+'^{tree}']).trim()).toBe(item.tree);
+  expect(app.store.db.prepare('SELECT path FROM worktrees WHERE run_id=?').all(run.id)).toEqual([]);
+  await writeFile(join(directory,'untracked.txt'),'dirty');
+  await api('runs/'+run.id+'/merge-result','POST',{mode:'ff'},409);
+  await rm(join(directory,'untracked.txt'));
+  expect((await api('runs/'+run.id+'/merge-result','POST',{mode:'ff'})).sha).toBe(result.sha);
+},15000);
+
+test('pauses on a join conflict and lets a selected Agent resolve in the original merge worktree',async()=>{
+  const base=await initArtifactRepo();
+  const run=await launch(artifactGraph(true));
+  const paused=await runStatus(run.id,'paused');
+  expect(paused.conflict.files).toEqual(['common.txt']);
+  expect(head(directory)).toBe(base);
+  await api('runs/'+run.id+'/continue','POST',{},409);
+  await api('runs/'+run.id+'/resolve-conflict','POST',{node:'a'});
+  await vi.waitFor(async()=>{
+    const item=await api('runs/'+run.id);
+    expect(item.conflict.agent).toBeNull();
+    expect(item.conflict.files).toEqual([]);
+  },{timeout:8000});
+  await api('runs/'+run.id+'/continue','POST',{});
+  const result=await runStatus(run.id,'done');
+  expect(git(directory,['show',result.release.sha+':common.txt'])).toBe('resolved\n');
+  await writeFile(join(directory,'common.txt'),'other\n');
+  git(directory,['add','common.txt']);
+  git(directory,['-c','user.name=Test','-c','user.email=test@localhost','commit','-m','different']);
+  const diverged=head(directory);
+  await api('runs/'+run.id+'/merge-result','POST',{mode:'merge'},409);
+  expect(head(directory)).toBe(diverged);
+  expect(git(directory,['status','--porcelain'])).toBe('');
+},15000);
+
+test('blocks a changed artifact selected after review and starts the writer at the reviewed commit',async()=>{
+  const base=await initArtifactRepo();
+  const design=artifactGraph();
+  const changed=agent('change','codex',{workspace:'worktree',prompt:'[node=change] [write=after.txt:after]',fields:[artifactField],
+    inputs:[{...artifactField,source:'join.artifact',first:true,rework:true}]});
+  design.nodes.push(changed);
+  Object.assign(design.nodes.find(node=>node.id==='end')!,{deliver:'change.artifact'});
+  design.edges=design.edges.filter(edge=>edge.to!=='end').concat(link('judge','change'),link('change','end'));
+  const run=await launch(design);
+  const paused=await runStatus(run.id,'paused');
+  expect(paused.reason).toContain('拒绝发布');
+  expect(head(directory)).toBe(base);
+  const refs=app.store.db.prepare("SELECT node,sha,parent FROM artifacts WHERE run_id=? AND node IN ('join','change')").all(run.id);
+  expect(refs.find(item=>item.node==='change')?.parent).toBe(refs.find(item=>item.node==='join')?.sha);
+  expect(paused.release).toBeUndefined();
+},15000);
+
+test('snapshots a non-Git file by content and rejects worktree mode without Git',async()=>{
+  const bad=await api('workflows','POST',{graph:linear('not git',agent('a','codex',{workspace:'worktree'}))},201);
+  await api('workflows/'+bad.id+'/runs','POST',{},422);
+  const run=await launch(linear('File',agent('a','codex',{fields:[artifactField],prompt:'[node=a] [write=note.txt:file] [file-artifact]'})));
+  const finished=await runStatus(run.id,'done');
+  const ref=JSON.parse(finished.outputs[0]);
+  expect(ref).toMatchObject({kind:'file',path:'note.txt',bytes:5});
+  await writeFile(join(directory,'note.txt'),'modified');
+  expect(await readFile(join(app.engine.worktrees.root,'blobs',ref.sha),'utf8')).toBe('file\n');
+},15000);
+
+test.each(['codex','claude'] as const)('keeps the persistent %s checkout path and session ID while switching baselines',async cli=>{
+  await initArtifactRepo();
+  const wf=await api('workflows','POST',{graph:linear('Persistent worktree',agent('a',cli,{
+    workspace:'worktree',sessionPolicy:'persistent',fields:[{name:'result',type:'string'}],prompt:'[node=a] [write=a.txt:content]',
+  }))},201);
+  const first=await api('workflows/'+wf.id+'/runs','POST',{},201);
+  await runStatus(first.id,'done');
+  const initial=app.engine.sessions.get(app.store.dispatches(first.id)[0].session_id!);
+  expect(initial.cwd).toBeTruthy();
+  await writeFile(join(initial.cwd!,'dirty.txt'),'pending');
+  await api('workflows/'+wf.id+'/runs','POST',{},409);
+  await rm(join(initial.cwd!,'dirty.txt'));
+  await writeFile(join(directory,'next.txt'),'next base');
+  git(directory,['add','next.txt']);
+  git(directory,['-c','user.name=Test','-c','user.email=test@localhost','commit','-m','next']);
+  const base=head(directory);
+  const second=await api('workflows/'+wf.id+'/runs','POST',{},201);
+  await runStatus(second.id,'done');
+  const latest=app.engine.sessions.get(initial.id);
+  expect(latest).toMatchObject({cwd:initial.cwd,cli_session_id:initial.cli_session_id,run_id:second.id});
+  expect(await readFile(join(latest.cwd!,'next.txt'),'utf8')).toBe('next base');
+  expect(git(latest.cwd!,['rev-parse','HEAD^']).trim()).toBe(base);
+  expect(app.engine.sessions.terminal(latest)).toContain(initial.cwd);
+},15000);
+
+test('recovery removes only recorded orphan worktrees',async()=>{
+  const base=await initArtifactRepo();
+  const wf=await api('workflows','POST',{graph:linear('Orphan fixture',agent('a','codex'))},201);
+  const root=app.engine.worktrees.root;
+  const user=join(root,'user-owned');
+  git(directory,['worktree','add','--detach',user,base]);
+  const orphan=app.engine.worktrees.use({id:randomUUID(),workflow_id:wf.id} as ReturnType<Store['run']>,agent('a','codex'),base);
+  expect((await stat(orphan)).isDirectory()).toBe(true);
+  await app.close();
+  app=await startServer({workspace:directory,port:0,database:join(directory,'weave.sqlite')});
+  await expect(stat(orphan)).rejects.toMatchObject({code:'ENOENT'});
+  expect(head(user)).toBe(base);
+},15000);

@@ -53,10 +53,12 @@ export function graphFrom(raw: unknown): Graph {
         optional(node.providerProfile, value => typeof value === 'string' && (value === '' || id(value))) &&
         optional(node.model, validModelId) && optional(node.shareContext,value=>value==='none'||value==='summary') &&
         optional(node.summaryLimit,value=>count(value)&&Number(value)>0&&Number(value)<=24000) &&
+        optional(node.workspace,value=>value==='shared'||value==='worktree') &&
         optional(node.permission, value=>value==='read-only'||value==='workspace-write'||value==='full'||value==='workspace-write-no-shell'&&node.cli==='claude'), '会话策略或提供方配置无效。');
       if (node.fields !== undefined) { fields(node.fields); requireShape((node.fields as unknown[]).length, '至少声明一个交付字段。'); }
       if (node.inputs !== undefined) fields(node.inputs, true);
     }
+    if(node.type==='join')requireShape(optional(node.mergeArtifacts,value=>typeof value==='boolean'),'汇合产物设置无效。');
     if(node.type==='discussion'){
       requireShape(Array.isArray(node.participants)&&node.participants.every(id)&&optional(node.moderator,id)&&
         optional(node.topic,value=>text(value,24000))&&optional(node.topicSource,value=>text(value,220))&&

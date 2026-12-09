@@ -17,6 +17,8 @@ function editCliStep(n){
   const body='<div class="cliToolSelect"><span id="cliMark">'+roleBadge(cliBadge(n.cli))+'</span>'+select('cli','执行工具',{'':'选择 CLI',...cliChoices},n.cli)+'</div>'+
     field('name','步骤名称',n.name)+
     select('permission','权限级别',{'read-only':'只读','workspace-write':'工作区内可写','workspace-write-no-shell':'可改工作区（无终端沙箱）',full:'完全访问'},n.permission||'workspace-write')+
+    select('workspace','执行工作区',{shared:'共享项目目录',worktree:'独立 Git worktree'},n.workspace||'shared')+
+    '<small id="worktreeHint"></small>'+
     '<small id="sandboxPermissionHint" class="sandboxPermissionHint" hidden></small>'+
     '<small class="fullPermissionWarning" '+(n.permission==='full'?'':'hidden')+'>完全访问允许 Agent 读写工作区外文件，并跳过 CLI 权限确认。</small>'+
     (cliHost?.turnPeerVerified===false?'<small>当前平台使用回合令牌认证，同一系统用户的其他进程可能读取令牌。</small>':'')+
@@ -50,6 +52,12 @@ function editCliStep(n){
   }
   function paintPermission(){
     const claude=controls.cli.value==='claude', permission=controls.permission;
+    const isolated=controls.workspace.querySelector('[value="worktree"]');
+    isolated.disabled=cliHost?.gitWorkspace!==true;
+    const concurrent=(graph.channels||[]).some(c=>c.to===n.id&&c.kinds.includes('delegate'))||
+      graph.nodes.some(node=>node.type==='discussion'&&(node.participants.includes(n.id)||node.moderator===n.id))||graph.dispatch==='pipeline';
+    $('#worktreeHint').textContent=isolated.disabled?'隔离需要连接有提交的 Git 项目。':
+      concurrent&&permission.value!=='read-only'?'可能并行修改文件，建议使用独立 worktree。':'';
     const fallback=permission.querySelector('[value="workspace-write-no-shell"]');
     fallback.disabled=fallback.hidden=!claude;
     if(!claude&&permission.value==='workspace-write-no-shell')permission.value='workspace-write';
@@ -74,7 +82,7 @@ function editCliStep(n){
     const fields=outputs();if(!fields)return false;
     const summaryLimit=Number(v.summaryLimit);
     if(!Number.isInteger(summaryLimit)||summaryLimit<1||summaryLimit>24000){$('#cliEditIssue').textContent='摘要字数上限须在 1–24000 之间。';return false}
-    return applyNodeChanges(n,{shareContext:v.shareContext,summaryLimit,cli:v.cli,name:v.name.trim(),prompt:v.task.trim(),delivery:v.delivery,permission:v.permission,sessionPolicy:v.sessionPolicy||'fresh',resumeFailure:v.resumeFailure||'fail',providerProfile:v.providerProfile||'',model:v.model.trim(),inputs:declared,fields});
+    return applyNodeChanges(n,{workspace:v.workspace||n.workspace||'shared',shareContext:v.shareContext,summaryLimit,cli:v.cli,name:v.name.trim(),prompt:v.task.trim(),delivery:v.delivery,permission:v.permission,sessionPolicy:v.sessionPolicy||'fresh',resumeFailure:v.resumeFailure||'fail',providerProfile:v.providerProfile||'',model:v.model.trim(),inputs:declared,fields});
   }
   if($('#connectStep'))$('#connectStep').onclick=()=>{const v=Object.fromEntries(new FormData(dlg.querySelector('form')));if(apply(v)){save();connectNodes(n,find(v.connectTo))}};
 }

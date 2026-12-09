@@ -19,7 +19,7 @@ function displayRecord(entry){
 function applyRun(run,show=false){
  if(!show&&currentRun?.status==='running'&&currentRun.id!==run.id)return;
  if(run.workflowId!==graph.uid||currentRun?.id===run.id&&currentRun.revision>run.revision)return;
- const changed=currentRun?.id!==run.id||currentRun?.status!==run.status||currentRun?.cleanup?.length!==run.cleanup?.length;
+ const changed=JSON.stringify(currentRun?.conflict)!==JSON.stringify(run.conflict)||JSON.stringify(currentRun?.release)!==JSON.stringify(run.release)||currentRun?.id!==run.id||currentRun?.status!==run.status||currentRun?.cleanup?.length!==run.cleanup?.length;
  currentRun=run;running=run.status==='running';active=new Set(run.active);waiting=new Set(run.waiting);
  records=run.records.map(displayRecord);
  badgesDone.clear();
@@ -63,6 +63,46 @@ function resumeRun(){
  if(interrupted?.cleanup_error){report(interrupted.cleanup_error);return}
  if(interrupted&&!confirm('重试中断的 CLI 步骤会重新执行该任务。继续吗？'))return;
  changeRun('runs/'+run.id+(interrupted?'/retry/'+interrupted.id:'/continue'),{limit:graph.limit});
+}
+function renderArtifactConflict(body,run){
+ const conflict=run.conflict;
+ const box=document.createElement('section');box.className='artifactPanel';
+ box.innerHTML='<h3>产物合并冲突</h3><pre>'+esc(conflict.path)+'</pre>'+
+ (conflict.files.length?'<ul>'+conflict.files.map(path=>'<li>'+esc(path)+'</li>').join('')+'</ul>':'<p>冲突已清除，可以继续运行。</p>');
+ if(conflict.agent){box.insertAdjacentHTML('beforeend','<p>Agent 正在处理冲突。</p>')}
+ else if(conflict.files.length){
+  const choices=graph.nodes.filter(node=>node.type==='agent'&&node.permission!=='read-only');
+  box.insertAdjacentHTML('beforeend','<p>可在此目录手动解决并暂存冲突，也可交给 Agent。</p>'+
+    (choices.length?select('resolver','解决冲突的 Agent',Object.fromEntries(choices.map(node=>[node.id,node.name])),choices[0].id)+'<button type="button" id="resolveArtifact">交给 Agent</button>':''));
+  const button=box.querySelector('#resolveArtifact');
+  if(button)button.onclick=()=>changeRun('runs/'+run.id+'/resolve-conflict',{node:box.querySelector('select').value});
+ }
+ body.prepend(box);
+}
+function renderPublishedArtifact(body,run){
+ const release=run.release;
+ const box=document.createElement('section');box.className='artifactPanel';
+ box.innerHTML='<h3>已审核的 Git 产物</h3><code>'+esc(release.sha)+'</code><p>'+esc(release.branch)+'</p>'+
+  '<pre class="artifactStat" aria-live="polite"></pre><button type="button" id="artifactDiff">查看 diff</button>'+
+  (run.status==='done'?select('mergeMode','合并方式',{ff:'仅快进',merge:'创建合并提交'},'ff')+'<button type="button" id="mergeArtifact">合并到当前分支</button>':'')+
+  (release.merged_sha?'<p>已合并到 '+esc(release.merged_sha)+'</p>':'');
+ body.prepend(box);
+ const result=()=>cliApi('runs/'+run.id+'/result');
+ result().then(data=>box.querySelector('.artifactStat').textContent=data.stat).catch(error=>box.querySelector('.artifactStat').textContent=error.message);
+ box.querySelector('#artifactDiff').onclick=async()=>{
+  try{const data=await result();openDialog('产物 diff','<pre class="artifactDiff">'+esc(data.diff)+'</pre>')}
+  catch(error){report(error.message)}
+ };
+ const merge=box.querySelector('#mergeArtifact');
+ if(merge)merge.onclick=async()=>{
+  if(!confirm('将已审核的提交 '+release.sha.slice(0,12)+' 合并到项目当前分支？'))return;
+  merge.disabled=true;
+  try{
+   await cliApi('runs/'+run.id+'/merge-result','POST',{mode:box.querySelector('select').value});
+   applyRun(await cliApi('runs/'+run.id),true);
+  }catch(error){report(error.message)}
+  finally{merge.disabled=false}
+ };
 }
 function listenRuns(){
  if(runSocket)return;

@@ -4,7 +4,7 @@ import { execFileSync, execSync, spawn } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
 const args = process.argv.slice(2), chunks = [];
@@ -27,7 +27,7 @@ if(probe){
 const free = !planning&&!prompt.includes('交付字段\n');
 const resume = format==='codex'?value('resume'):format==='claude'?value('--resume'):value('--conversation');
 const id = resume||value('--session-id')||randomUUID();
-const path = join(process.cwd(),'.fake-sessions',id);
+const path = join(process.env.FAKE_CLI_SESSION_ROOT??process.cwd(),'.fake-sessions',id);
 let history=[];
 if(!planning){
  if(resume){
@@ -56,8 +56,19 @@ const inputs = JSON.parse(rawInputs);
 const data = Object.fromEntries(Object.entries(fields).map(([name, field]) => [name,
   name === 'reply' && typeof inputs.code === 'string' ? inputs.code :
     field.type === 'number' ? 85 : field.type === 'boolean' ? round > 1 :
-    field.type === 'array' ? [task] : field.type === 'object' ? {} : task + ':' + round + ':' + sequence + ':' + name,
+    field.type === 'artifact' ? null : field.type === 'array' ? [task] : field.type === 'object' ? {} : task + ':' + round + ':' + sequence + ':' + name,
 ]));
+const artifactWrite=prompt.match(/\[write=([a-z0-9_.-]+):([^\]]+)\]/);
+if(artifactWrite)await writeFile(artifactWrite[1],artifactWrite[2]+'\n');
+if(prompt.includes('[approve-artifact]')){
+ if(!prompt.includes('待审查产物差异')||!inputs.artifact?.sha)throw Error('Missing exact diff');
+ data.approved=true;
+}
+if(prompt.includes('[file-artifact]'))data.artifact='note.txt';
+if(free&&prompt.includes('冲突文件：')){
+ await writeFile('common.txt','resolved\n');
+ execFileSync('git',['add','common.txt']);
+}
 if(planning&&inputs.request==='[planner-discussion]'){
  const member=id=>({id,type:'agent',name:id,cli:'codex',prompt:'[node='+id+']',inputs:[],fields:[{name:'result',type:'string'}],
    permission:'read-only',sessionPolicy:'run',shareContext:'none'});
@@ -171,7 +182,7 @@ if (planning) {
   if (!safe || !process.cwd().endsWith('planning')) throw Error('plan must use the isolated adapter');
 }
 if(!planning){
- await mkdir(join(process.cwd(),'.fake-sessions'),{recursive:true});
+ await mkdir(dirname(path),{recursive:true});
  history.push(prompt);
  await writeFile(path,JSON.stringify(history));
 }

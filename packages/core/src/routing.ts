@@ -32,7 +32,7 @@ export function conditionIssue(from: Node, condition: Condition): string {
   if ((op === 'lt' || op === 'gte') && (field.type !== 'number' || !validNumber)) return '请选择数字字段并填写数字';
   if (op === 'contains' && (field.type !== 'string' || !value)) return '请选择文本字段并填写文字';
   if (op === 'equals' && ((field.type === 'boolean' && !['true', 'false'].includes(value)) ||
-    (field.type === 'number' && !validNumber) || ['object', 'array'].includes(field.type))) return '比较值与字段类型不匹配';
+    (field.type === 'number' && !validNumber) || ['object', 'array','artifact'].includes(field.type))) return '比较值与字段类型不匹配';
   return '';
 }
 

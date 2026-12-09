@@ -90,6 +90,7 @@ function combineFieldValues(field: Field, links: FieldLink[], data: Data, mode?:
   const values = links.map(link => data[link.source]);
   if (values.length === 1 && !links[0].key && matchesFieldType(field.type, values[0])) return values[0];
   switch (field.type) {
+    case 'artifact': throw Error('产物字段只能接收一个确切版本。');
     case 'object': return Object.fromEntries(links.map((link, index) => [link.key ?? link.source, values[index]]));
     case 'array': return values.flat(1);
     case 'string': return values.join('\n\n');

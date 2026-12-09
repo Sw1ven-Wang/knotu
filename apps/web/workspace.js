@@ -122,6 +122,8 @@ function renderRunner(){
   }else{
     body.innerHTML='<div class="emptyResult">'+I[paused?'octagon-pause':'file-text']+'<h3>'+ (paused?'运行已暂停':'这里接收团队的交付')+'</h3><p>'+esc(paused?.reason||(message==='就绪'?'在任务页填入输入，运行后可在这里查看结果。':message))+'</p>'+(paused?'<button onclick="resumeRun()">'+(paused.interrupted.length?'重试中断步骤':'继续运行')+'</button>'+(find(paused.failedNode)?'<button onclick="editNode(find(paused.failedNode))">查看暂停的步骤</button>':''):'<button onclick="sideTab=\'task\';renderRunner()">查看任务</button>')+'</div>';
   }
+  if(currentRun?.conflict)renderArtifactConflict(body,currentRun);
+  if(sideTab==='result'&&currentRun?.release)renderPublishedArtifact(body,currentRun);
   foot.innerHTML=running?btn('暂停运行','square','stopRun()','dark primary'):btn(ready?'再次运行':'运行工作流','play','launch()','dark primary');
   $('.engineLabel').classList.toggle('offline',!cliHost);
 }

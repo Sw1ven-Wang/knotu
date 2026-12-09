@@ -1,7 +1,7 @@
 import type { Data, Edge, Field, FieldType, Graph, Input, Json, Node } from './types.js';
 import { fieldMapIssue, localFieldInput } from './field-map.js';
 
-export const fieldTypes: Record<FieldType, string> = { string: '文本', number: '数字', boolean: '布尔', object: '对象', array: '数组' };
+export const fieldTypes: Record<FieldType, string> = { string: '文本', number: '数字', boolean: '布尔', object: '对象', array: '数组', artifact:'产物' };
 export const goalInput = (): Input => ({ name: 'goal', type: 'string', source: 'var.goal', first: true, rework: true });
 
 export function schema(node: Node): Field[] {
@@ -14,6 +14,7 @@ export function schema(node: Node): Field[] {
     { name: 'score', type: 'number', note: '目标完成度，0–100' },
     { name: 'round', type: 'number', note: '当前循环轮次，由运行器维护' },
   ];
+  if(node.type==='join'&&node.mergeArtifacts)fields.push({name:'artifact',type:'artifact'});
   if (node.type === 'join') fields.push({ name: 'messages', type: 'array', note: '汇合的上游消息', publish: '' });
   else if (node.type !== 'start') fields.push({ name: 'received', type: 'object', note: '收到的消息', publish: '' });
   return fields;
@@ -45,6 +46,7 @@ export function validFieldName(name: unknown): name is string {
 }
 
 export function matchesFieldType(type: FieldType, value: unknown): boolean {
+  if(type==='artifact')return value===null||typeof value==='string'||Boolean(value&&typeof value==='object'&&'id' in value&&'sha' in value&&'kind' in value);
   if (type === 'array') return Array.isArray(value);
   if (type === 'object') return value !== null && typeof value === 'object' && !Array.isArray(value);
   if (type === 'number') return Number.isFinite(value);

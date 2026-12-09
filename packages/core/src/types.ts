@@ -1,6 +1,6 @@
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 export type Data = Record<string, Json>;
-export type FieldType = 'string' | 'number' | 'boolean' | 'object' | 'array';
+export type FieldType = 'string' | 'number' | 'boolean' | 'object' | 'array' | 'artifact';
 export type Field = { name: string; type: FieldType; note?: string; publish?: string };
 export type Input = Field & { source: string; first: boolean; rework: boolean };
 export type Cli = 'codex' | 'claude' | 'antigravity';
@@ -15,7 +15,7 @@ export type AgentNode = NodeBase & {
 };
 export type ControlNode = NodeBase & (
   { type: 'start' | 'branch' } |
-  { type: 'join'; joinMode?: 'all' | 'any'; pairMode?: 'task' | 'arrival' } |
+  { type: 'join'; joinMode?: 'all' | 'any'; pairMode?: 'task' | 'arrival'; mergeArtifacts?:boolean } |
   { type: 'loop'; maxReworks?: number } |
   { type: 'end'; deliver?: string; finish?: 'all' | 'first' }
 );

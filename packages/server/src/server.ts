@@ -94,13 +94,13 @@ export async function startServer(options: ServerOptions) {
       if (socket.bufferedAmount > 8 * 1024 * 1024) socket.terminate();
       else socket.send(payload);
     }
-  }, providers, turnFiles, options.timeoutOverride);
+  }, providers, turnFiles, options.timeoutOverride, databasePath(workspace)+'.work');
   let port = options.port ?? 4777, closing = false, ready = false;
 
   async function api(request: IncomingMessage, response: ServerResponse, pathname: string) {
     const method = request.method, [, , resource, id, action, child, extra] = pathname.split('/');
     if (extra !== undefined) throw new HttpError(404, 'API 不存在。');
-    if (resource === 'status' && !id && method === 'GET') return send(response, 200, { workspace, tools: await engine.detected(), plannerVersion: 1, maxCli, turnPeerVerified:process.platform==='linux', capabilities: engine.capabilities() });
+    if (resource === 'status' && !id && method === 'GET') return send(response, 200, { workspace, gitWorkspace:Boolean(engine.worktrees.baseline()), tools: await engine.detected(), plannerVersion: 1, maxCli, turnPeerVerified:process.platform==='linux', capabilities: engine.capabilities() });
     if (resource === 'providers') {
       if (!id && method === 'GET') return send(response,200,providers.list());
       if (!id && method === 'POST') return send(response,201,providers.save(await body(request)));
@@ -149,7 +149,7 @@ export async function startServer(options: ServerOptions) {
           const row = store.workflow(id), graph = graphFrom({ ...JSON.parse(row.graph_json), name: data.name });
           return send(response, 200, store.saveWorkflow(graph, id, false, version(data.versionId)));
         }
-        if (method === 'DELETE') { store.remove(id); return send(response, 200, { id }); }
+        if (method === 'DELETE') { store.remove(id); engine.worktrees.cleanup(); return send(response, 200, { id }); }
       }
       if (id && action === 'runs' && !child) {
         if (method === 'GET') return send(response, 200, store.listRuns(id));
@@ -158,6 +158,13 @@ export async function startServer(options: ServerOptions) {
     }
     if (resource === 'runs' && id) {
       if (!action && method === 'GET') return send(response, 200, engine.view(id));
+      if(action==='resolve-conflict'&&!child&&method==='POST')return send(response,200,engine.resolveConflict(id,(await body(request)).node));
+      if(action==='result'&&!child&&method==='GET'){
+        const row=store.run(id), release=engine.artifacts.releaseView(id);
+        if(!release)throw new HttpError(404,'找不到发布结果。');
+        return send(response,200,{...release,base:row.base_sha,stat:engine.artifacts.diff(row,release.sha,true),diff:engine.artifacts.diff(row,release.sha)});
+      }
+      if(action==='merge-result'&&!child&&method==='POST')return send(response,200,engine.artifacts.mergeRelease(store.run(id),(await body(request)).mode));
       if (action === 'logs' && !child && method === 'GET') { store.run(id); return send(response, 200, store.logs(id, true)); }
       if (action === 'dispatches' && !child && method === 'GET') { store.run(id); return send(response, 200, store.dispatches(id)); }
       if (action === 'pause' && !child && method === 'POST') return send(response, 200, engine.pause(id));

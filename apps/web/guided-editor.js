@@ -4,7 +4,7 @@ function editNode(n){
   if(running||!n)return;
   const meta=appearance(n);
   let options='';
-  if(n.type==='join')options=select('joinMode','何时继续',{all:'同一任务的各路结果都到齐',any:'每收到一路就继续'},n.joinMode||'all')+select('pairMode','多条数据如何配对',{task:'按同一任务配对',arrival:'按各路到达顺序'},n.pairMode||'task');
+  if(n.type==='join')options=select('joinMode','何时继续',{all:'同一任务的各路结果都到齐',any:'每收到一路就继续'},n.joinMode||'all')+select('pairMode','多条数据如何配对',{task:'按同一任务配对',arrival:'按各路到达顺序'},n.pairMode||'task')+select('mergeArtifacts','合并 Git 产物',{no:'关闭',yes:'按输入顺序合并'},n.mergeArtifacts?'yes':'no');
   if(n.type==='end'){
     const sources={'auto':'自动选择交付物'};
     for(const prior of ancestors(n.id))for(const f of schema(prior))sources[prior.id+'.'+f.name]=prior.name+' · '+(f.note||f.name);
@@ -26,6 +26,7 @@ function editNode(n){
       patch.maxReworks=limit;
     }
     for(const prop of ['deliver','finish','joinMode','pairMode'])if(v[prop])patch[prop]=v[prop];
+    if(n.type==='join')patch.mergeArtifacts=v.mergeArtifacts==='yes';
     Object.assign(n,patch);
     return true;
   }

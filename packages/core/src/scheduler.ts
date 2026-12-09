@@ -85,6 +85,7 @@ export function prepare(graph: Graph, state: RunState, token: Token): Prepared {
   else if (node.type === 'join') {
     const parts = token.parts ?? [];
     data.messages = parts;
+    if(node.mergeArtifacts)data.artifact=null;
     data.output = parts.map(message => message.fields.output ?? JSON.stringify(message.fields)).join('\n');
   } else data.received = incoming;
   if (node.type === 'end') {
@@ -169,7 +170,7 @@ export function commit(graph: Graph, previous: RunState, uid: string, raw?: unkn
   if (!token) return { state: previous, log: [], applied: false };
   const prepared = prepare(graph, previous, token), node = prepared.node;
   const { round, incoming, loopCounts, variables } = tokenContext(token, node);
-  const result = prepared.kind === 'agent' ? agentOutput(prepared.node, prepared.request, raw) : { data: prepared.kind==='discussion'?raw as Data:prepared.data };
+  const result = prepared.kind === 'agent' ? agentOutput(prepared.node, prepared.request, raw) : { data: prepared.kind==='discussion'?raw as Data:node.type==='join'&&node.mergeArtifacts?{...prepared.data,artifact:(raw as Data|undefined)?.artifact??null}:prepared.data };
   const { data, cursor } = result;
   const issue = prepared.kind !== 'agent' && protocolError(node, data);
   if (issue) throw Error(issue);

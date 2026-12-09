@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import type { AgentNode, Cli, WeaveEvent } from '@weave/core';
 import { HttpError, Store } from './store.js';
@@ -6,7 +7,7 @@ import type { DispatchRow, RunRow } from './store.js';
 type Policy = NonNullable<AgentNode['sessionPolicy']>;
 export type SessionRow = {
   id: string; node_key: string; workflow_id: string; cli: Cli; cli_session_id: string | null;
-  policy: Policy; status: string; run_id: string; provider_scope: string | null;
+  policy: Policy; status: string; run_id: string; provider_scope: string | null; cwd?:string|null;
 };
 const sessionIdPattern = /^[A-Za-z0-9_-]{8,128}$/;
 
@@ -26,7 +27,7 @@ export class Sessions {
   private scope(node: AgentNode): string {
     const profile=node.providerProfile && this.store.db.prepare('SELECT kind, base_url, model FROM provider_profiles WHERE id=?').get(node.providerProfile);
     return createHash('sha256').update(JSON.stringify([
-      node.providerProfile || '',profile ? [profile.kind,profile.base_url] : null,node.model || (profile && profile.model) || '',
+      ...(node.workspace==='worktree'?['worktree']:[]),node.providerProfile || '',profile ? [profile.kind,profile.base_url] : null,node.model || (profile && profile.model) || '',
     ])).digest('hex');
   }
   select(row: RunRow, node: AgentNode): SessionRow | undefined {
@@ -78,11 +79,12 @@ export class Sessions {
     return Number(this.store.db.prepare('SELECT coalesce(MAX(seq),0) AS seq FROM events WHERE dispatch_id=?').get(id)?.seq);
   }
   terminal(session: SessionRow) {
-    return terminalCommand(this.workspace,session.cli,session.cli_session_id);
+    return terminalCommand(session.cwd??this.workspace,session.cli,session.cli_session_id);
   }
   canTakeOver(session: SessionRow): boolean {
     const run=this.store.run(session.run_id);
     const node=this.store.version(run.workflow_version_id).nodes.find(n=>n.id===session.node_key);
+    if(session.cwd&&!existsSync(session.cwd))return false;
     if(node?.type!=='agent'||session.provider_scope!==this.scope(node))return false;
     if(session.policy==='persistent'&&this.store.db.prepare("SELECT 1 FROM runs WHERE workflow_id=? AND status='running' LIMIT 1").get(session.workflow_id))return false;
     return Boolean(session.cli_session_id && sessionIdPattern.test(session.cli_session_id) && !this.busy(session.id) && run.status !== 'running' &&
