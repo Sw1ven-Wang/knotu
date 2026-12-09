@@ -9,6 +9,7 @@ export type RunStatus = 'running' | 'paused' | 'done';
 export type RunRow = { id: string; workflow_id: string; workflow_version_id: string; status: RunStatus; state_json: string; reason: string | null; revision: number };
 export type DispatchRow = {
   id: string; run_id: string; token_id: string; node_key: string; attempt: number;
+  process_json: string | null; process_clean: number; cleanup_error: string | null;
   status: 'running' | 'interrupted' | 'retrying' | 'retried' | 'cancelled' | 'done' | 'failed';
 };
 type WorkflowRow = { id: string; name: string; pinned: number; version_id: string; graph_json: string };
@@ -44,7 +45,7 @@ export class Store {
     try {
       this.db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
       const version = Number(this.db.prepare('PRAGMA user_version').get()?.user_version);
-      if (version > 1) throw Error('此工作区数据库需要更新版本的 Weave。');
+      if (version > 2) throw Error('此工作区数据库需要更新版本的 Weave。');
       if (version === 0) this.transaction(() => this.db.exec(
         'CREATE TABLE workflows (id TEXT PRIMARY KEY, name TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);' +
         'CREATE TABLE workflow_versions (id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE, graph_json TEXT NOT NULL, created_at TEXT NOT NULL);' +
@@ -63,6 +64,13 @@ export class Store {
         'CREATE INDEX runs_by_status ON runs(status);' +
         'CREATE INDEX log_by_run ON orchestration_log(run_id,id);' +
         'PRAGMA user_version=1;'
+      ));
+      if (version < 2) this.transaction(() => this.db.exec(
+        "ALTER TABLE dispatches ADD COLUMN process_json TEXT;" +
+        "ALTER TABLE dispatches ADD COLUMN process_clean INTEGER NOT NULL DEFAULT 1;" +
+        "ALTER TABLE dispatches ADD COLUMN cleanup_error TEXT;" +
+        "UPDATE dispatches SET cleanup_error='旧版本未记录 CLI 进程身份，无法确认进程已停止。' WHERE status='running';" +
+        "PRAGMA user_version=2;"
       ));
     } catch (error) { this.db.close(); throw error; }
   }
@@ -141,11 +149,22 @@ export class Store {
     const insert = this.db.prepare("INSERT INTO orchestration_log (run_id,kind,payload_json,ts) VALUES (?,'record',?,?)");
     for (const entry of entries) insert.run(id, JSON.stringify(entry), this.timestamp());
   }
+  recordProcess(id: string, identity: unknown) {
+    const updated = this.db.prepare("UPDATE dispatches SET process_json=?,process_clean=0 WHERE id=? AND status='running'").run(JSON.stringify(identity), id);
+    if (!updated.changes) throw Error('CLI 派发已取消。');
+  }
+  uncleanProcesses(): DispatchRow[] {
+    return this.db.prepare('SELECT * FROM dispatches WHERE process_clean=0 AND process_json IS NOT NULL').all() as DispatchRow[];
+  }
+  recordCleanup(id: string, clean: boolean) {
+    this.db.prepare('UPDATE dispatches SET process_clean=?,cleanup_error=? WHERE id=?')
+      .run(Number(clean), clean ? null : '无法确认上一次 CLI 进程树已停止，已禁止重试。', id);
+  }
   recover(reset: (state: RunState) => RunState) {
     this.transaction(() => {
       const ids = this.runningIds(), now = this.timestamp();
       this.db.prepare("UPDATE dispatches SET status='interrupted',ended_at=? WHERE status IN ('running','retrying')").run(now);
-      for (const id of ids) this.writeRun(id, reset(this.state(this.run(id))), 'paused', 'Weave 已重启，请确认后重试。');
+      for (const id of ids) this.writeRun(id, reset(this.state(this.run(id))), 'paused', this.dispatches(id).find(dispatch=>dispatch.cleanup_error)?.cleanup_error ?? 'Weave 已重启，请确认后重试。');
     });
   }
 }

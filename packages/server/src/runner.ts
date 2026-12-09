@@ -3,6 +3,9 @@ import { accessSync, constants, statSync } from 'node:fs';
 import { mkdtemp, mkdir, readFile, rm, stat } from 'node:fs/promises';
 import { delimiter, isAbsolute, join, resolve } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { identifyProcess, stopRecordedProcess } from './process-tree.js';
+import type { ProcessIdentity } from './process-tree.js';
 import { StringDecoder } from 'node:string_decoder';
 import type { Cli, Data, Field } from '@weave/core';
 
@@ -15,7 +18,7 @@ export type WeaveEvent = { kind: 'stdout' | 'stderr'; text: string } | { kind: '
 export type TurnOptions = {
   sessionId?: string; prompt: string; cwd: string; env: Record<string, string>;
   mcp?: { command: string; args: string[] }; profile?: { id: string }; model?: string;
-  signal: AbortSignal; planning?: boolean;
+  signal: AbortSignal; planning?: boolean; onProcess?: (identity: ProcessIdentity) => void; onCleanup?: (clean: boolean) => void;
 };
 export interface CliAdapter {
   id: Cli;
@@ -160,23 +163,44 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
         if (planning) await mkdir(cwd);
         signal.throwIfAborted();
         const { args, input } = invocation(id, options.prompt, output, planning);
-        const child = spawn(command[0], [...command.slice(1), ...args], {
+        const gate = fileURLToPath(new URL('./process-gate.js', import.meta.url));
+        const cliArgs = [...command, ...args];
+        const gated = options.onProcess && (process.platform === 'linux' || process.platform === 'win32');
+        // Test runners import source TS; the gate is standalone Node-compatible TypeScript.
+        const gatePath = gate.endsWith('.js') && import.meta.url.endsWith('.ts') ? gate.slice(0, -3) + '.ts' : gate;
+        const child = spawn(gated ? process.execPath : cliArgs[0], gated ? [gatePath, ...cliArgs] : cliArgs.slice(1), {
           cwd, env: { ...process.env, ...options.env }, windowsHide: true, detached: process.platform !== 'win32',
-          stdio: 'pipe', shell: false,
+          stdio: gated ? ['pipe', 'pipe', 'pipe', 'ipc'] : ['pipe', 'pipe', 'pipe'], shell: false,
         });
+        const { stdin, stdout: outputStream, stderr: errorStream } = child;
+        if (!stdin || !outputStream || !errorStream) throw Error('CLI 管道无法启动。');
+        let identity: ProcessIdentity | undefined, cleanup: Promise<boolean> | undefined, exitCode: number | undefined;
+        const cleanTree = () => {
+          if (!cleanup && identity) cleanup = stopRecordedProcess(identity, true);
+          return cleanup;
+        };
         const events: WeaveEvent[] = [], stdout: Buffer[] = [];
         let closed = false, failure: Error | undefined, stderr = '', wake: (() => void) | undefined;
         const notify = () => { wake?.(); wake = undefined; };
         const stop = (reason: Error) => {
           if (failure || closed) return;
           failure = reason;
-          if (child.pid) killTree(child.pid, () => child.kill('SIGKILL'));
+          if (identity) void cleanTree()?.then(clean => {
+            if (!clean) {
+              // The server keeps this dispatch blocked across restarts.
+              stdin.destroy();outputStream.destroy();errorStream.destroy();
+              if (child.connected) child.disconnect();
+              child.unref();
+              child.emit('close', null, null);
+            }
+          });
+          else if (child.pid) killTree(child.pid, () => child.kill('SIGKILL'));
         };
         const abort = () => stop(Error('本次执行已暂停。'));
         const timer = setTimeout(() => stop(Error('CLI 超出等候时间上限。')), timeoutOverride ?? (planning ? 240_000 : 1_800_000));
         signal.addEventListener('abort', abort, { once: true });
         if (signal.aborted) abort();
-        for (const [kind, stream] of [['stdout', child.stdout], ['stderr', child.stderr]] as const) {
+        for (const [kind, stream] of [['stdout', outputStream], ['stderr', errorStream]] as const) {
           let bytes = 0, pending = '';
           const decoder = new StringDecoder('utf8');
           function lines(text: string, end = false) {
@@ -198,17 +222,25 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
         const exited = new Promise<void>(resolveExit => {
           child.once('error', error => { failure ??= error; });
           child.once('exit', () => {
-            if (child.pid) killTree(child.pid, () => {});
+            if (identity) void cleanTree();
+            else if (child.pid) killTree(child.pid, () => {});
             // Buffered output may still arrive after exit. A descendant must not hold the turn open.
             const drain = setTimeout(() => {
-              child.stdin.destroy();
-              child.stdout.destroy();
-              child.stderr.destroy();
+              stdin.destroy();
+              outputStream.destroy();
+              errorStream.destroy();
             }, 250);
             drain.unref();
             child.once('close', () => clearTimeout(drain));
           });
-          child.once('close', code => {
+          child.on('message', (message: { exit?: number; error?: string }) => {
+            if (typeof message.exit === 'number') {
+              exitCode = message.exit;
+              void cleanTree()?.then(clean => { if (!clean) child.disconnect(); });
+            } else if (message.error) stop(Error(message.error));
+          });
+          child.once('close', status => {
+            const code = exitCode ?? status;
             closed = true;
             if (code !== 0 && !failure) {
               let detail = stderr.trim();
@@ -225,19 +257,26 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
             resolveExit();
           });
         });
-        child.stdin.on('error', () => {});
-        child.stdin.end(input);
+        stdin.on('error', () => {});
         try {
+          if (child.pid && options.onProcess) {
+            identity = identifyProcess(child.pid);
+            options.onProcess(identity);
+          }
+          if (gated && !signal.aborted && child.connected) child.send('start', error => { if (error) stop(error); });
+          stdin.end(input);
           while (!closed || events.length) {
             if (events.length) yield events.shift()!;
             else await new Promise<void>(resolveWake => { wake = resolveWake; });
           }
+          if (identity && !(await cleanTree())) throw Error('无法确认 CLI 进程树已停止。');
           if (failure) throw failure;
           yield { kind: 'result', output: await parseAnswer(id, Buffer.concat(stdout).toString('utf8'), output) };
         } finally {
           clearTimeout(timer);
           signal.removeEventListener('abort', abort);
           if (!closed) { stop(Error('执行已结束。')); await exited; }
+          if (identity) options.onCleanup?.(Boolean(await cleanTree()));
         }
       } finally {
         turns.delete(controller);

@@ -1,3 +1,5 @@
+import { spawn } from 'node:child_process';
+import { identifyProcess } from '../src/process-tree.js';
 import { once } from 'node:events';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { request } from 'node:http';
@@ -117,15 +119,15 @@ function direct(fixture: Graph) {
   }
 }
 
-test('creates and reopens the v1 SQLite schema with all architecture tables', () => {
-  expect(app.store.db.prepare('PRAGMA user_version').get()?.user_version).toBe(1);
+test('creates and reopens the versioned SQLite schema with all architecture tables', () => {
+  expect(app.store.db.prepare('PRAGMA user_version').get()?.user_version).toBe(2);
   expect(app.store.db.prepare('PRAGMA foreign_keys').get()?.foreign_keys).toBe(1);
   expect(app.store.db.prepare('PRAGMA journal_mode').get()?.journal_mode).toBe('wal');
   const tables = app.store.db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(row => row.name);
   expect(tables).toEqual(expect.arrayContaining(['workflows','workflow_versions','provider_profiles','agent_sessions','runs','dispatches',
     'events','submissions','delegations','mailbox','discussions','orchestration_log']));
   const second = new Store(join(directory, 'weave.sqlite'));
-  expect(second.db.prepare('PRAGMA user_version').get()?.user_version).toBe(1);
+  expect(second.db.prepare('PRAGMA user_version').get()?.user_version).toBe(2);
   second.db.close();
 });
 
@@ -279,4 +281,40 @@ test.skipIf(process.platform === 'win32')('finishes after the CLI exits even if 
   const run = await api('workflows/' + workflow.id + '/runs', 'POST', undefined, 201);
   await event(item => item.type === 'run' && item.run.id === run.id && item.run.status === 'done');
   expect(Date.now()-before).toBeLessThan(2500);
+});
+
+
+test.skipIf(process.platform !== 'linux')('stops a recorded orphan before allowing an interrupted dispatch to retry', async () => {
+  const fixture = linear('残留进程', agent('slow', 'codex'));
+  const workflow = await api('workflows', 'POST', { graph: fixture }, 201);
+  const run = await api('workflows/' + workflow.id + '/runs', 'POST', undefined, 201);
+  await app.close({ crash: true });
+  const database = join(directory, 'weave.sqlite');
+  const store = new Store(database);
+  const orphan = spawn(process.execPath, ['-e','setTimeout(()=>{},30000)'], {detached:true,stdio:'ignore'});
+  try {
+    const identity = identifyProcess(orphan.pid!);
+    const gone = once(orphan,'exit');
+    // Model the on-disk state after the server dies and the child stays alive.
+    store.db.prepare("UPDATE runs SET status='running' WHERE id=?").run(run.id);
+    store.db.prepare("INSERT INTO dispatches(id,run_id,token_id,node_key,attempt,status,started_at,process_json,process_clean) VALUES (?,?,?,?,?,'running',?,?,0)")
+      .run('orphan',run.id,'999','slow',1,identity.startedAt,JSON.stringify(identity));
+    store.db.close();
+    app = await startServer({ workspace: directory, database, port: 0 });
+    await gone;
+    expect(app.store.dispatch('orphan')).toMatchObject({status:'interrupted',process_clean:1,cleanup_error:null});
+  } finally { if(orphan.exitCode===null&&orphan.signalCode===null)orphan.kill('SIGKILL'); }
+});
+
+test('prohibits retry if the previous process identity cannot be verified', async () => {
+  const workflow = await api('workflows','POST',{graph:linear('禁止重试',agent('a','codex'))},201);
+  const run = await api('workflows/'+workflow.id+'/runs','POST',undefined,201);
+  await app.close({crash:true});
+  const database=join(directory,'weave.sqlite'), store=new Store(database);
+  store.db.prepare("UPDATE runs SET status='running' WHERE id=?").run(run.id);
+  store.db.prepare("INSERT INTO dispatches(id,run_id,token_id,node_key,attempt,status,started_at,process_json,process_clean) VALUES (?,?,?,?,?,'running',?,?,0)")
+    .run('unknown',run.id,'999','a',1,new Date().toISOString(),JSON.stringify({pid:1,platform:'other'}));
+  store.db.close();
+  app=await startServer({workspace:directory,database,port:0});
+  expect((await api('runs/'+run.id+'/retry/unknown','POST',{},409)).error).toContain('无法确认');
 });

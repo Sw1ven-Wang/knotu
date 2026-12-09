@@ -2,7 +2,7 @@ let currentRun=null,runSocket=null,runAction=false;
 const pausedRun=()=>currentRun?.status==='paused'?currentRun:null;
 function refreshRecovery(){
  $('#recovery')?.remove();
- if(pausedRun()&&!running)$('#toolbar').insertAdjacentHTML('beforeend','<button id=recovery onclick="resumeRun()">'+(pausedRun().interrupted.length?'重试中断步骤':'继续运行')+'</button>');
+ if(pausedRun()&&!running)$('#toolbar').insertAdjacentHTML('beforeend','<button id=recovery onclick="resumeRun()">'+(pausedRun().interrupted.some(item=>item.cleanup_error)?'进程未停止':pausedRun().interrupted.length?'重试中断步骤':'继续运行')+'</button>');
 }
 function displayRecord(entry){
  if(!entry.nodeId)return entry;
@@ -38,7 +38,8 @@ async function changeRun(path,payload){
 function stopRun(){if(running)changeRun('runs/'+currentRun.id+'/pause')}
 function resumeRun(){
  const run=pausedRun();if(!run)return;
- const interrupted=run.interrupted[0];
+ const interrupted=run.interrupted.find(item=>!item.cleanup_error)||run.interrupted[0];
+ if(interrupted?.cleanup_error){report(interrupted.cleanup_error);return}
  if(interrupted&&!confirm('重试中断的 CLI 步骤会重新执行该任务。继续吗？'))return;
  changeRun('runs/'+run.id+(interrupted?'/retry/'+interrupted.id:'/continue'),{limit:graph.limit});
 }

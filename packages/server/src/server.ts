@@ -91,7 +91,7 @@ export async function startServer(options: ServerOptions) {
       else socket.send(payload);
     }
   }, options.timeoutOverride);
-  let port = options.port ?? 4777, closing = false;
+  let port = options.port ?? 4777, closing = false, ready = false;
 
   async function api(request: IncomingMessage, response: ServerResponse, pathname: string) {
     const method = request.method, [, , resource, id, action, child, extra] = pathname.split('/');
@@ -155,7 +155,7 @@ export async function startServer(options: ServerOptions) {
   const server = createServer(async (request, response) => {
     secured(response);
     try {
-      if (closing) throw new HttpError(503, '服务正在关闭。');
+      if (closing || !ready) throw new HttpError(503, '服务正在关闭。');
       checkRequest(request, port, token);
       const target = request.url ?? '/';
       if (!target.startsWith('/') || target.startsWith('//')) throw new HttpError(400, '请求路径无效。');
@@ -185,7 +185,7 @@ export async function startServer(options: ServerOptions) {
 
   server.on('upgrade', (request, socket, head) => {
     try {
-      if (closing || request.url !== '/api/events') throw new HttpError(404, 'WebSocket 不存在。');
+      if (closing || !ready || request.url !== '/api/events') throw new HttpError(404, 'WebSocket 不存在。');
       checkRequest(request, port, token, true);
       sockets.handleUpgrade(request, socket, head, connection => {
         connection.on('error', () => {});
@@ -203,7 +203,8 @@ export async function startServer(options: ServerOptions) {
       server.listen(port, '127.0.0.1', () => { server.removeListener('error', reject); resolveListen(); });
     });
     port = (server.address() as { port: number }).port;
-    engine.recover();
+    await engine.recover();
+    ready = true;
   } catch (error) {
     server.close();
     await engine.close(true);

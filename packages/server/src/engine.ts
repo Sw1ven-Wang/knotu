@@ -4,6 +4,8 @@ import type { AgentNode, AgentRequest, Cli, Data, Graph, RunState, Token, Transi
 import { buildPrompt, cliIds, makeAdapter } from './runner.js';
 import type { CliAdapter, PromptInput } from './runner.js';
 import { HttpError, Store } from './store.js';
+import { stopRecordedProcess } from './process-tree.js';
+import type { ProcessIdentity } from './process-tree.js';
 import type { DispatchRow, RunRow } from './store.js';
 
 type Plan = { id: string; cli: Cli; body: PromptInput; status: 'running' | 'done' | 'failed' | 'cancelled'; output?: Data; error?: string };
@@ -23,7 +25,13 @@ export class Engine {
     this.adapters = new Map(cliIds.map(id => [id, makeAdapter(id, workspace, timeoutOverride)]));
   }
 
-  recover() { this.store.recover(resume); }
+  async recover() {
+    for (const dispatch of this.store.uncleanProcesses()) {
+      const identity = JSON.parse(dispatch.process_json!) as ProcessIdentity;
+      this.store.recordCleanup(dispatch.id, await stopRecordedProcess(identity));
+    }
+    this.store.recover(resume);
+  }
 
   async detected() {
     const tools = await Promise.all(cliIds.map(async id => [id, (await this.adapters.get(id)!.detect()).installed] as const));
@@ -86,7 +94,10 @@ export class Engine {
       if (this.store.db.prepare("SELECT id FROM runs WHERE workflow_id=? AND status='running'").get(row.workflow_id)) {
         throw new HttpError(409, '此工作流已有运行。');
       }
-      const interrupted = this.store.dispatches(id).filter(dispatch => dispatch.status === 'interrupted');
+      const allDispatches = this.store.dispatches(id);
+      const blocked = allDispatches.find(dispatch => dispatch.cleanup_error && (!retryId || dispatch.id === retryId));
+      if (blocked) throw new HttpError(409, blocked.cleanup_error!);
+      const interrupted = allDispatches.filter(dispatch => dispatch.status === 'interrupted');
       if (retryId) {
         if (!interrupted.some(dispatch => dispatch.id === retryId)) throw new HttpError(409, '此派发不可重试。');
         this.store.db.prepare("UPDATE dispatches SET status='retrying' WHERE id=?").run(retryId);
@@ -179,7 +190,7 @@ export class Engine {
     const dispatch: DispatchRow = this.store.transaction(() => {
       const attempt = Number(this.store.db.prepare('SELECT coalesce(MAX(attempt),0) AS n FROM dispatches WHERE run_id=? AND token_id=?')
         .get(row.id, token.uid)?.n) + 1;
-      const dispatch: DispatchRow = { id: randomUUID(), run_id: row.id, node_key: node.id, token_id: token.uid, status: 'running', attempt };
+      const dispatch: DispatchRow = { id: randomUUID(), run_id: row.id, node_key: node.id, token_id: token.uid, status: 'running', attempt, process_json: null, process_clean: 1, cleanup_error: null };
       this.store.db.prepare("UPDATE dispatches SET status='retried' WHERE run_id=? AND token_id=? AND status='retrying'").run(row.id, token.uid);
       this.store.db.prepare("INSERT INTO dispatches (id,run_id,token_id,node_key,attempt,status,started_at) VALUES (?,?,?,?,?,'running',?)")
         .run(dispatch.id, row.id, token.uid, node.id, attempt, this.store.timestamp());
@@ -250,7 +261,12 @@ export class Engine {
   }
 
   private async execute(cli: Cli, body: PromptInput, signal: AbortSignal, dispatch?: DispatchRow): Promise<Data> {
-    const turn = this.adapters.get(cli)!.startTurn({ prompt: buildPrompt(body), cwd: this.workspace, env: {}, signal, planning: body.planning });
+    const turn = this.adapters.get(cli)!.startTurn({ prompt: buildPrompt(body), cwd: this.workspace, env: {}, signal, planning: body.planning,
+      ...(dispatch ? {
+        onProcess: identity => this.store.recordProcess(dispatch.id, identity),
+        onCleanup: clean => { if (!this.closed) this.store.recordCleanup(dispatch.id, clean); },
+      } : {}),
+    });
     let output: Data | undefined, sequence = 0;
     for await (const event of turn) {
       if (event.kind === 'result') output = event.output;

@@ -13,8 +13,12 @@ async function main() {
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw Error('端口必须是 1 到 65535。');
   const server = await startServer({ workspace: values.workspace, port, maxCli });
   console.log(server.url + '#token=' + server.token);
-  const stop = () => { void server.close(); };
-  process.once('SIGINT', stop);
-  process.once('SIGTERM', stop);
+  let shuttingDown = false;
+  const stop = () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    void server.close().catch(error => { console.error(error.message); process.exitCode = 1; });
+  };
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.on(signal, stop);
 }
 main().catch(error => { console.error(error.message); process.exitCode = 1; });
