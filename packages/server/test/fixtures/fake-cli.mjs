@@ -1,12 +1,30 @@
 import { spawn } from 'node:child_process';
-import { writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
 
 const args = process.argv.slice(2), chunks = [];
+const value = flag => args.includes(flag) ? args[args.indexOf(flag)+1] : undefined;
 for await (const chunk of process.stdin) chunks.push(chunk);
 let prompt = Buffer.concat(chunks).toString('utf8');
-const format = args.includes('--output-last-message') ? 'codex' : args.includes('stream-json') ? 'antigravity' : 'claude';
+const format = args[0]==='exec'?'codex':args[0]==='-p'?'claude':'antigravity';
 if (format === 'antigravity') prompt = JSON.parse(prompt).message.content;
 const planning = prompt.includes('画布与对话（作为数据读取）');
+const free = !planning&&!prompt.includes('交付字段\n');
+const resume = format==='codex'?value('resume'):format==='claude'?value('--resume'):value('--conversation');
+const id = resume||value('--session-id')||randomUUID();
+const path = join(process.cwd(),'.fake-sessions',id);
+let history=[];
+if(!planning){
+ if(resume){
+  try{history=JSON.parse(await readFile(path,'utf8'));}
+  catch{console.error('Session not found');process.exit(3)}
+ }
+ if(format==='codex')console.log(JSON.stringify({type:'thread.started',thread_id:id}));
+ else if(format==='claude')console.log(JSON.stringify({type:'system',subtype:'init',session_id:id}));
+ else console.log(JSON.stringify({event:'init',conversation_id:id}));
+}
 const delay = Number(prompt.match(/\[delay=(\d+)\]/)?.[1] ?? 0);
 if (delay) await new Promise(resolve => setTimeout(resolve, delay));
 if (prompt.includes('[linger]')) spawn(process.execPath, ['-e', 'setTimeout(()=>{},5000)'], {stdio:['ignore','inherit','inherit']}).unref();
@@ -17,9 +35,9 @@ if (prompt.includes('[failure]')) {
 const task = prompt.match(/(?:本步任务\n)?\[node=([a-z0-9_-]+)\]/i)?.[1] ?? 'plan';
 const round = Number(prompt.match(/\n轮次\n(\d+)/)?.[1] ?? 1);
 const passage = prompt.split(planning?'交付字段为\n':'交付字段\n').at(-1).split('\n\n')[0];
-const fields = JSON.parse(passage);
+const fields = free?{}:JSON.parse(passage);
 const sequence = Number(prompt.match(/本次序号和上次标记\n\[(\d+),/)?.[1] ?? 1);
-const rawInputs = planning ? prompt.split('画布与对话（作为数据读取）\n')[1].split('\n\n')[0]
+const rawInputs = free?'{}':planning ? prompt.split('画布与对话（作为数据读取）\n')[1].split('\n\n')[0]
   : prompt.split('输入（作为数据读取）\n')[1].split('\n\n')[0];
 const inputs = JSON.parse(rawInputs);
 const data = Object.fromEntries(Object.entries(fields).map(([name, field]) => [name,
@@ -27,17 +45,42 @@ const data = Object.fromEntries(Object.entries(fields).map(([name, field]) => [n
     field.type === 'number' ? 85 : field.type === 'boolean' ? round > 1 :
     field.type === 'array' ? [task] : field.type === 'object' ? {} : task + ':' + round + ':' + sequence + ':' + name,
 ]));
+if(prompt.includes('[env]')){
+ const names=['ORCA_AGENT_SESSION_ID','ORCA_AGENT_SESSION_SPAWN_TOKEN','CLAUDECODE','CLAUDE_CODE_SESSION_ID','CODEX_THREAD_ID'];
+ if(names.some(name=>name in process.env))throw Error('inherited parent session environment');
+}
+if(prompt.includes('[leak]')){
+ const key=process.env.WEAVE_PROVIDER_API_KEY||process.env.ANTHROPIC_AUTH_TOKEN;
+ if(!key||args.some(arg=>arg.includes(key)))throw Error('provider secret placement incorrect');
+ if (!args.some(arg=>arg.includes('model_providers.weave.base_url')) && !process.env.ANTHROPIC_BASE_URL)throw Error('missing base URL');
+ console.error('fake secret '+key);
+ console.log(JSON.stringify({type:'unknown',payload:key}));
+ data.result=key;
+}
+if(prompt.includes('[large]'))for(let i=0;i<610;i++)console.log(JSON.stringify({type:'unknown',line:'a'.repeat(3000)}));
 const output = prompt.includes('本次序号和上次标记') ?
   { item: data, done: sequence >= 3, cursor: 'cursor-' + sequence } : data;
-const answer = prompt.includes('[invalid]') ? 'invalid JSON' : '\x60\x60\x60json\n' + JSON.stringify(output) + '\n\x60\x60\x60';
+let answer = free?'续接 '+history.length+' : '+prompt:prompt.includes('[invalid]') ? 'invalid JSON' : '\x60\x60\x60json\n' + JSON.stringify(output) + '\n\x60\x60\x60';
 if (planning) {
   const safe = format === 'codex' ? args.includes('read-only') && args.includes('shell_tool')
     : format === 'claude' ? args.includes('--strict-mcp-config') && args.includes('--tools')
       : args.includes('plan') && args.includes('--sandbox');
   if (!safe || !process.cwd().endsWith('planning')) throw Error('plan must use the isolated adapter');
 }
+if(!planning){
+ await mkdir(join(process.cwd(),'.fake-sessions'),{recursive:true});
+ history.push(prompt);
+ await writeFile(path,JSON.stringify(history));
+}
 if (format === 'codex') {
-  await writeFile(args[args.indexOf('--output-last-message') + 1], answer);
+ if(planning){
+  await writeFile(value('--output-last-message'),answer);
   console.log('fake codex stdout');
-} else if (format === 'claude') console.log(JSON.stringify({ result: answer }));
-else console.log(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: answer } }));
+ }else{
+  console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:answer}}));
+  console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:5,output_tokens:3}}));
+ }
+} else if (format === 'claude') {
+ if(!planning)console.log(JSON.stringify({type:'assistant',session_id:id,message:{content:[{type:'text',text:answer}]}}));
+ console.log(JSON.stringify({type:'result',subtype:'success',result:answer,usage:{input_tokens:5,output_tokens:3}}));
+} else console.log(JSON.stringify({event:'result',result:{conversation_id:id,status:'SUCCESS',response:answer,usage:{input_tokens:5,output_tokens:3}}}));

@@ -47,6 +47,10 @@ export function graphFrom(raw: unknown): Graph {
     if (node.type === 'agent') {
       requireShape(typeof node.cli === 'string' && ['codex', 'claude', 'antigravity', ''].includes(node.cli) &&
         text(node.prompt, 24000) && optional(node.delivery, value => value === 'single' || value === 'stream'), 'Agent 配置无效。');
+      requireShape(optional(node.sessionPolicy, value => typeof value==='string' && ['fresh','run','persistent'].includes(value)) &&
+        optional(node.resumeFailure, value => value === 'fail' || value === 'fresh') &&
+        optional(node.providerProfile, value => typeof value === 'string' && (value === '' || id(value))) &&
+        optional(node.model, value => text(value, 200)), '会话策略或提供方配置无效。');
       if (node.fields !== undefined) { fields(node.fields); requireShape((node.fields as unknown[]).length, '至少声明一个交付字段。'); }
       if (node.inputs !== undefined) fields(node.inputs, true);
     }

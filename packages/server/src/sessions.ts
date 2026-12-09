@@ -1,0 +1,85 @@
+import { randomUUID } from 'node:crypto';
+import type { AgentNode, Cli, WeaveEvent } from '@weave/core';
+import { HttpError, Store } from './store.js';
+import type { DispatchRow, RunRow } from './store.js';
+
+type Policy = NonNullable<AgentNode['sessionPolicy']>;
+export type SessionRow = {
+  id: string; node_key: string; workflow_id: string; cli: Cli; cli_session_id: string | null;
+  policy: Policy; status: string; run_id: string;
+};
+const sessionIdPattern = /^[A-Za-z0-9_-]{8,128}$/;
+
+export class Sessions {
+  constructor(private store: Store) {}
+  select(row: RunRow, node: AgentNode): SessionRow | undefined {
+    const policy = node.sessionPolicy ?? 'fresh';
+    if (policy === 'fresh') return;
+    return (policy === 'run'
+      ? this.store.db.prepare("SELECT * FROM agent_sessions WHERE workflow_id=? AND node_key=? AND cli=? AND policy='run' AND run_id=?")
+        .get(row.workflow_id, node.id, node.cli, row.id)
+      : this.store.db.prepare("SELECT * FROM agent_sessions WHERE workflow_id=? AND node_key=? AND cli=? AND policy='persistent'")
+        .get(row.workflow_id, node.id, node.cli)) as SessionRow | undefined;
+  }
+  reserve(row: RunRow, node: AgentNode): SessionRow {
+    const previous = this.select(row, node);
+    if (previous) {
+      if (this.busy(previous.id)) throw new HttpError(409, '此会话正在执行。');
+      this.store.db.prepare("UPDATE agent_sessions SET run_id=?,status='busy' WHERE id=?").run(row.id, previous.id);
+      return { ...previous, run_id: row.id, status: 'busy' };
+    }
+    const session: SessionRow = { id: randomUUID(), node_key: node.id, workflow_id: row.workflow_id,
+      cli: node.cli, cli_session_id: null, policy: node.sessionPolicy ?? 'fresh', status: 'busy', run_id: row.id };
+    this.store.db.prepare("INSERT INTO agent_sessions (id,node_key,workflow_id,cli,policy,status,run_id) VALUES (?,?,?,?,?,'busy',?)")
+      .run(session.id, session.node_key, session.workflow_id, session.cli, session.policy, session.run_id);
+    return session;
+  }
+  busy(id: string): boolean {
+    return Boolean(this.store.db.prepare("SELECT 1 FROM dispatches WHERE session_id=? AND (status='running' OR process_clean=0) LIMIT 1").get(id));
+  }
+  get(id: string): SessionRow {
+    const row = this.store.db.prepare('SELECT * FROM agent_sessions WHERE id=?').get(id) as SessionRow | undefined;
+    if (!row) throw new HttpError(404, '找不到 Agent 会话。');
+    return row;
+  }
+  updateCliId(id: string, cliId: string | null) {
+    if (cliId !== null && !sessionIdPattern.test(cliId)) return;
+    this.store.db.prepare('UPDATE agent_sessions SET cli_session_id=? WHERE id=?').run(cliId, id);
+  }
+  idle(id: string | null) {
+    if (id && !this.busy(id)) this.store.db.prepare("UPDATE agent_sessions SET status='idle' WHERE id=?").run(id);
+  }
+  record(dispatch: DispatchRow, seq: number, event: WeaveEvent) {
+    this.store.db.prepare('INSERT INTO events(session_id,dispatch_id,seq,kind,payload_json,ts) VALUES(?,?,?,?,?,?)')
+      .run(dispatch.session_id, dispatch.id, seq, event.kind, JSON.stringify(event), this.store.timestamp());
+  }
+  sequence(id: string) {
+    return Number(this.store.db.prepare('SELECT coalesce(MAX(seq),0) AS seq FROM events WHERE dispatch_id=?').get(id)?.seq);
+  }
+  terminal(session: SessionRow) {
+    if (!session.cli_session_id || !sessionIdPattern.test(session.cli_session_id)) return null;
+    return (session.cli === 'codex' ? 'codex resume ' : session.cli === 'claude' ? 'claude --resume ' : 'agy --conversation ') + session.cli_session_id;
+  }
+  canTakeOver(session: SessionRow): boolean {
+    return Boolean(this.terminal(session) && !this.busy(session.id) && this.store.run(session.run_id).status !== 'running' &&
+      !this.store.db.prepare("SELECT 1 FROM dispatches WHERE run_id=? AND (status='running' OR process_clean=0) LIMIT 1").get(session.run_id));
+  }
+  list(workflowId: string, nodeId: string) {
+    this.store.workflow(workflowId);
+    const rows = this.store.db.prepare('SELECT * FROM agent_sessions WHERE workflow_id=? AND node_key=? ORDER BY rowid DESC LIMIT 50')
+      .all(workflowId, nodeId) as SessionRow[];
+    return rows.map(row => {
+      const busy = this.busy(row.id), canTakeOver = this.canTakeOver(row);
+      return { ...row, busy, canTakeOver, terminal: canTakeOver ? this.terminal(row) : null };
+    });
+  }
+  turns(session: SessionRow) {
+    const rows = this.store.db.prepare('SELECT id,run_id,attempt,status,turn_kind,started_at,ended_at FROM dispatches WHERE session_id=? ORDER BY rowid DESC LIMIT 100')
+      .all(session.id).reverse();
+    return rows;
+  }
+  events(id: string, after: number) {
+    return this.store.db.prepare('SELECT seq,payload_json AS payload FROM events WHERE dispatch_id=? AND seq>? ORDER BY seq LIMIT 500')
+      .all(id, after).map(row => ({ seq: row.seq, event: JSON.parse(String(row.payload)) as WeaveEvent }));
+  }
+}

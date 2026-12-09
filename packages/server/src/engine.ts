@@ -1,8 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { commit, createRun, fail, getNode, reserveDispatches, prepare, resume, schema, summarize, validateGraph } from '@weave/core';
 import type { AgentNode, AgentRequest, Cli, Data, Graph, RunState, Token, Transition } from '@weave/core';
-import { buildPrompt, cliIds, makeAdapter } from './runner.js';
+import { buildPrompt, cliCapabilities, cliIds, makeAdapter } from './runner.js';
 import type { CliAdapter, PromptInput } from './runner.js';
+import { Providers } from './providers.js';
+import { Sessions } from './sessions.js';
+import type { SessionRow } from './sessions.js';
+import type { WeaveEvent } from '@weave/core';
 import { HttpError, Store } from './store.js';
 import { stopRecordedProcess } from './process-tree.js';
 import type { ProcessIdentity } from './process-tree.js';
@@ -13,6 +17,7 @@ type Active = { controller: AbortController; done: Promise<void> };
 export type Publish = (event: Record<string, unknown>) => void;
 
 export class Engine {
+  readonly sessions: Sessions;
   private readonly adapters: Map<Cli, CliAdapter>;
   private readonly active = new Map<string, Active>();
   private readonly plans = new Map<string, Plan>();
@@ -20,9 +25,11 @@ export class Engine {
   private scheduled = false;
   private lastLaunch: 'work' | 'plan' = 'work';
   private closed = false;
+  private crashing = false;
 
   constructor(readonly store: Store, readonly workspace: string, readonly maxCli: number,
-    private readonly publish: Publish, timeoutOverride?: number) {
+    private readonly publish: Publish, readonly providers: Providers, timeoutOverride?: number) {
+    this.sessions = new Sessions(store);
     this.adapters = new Map(cliIds.map(id => [id, makeAdapter(id, workspace, timeoutOverride)]));
   }
 
@@ -32,7 +39,10 @@ export class Engine {
       this.store.recordCleanup(dispatch.id, await stopRecordedProcess(identity));
     }
     this.store.recover(resume);
+    for (const row of this.store.db.prepare("SELECT id FROM agent_sessions WHERE status='busy'").all())this.sessions.idle(String(row.id));
   }
+
+  capabilities() { return Object.fromEntries(cliIds.map(id=>[id,cliCapabilities(id)])); }
 
   async detected() {
     const tools = await Promise.all(cliIds.map(async id => [id, (await this.adapters.get(id)!.detect()).installed] as const));
@@ -45,11 +55,17 @@ export class Engine {
     return { id, workflowId: row.workflow_id, versionId: row.workflow_version_id, status: row.status,
       revision: row.revision, reason: row.reason, failedNode: state.failedNode, count: state.count, goal: state.goal, material: state.material,
       outputs: state.outputs, missing: summarize(this.store.version(row.workflow_version_id), state).missing,
-      active: dispatches.filter(dispatch => dispatch.status === 'running').map(dispatch => dispatch.node_key),
-      interrupted: dispatches.filter(dispatch => dispatch.status === 'interrupted'), records: this.store.logs(id) };
+      active: dispatches.filter(dispatch => dispatch.status === 'running' && dispatch.turn_kind === 'workflow').map(dispatch => dispatch.node_key),
+      interrupted: dispatches.filter(dispatch => dispatch.status === 'interrupted' && dispatch.turn_kind === 'workflow'), records: this.store.logs(id) };
+  }
+
+  private assertProcessSafety() {
+    const blocked = this.store.db.prepare('SELECT cleanup_error FROM dispatches WHERE cleanup_error IS NOT NULL LIMIT 1').get();
+    if (blocked) throw new HttpError(409,String(blocked.cleanup_error));
   }
 
   start(workflowId: string) {
+    this.assertProcessSafety();
     const id = randomUUID();
     this.store.transaction(() => {
       const version = this.store.workflow(workflowId), graph = this.store.version(version.version_id);
@@ -59,9 +75,7 @@ export class Engine {
       if (graph.nodes.some(node => node.type === 'agent' && (!cliIds.includes(node.cli) || !node.prompt.trim()))) {
         throw new HttpError(422, '请为每个 Agent 选择 CLI 并填写任务。');
       }
-      if (this.store.db.prepare("SELECT id FROM runs WHERE workflow_id=? AND status='running'").get(workflowId)) {
-        throw new HttpError(409, '此工作流正在运行。');
-      }
+      for (const node of graph.nodes) if (node.type === 'agent' && node.providerProfile) this.providers.load(node.providerProfile,node.cli);
       const state = createRun(graph);
       this.store.db.prepare("INSERT INTO runs (id,workflow_id,workflow_version_id,status,state_json,started_at) VALUES (?,?,?,'running',?,?)")
         .run(id, workflowId, version.version_id, JSON.stringify(state), this.store.timestamp());
@@ -89,16 +103,14 @@ export class Engine {
   }
 
   continue(id: string, retryId?: string, limit?: number) {
+    this.assertProcessSafety();
     this.store.transaction(() => {
       const row = this.store.run(id);
       if (row.status !== 'paused') throw new HttpError(409, '只有暂停的运行可以继续。');
-      if (this.store.db.prepare("SELECT id FROM runs WHERE workflow_id=? AND status='running'").get(row.workflow_id)) {
-        throw new HttpError(409, '此工作流已有运行。');
-      }
       const allDispatches = this.store.dispatches(id);
       const blocked = allDispatches.find(dispatch => dispatch.cleanup_error && (!retryId || dispatch.id === retryId));
       if (blocked) throw new HttpError(409, blocked.cleanup_error!);
-      const interrupted = allDispatches.filter(dispatch => dispatch.status === 'interrupted');
+      const interrupted = allDispatches.filter(dispatch => dispatch.status === 'interrupted' && dispatch.turn_kind === 'workflow');
       if (retryId) {
         if (!interrupted.some(dispatch => dispatch.id === retryId)) throw new HttpError(409, '此派发不可重试。');
         this.store.db.prepare("UPDATE dispatches SET status='retrying' WHERE id=?").run(retryId);
@@ -154,11 +166,17 @@ export class Engine {
     const row = this.store.run(id);
     if (row.status !== 'running') return false;
     const graph = this.runGraph(row), state = this.store.state(row);
-    const blocked = new Set(this.store.dispatches(id).filter(dispatch => dispatch.status === 'interrupted').map(dispatch => dispatch.token_id));
+    const blocked = new Set(this.store.dispatches(id).filter(dispatch => dispatch.status === 'interrupted' && dispatch.turn_kind === 'workflow').map(dispatch => dispatch.token_id));
     // Apply core's queue ordering and reservations, then take the first eligible slot.
     const eligible = { ...state, queue: state.queue.filter(token => !blocked.has(token.uid)) };
     const { tokens: candidates } = reserveDispatches(graph, eligible);
-    const token = candidates.find(token => getNode(graph, token.id).type !== 'agent' || this.active.size < this.maxCli);
+    const token = candidates.find(token => {
+      const node = getNode(graph, token.id);
+      if (node.type !== 'agent') return true;
+      if (this.active.size >= this.maxCli) return false;
+      const session = this.sessions.select(row, node);
+      return !session || !this.sessions.busy(session.id);
+    });
     if (token) {
       this.reserve(row, graph, state, token);
       return true;
@@ -197,10 +215,12 @@ export class Engine {
     const dispatch: DispatchRow = this.store.transaction(() => {
       const attempt = Number(this.store.db.prepare('SELECT coalesce(MAX(attempt),0) AS n FROM dispatches WHERE run_id=? AND token_id=?')
         .get(row.id, token.uid)?.n) + 1;
-      const dispatch: DispatchRow = { id: randomUUID(), run_id: row.id, node_key: node.id, token_id: token.uid, status: 'running', attempt, process_json: null, process_clean: 1, cleanup_error: null };
+      const session = this.sessions.reserve(row,node);
+      const dispatch: DispatchRow = { id: randomUUID(), run_id: row.id, node_key: node.id, token_id: token.uid, status: 'running',
+        attempt, session_id: session.id, turn_kind: 'workflow', process_json: null, process_clean: 1, cleanup_error: null };
       this.store.db.prepare("UPDATE dispatches SET status='retried' WHERE run_id=? AND token_id=? AND status='retrying'").run(row.id, token.uid);
-      this.store.db.prepare("INSERT INTO dispatches (id,run_id,token_id,node_key,attempt,status,started_at) VALUES (?,?,?,?,?,'running',?)")
-        .run(dispatch.id, row.id, token.uid, node.id, attempt, this.store.timestamp());
+      this.store.db.prepare("INSERT INTO dispatches (id,run_id,token_id,node_key,attempt,status,started_at,session_id) VALUES (?,?,?,?,?,'running',?,?)")
+        .run(dispatch.id, row.id, token.uid, node.id, attempt, this.store.timestamp(),session.id);
       this.store.writeRun(row.id, reserved, 'running');
       return dispatch;
     });
@@ -235,7 +255,7 @@ export class Engine {
     if (this.closed) return false;
     const outcome = this.store.transaction(() => {
       const dispatch = this.store.dispatch(id);
-      if (!dispatch || dispatch.status !== 'running') return null;
+      if (!dispatch || dispatch.status !== 'running' || dispatch.turn_kind !== 'workflow') return null;
       const row = this.store.run(dispatch.run_id);
       if (row.status !== 'running') return null;
       const state = this.store.state(row), graph = this.runGraph(row);
@@ -248,6 +268,7 @@ export class Engine {
       if (!transition.applied) return null;
       this.store.db.prepare('UPDATE dispatches SET status=?,ended_at=? WHERE id=?').run(status, this.store.timestamp(), id);
       this.apply(row.id, graph, transition);
+      this.sessions.idle(dispatch.session_id);
       return { dispatch, status };
     });
     if (!outcome) return false;
@@ -268,25 +289,82 @@ export class Engine {
     }
   }
 
-  private async execute(cli: Cli, body: PromptInput, signal: AbortSignal, dispatch?: DispatchRow): Promise<Data> {
-    const turn = this.adapters.get(cli)!.startTurn({ prompt: buildPrompt(body), cwd: this.workspace, env: {}, signal, planning: body.planning,
+  private emitTurnEvent(dispatch: DispatchRow, seq: number, event: WeaveEvent) {
+    this.sessions.record(dispatch, seq, event);
+    this.publish({ type: 'output', runId: dispatch.run_id, dispatchId: dispatch.id, sessionId: dispatch.session_id, seq, event });
+  }
+
+  private async execute(cli: Cli, body: PromptInput, signal: AbortSignal, dispatch?: DispatchRow,
+    node?: AgentNode, freeText?: string): Promise<Data> {
+    const session = dispatch?.session_id ? this.sessions.get(dispatch.session_id) : undefined;
+    const profile = node?.providerProfile ? this.providers.load(node.providerProfile, cli) : undefined;
+    const turn = this.adapters.get(cli)!.startTurn({ prompt: freeText ?? buildPrompt(body),
+      cwd: this.workspace, env: {}, signal, planning: body.planning, model: node?.model, profile,
+      sessionId: session?.cli_session_id ?? undefined, structured: freeText === undefined,
       ...(dispatch ? {
         onProcess: identity => this.store.recordProcess(dispatch.id, identity),
-        onCleanup: clean => { if (!this.closed) this.store.recordCleanup(dispatch.id, clean); },
+        onCleanup: clean => {
+          if (!this.crashing) {
+            this.store.recordCleanup(dispatch.id, clean);
+            this.sessions.idle(dispatch.session_id);
+          }
+        },
       } : {}),
     });
-    let output: Data | undefined, sequence = 0;
+    let output: Data | undefined, sequence = dispatch ? this.sessions.sequence(dispatch.id) : 0, bytes = 0, truncated = false;
     for await (const event of turn) {
-      if (event.kind === 'result') output = event.output;
-      else if (!this.closed && !signal.aborted && dispatch && sequence < 4000) {
-        const seq = ++sequence;
-        this.store.db.prepare('INSERT INTO events (dispatch_id,seq,kind,payload_json,ts) VALUES (?,?,?,?,?)')
-          .run(dispatch.id, seq, event.kind, JSON.stringify({ text: event.text }), this.store.timestamp());
-        this.publish({ type: 'output', runId: dispatch.run_id, dispatchId: dispatch.id, seq, event });
+      if (event.kind === 'result') { output = event.output; continue; }
+      if (this.closed || signal.aborted || !dispatch) continue;
+      if (event.kind === 'session' && dispatch.session_id) this.sessions.updateCliId(dispatch.session_id,event.cliSessionId);
+      const serialized = JSON.stringify(event), size = Buffer.byteLength(serialized);
+      if (bytes + size > 512 * 1024 || sequence >= 500) {
+        if (!truncated) this.emitTurnEvent(dispatch,++sequence,{kind:'truncated',text:'本回合事件已达到记录上限。'});
+        truncated = true;
+        if(event.kind==='turn_end')this.emitTurnEvent(dispatch,++sequence,event);
+        continue;
       }
+      bytes += Math.min(size, 16384);
+      this.emitTurnEvent(dispatch,++sequence,size<=16384?event:{
+        kind:'truncated',text:'单条 '+event.kind+' 事件过长：'+serialized.slice(0,4000),
+      });
     }
     if (!output) throw Error('CLI 未返回结果。');
     return output;
+  }
+
+  async takeover(id: string, prompt: string) {
+    this.assertProcessSafety();
+    if (!prompt.trim() || prompt.length > 24000) throw new HttpError(400,'请输入有效的对话内容。');
+    if (this.active.size >= this.maxCli) throw new HttpError(409,'本机 CLI 并发槽位已满，请稍后继续。');
+    const { dispatch, node } = this.store.transaction(() => {
+      const session = this.sessions.get(id);
+      if (!this.sessions.canTakeOver(session)) throw new HttpError(409,'任务执行中不可接管，或此会话尚无可恢复的 CLI ID。');
+      const row = this.store.run(session.run_id), graph = this.runGraph(row), node = getNode(graph,session.node_key);
+      if (node.type!=='agent') throw new HttpError(409,'此节点没有可恢复的 Agent。');
+      const dispatch: DispatchRow = { id:randomUUID(), run_id:row.id, token_id:randomUUID(), node_key:node.id,
+        session_id:session.id, attempt:1, status:'running', turn_kind:'takeover', process_json:null,process_clean:1,cleanup_error:null };
+      this.store.db.prepare("INSERT INTO dispatches (id,run_id,token_id,node_key,session_id,attempt,status,started_at,turn_kind) VALUES (?,?,?,?,?,1,'running',?,'takeover')")
+        .run(dispatch.id,row.id,dispatch.token_id,node.id,session.id,this.store.timestamp());
+      this.store.db.prepare("UPDATE agent_sessions SET status='busy' WHERE id=?").run(session.id);
+      return {dispatch,node};
+    });
+    this.dispatchEvent(dispatch,'running');
+    this.track(dispatch.id,async signal=>{
+      let status: DispatchRow['status']='done';
+      try{await this.execute(node.cli,{task:prompt,fields:[],inputs:{},round:1},signal,dispatch,node,prompt)}
+      catch(error){
+        status='failed';
+        if(!this.closed)this.emitTurnEvent(dispatch,this.sessions.sequence(dispatch.id)+1,{kind:'error',text:message(error)});
+      }
+      if(this.closed)return;
+      this.store.transaction(()=>{
+        this.store.db.prepare("UPDATE dispatches SET status=?,ended_at=? WHERE id=? AND status='running'")
+          .run(status,this.store.timestamp(),dispatch.id);
+        this.sessions.idle(dispatch.session_id);
+      });
+      this.dispatchEvent(dispatch,status);
+    },error=>this.publish({type:'error',runId:dispatch.run_id,message:message(error)}));
+    return dispatch;
   }
 
   private track(id: string, operation: (signal: AbortSignal) => Promise<void>, onError: (error: unknown) => void) {
@@ -302,8 +380,19 @@ export class Engine {
     this.track(dispatch.id, async signal => {
       let result: { output: Data } | { error: string };
       try {
-        result = { output: await this.execute(node.cli, { task: node.prompt, fields: schema(node), ...request,
-          stream: node.delivery === 'stream' }, signal, dispatch) };
+        const body = { task: node.prompt, fields: schema(node), ...request, stream: node.delivery === 'stream' };
+        const existing = this.sessions.get(dispatch.session_id!).cli_session_id;
+        let output: Data;
+        try { output = await this.execute(node.cli,body,signal,dispatch,node); }
+        catch (error) {
+          const reason=message(error);
+          if (!this.closed) this.emitTurnEvent(dispatch,this.sessions.sequence(dispatch.id)+1,{kind:'error',text:reason});
+          if (!existing || signal.aborted || node.resumeFailure !== 'fresh' ||
+            !/session.*not found|no conversation found|thread.*not found|no session found|找不到.*会话/i.test(reason)) throw error;
+          this.sessions.updateCliId(dispatch.session_id!,null);
+          output = await this.execute(node.cli,body,signal,dispatch,node);
+        }
+        result = { output };
       } catch (error) { result = { error: message(error) }; }
       this.complete(dispatch.id, result);
     }, error => this.publish({ type: 'error', runId: dispatch.run_id, message: message(error) }));
@@ -348,6 +437,7 @@ export class Engine {
   }
 
   async close(crash = false) {
+    this.crashing = crash;
     if (!crash) for (const id of this.store.runningIds()) this.pause(id);
     this.closed = true;
     for (const active of this.active.values()) active.controller.abort();

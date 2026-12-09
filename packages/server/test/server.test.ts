@@ -120,14 +120,14 @@ function direct(fixture: Graph) {
 }
 
 test('creates and reopens the versioned SQLite schema with all architecture tables', () => {
-  expect(app.store.db.prepare('PRAGMA user_version').get()?.user_version).toBe(2);
+  expect(app.store.db.prepare('PRAGMA user_version').get()?.user_version).toBe(3);
   expect(app.store.db.prepare('PRAGMA foreign_keys').get()?.foreign_keys).toBe(1);
   expect(app.store.db.prepare('PRAGMA journal_mode').get()?.journal_mode).toBe('wal');
   const tables = app.store.db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(row => row.name);
   expect(tables).toEqual(expect.arrayContaining(['workflows','workflow_versions','provider_profiles','agent_sessions','runs','dispatches',
     'events','submissions','delegations','mailbox','discussions','orchestration_log']));
   const second = new Store(join(directory, 'weave.sqlite'));
-  expect(second.db.prepare('PRAGMA user_version').get()?.user_version).toBe(2);
+  expect(second.db.prepare('PRAGMA user_version').get()?.user_version).toBe(3);
   second.db.close();
 });
 
@@ -343,4 +343,97 @@ test('admits queued planning before the tail of a long workflow', async () => {
   await api('plans','POST',{id:plan,cli:'codex',task:'[delay=20]',round:1,inputs:{code:'fair'},fields:[{name:'reply',type:'string'}]},202);
   await vi.waitFor(async()=>expect(await api('jobs/'+plan)).toMatchObject({status:'done'}),{timeout:3500,interval:20});
   expect((await api('runs/'+run.id)).status).toBe('running');
+});
+
+test.each([['fresh',3],['run',1],['persistent',1]] as const)('streaming uses %s session policy', async (sessionPolicy,count) => {
+  await connect();
+  const fixture = linear('会话策略',agent('a','antigravity',{delivery:'stream',sessionPolicy}));
+  const {id}=await api('workflows','POST',{graph:fixture},201);
+  const run=await api('workflows/'+id+'/runs','POST',undefined,201);
+  await event(update=>update.type==='run'&&update.run.id===run.id&&update.run.status==='done');
+  const sessions=await api('workflows/'+id+'/sessions/a');
+  expect(sessions).toHaveLength(count);
+  expect(sessions.every((item:{cli_session_id:string})=>Boolean(item.cli_session_id))).toBe(true);
+  const dispatches=await api('runs/'+run.id+'/dispatches');
+  expect(new Set(dispatches.map((item:{session_id:string})=>item.session_id)).size).toBe(count);
+  expect(messages.some(update=>update.type==='output'&&update.event.kind==='usage')).toBe(true);
+});
+
+test('serializes a persistent session across overlapping runs and isolates takeover from the workflow', async () => {
+  await connect();
+  const fixture=linear('持久会话',agent('a','codex',{prompt:'[node=a] [delay=250]',sessionPolicy:'persistent'}));
+  const {id}=await api('workflows','POST',{graph:fixture},201);
+  const first=await api('workflows/'+id+'/runs','POST',undefined,201);
+  const started=await event(update=>update.type==='dispatch'&&update.dispatch.run_id===first.id&&update.dispatch.status==='running');
+  const session=started.dispatch.session_id;
+  await event(update=>update.type==='output'&&update.sessionId===session&&update.event.kind==='session');
+  await api('sessions/'+session+'/takeover','POST',{prompt:'during execution'},409);
+  const second=await api('workflows/'+id+'/runs','POST',undefined,201);
+  await event(update=>update.type==='run'&&update.run.id===second.id&&update.run.status==='done');
+  const firstDone=messages.findIndex(update=>update.type==='dispatch'&&update.dispatch.run_id===first.id&&update.dispatch.status==='done');
+  const secondStarted=messages.findIndex(update=>update.type==='dispatch'&&update.dispatch.run_id===second.id&&update.dispatch.status==='running');
+  expect(firstDone).toBeGreaterThanOrEqual(0);
+  expect(secondStarted).toBeGreaterThan(firstDone);
+  const sessions=await api('workflows/'+id+'/sessions/a');
+  expect(sessions).toHaveLength(1);
+  expect(sessions[0]).toMatchObject({id:session,canTakeOver:true,terminal:expect.stringMatching(/^codex resume /)});
+  const before=await api('runs/'+second.id);
+  const takeover=await api('sessions/'+session+'/takeover','POST',{prompt:'follow-up'},202);
+  await event(update=>update.type==='dispatch'&&update.dispatch.id===takeover.id&&update.dispatch.status==='done');
+  const events=await api('dispatches/'+takeover.id+'/events');
+  expect(events.some(({event}:{event:{kind:string;text?:string}})=>event.kind==='message'&&event.text?.includes('续接 2'))).toBe(true);
+  expect((await api('runs/'+second.id)).outputs).toEqual(before.outputs);
+  expect((await api('runs/'+second.id)).revision).toBe(before.revision);
+});
+
+test.each(['fail','fresh'] as const)('handles missing CLI sessions with the %s policy', async resumeFailure => {
+  await connect();
+  const fixture=linear('续接失败',agent('a','claude',{sessionPolicy:'persistent',resumeFailure}));
+  const {id}=await api('workflows','POST',{graph:fixture},201);
+  const first=await api('workflows/'+id+'/runs','POST',undefined,201);
+  await event(update=>update.type==='run'&&update.run.id===first.id&&update.run.status==='done');
+  const [session]=await api('workflows/'+id+'/sessions/a');
+  await rm(join(directory,'.fake-sessions',session.cli_session_id));
+  const second=await api('workflows/'+id+'/runs','POST',undefined,201);
+  await event(update=>update.type==='run'&&update.run.id===second.id&&update.run.status===(resumeFailure==='fail'?'paused':'done'));
+  const [dispatch]=await api('runs/'+second.id+'/dispatches');
+  const records=await api('dispatches/'+dispatch.id+'/events');
+  expect(records.some(({event}:{event:{kind:string;text?:string}})=>event.kind==='error'&&event.text?.includes('Session not found'))).toBe(true);
+  const [updated]=await api('workflows/'+id+'/sessions/a');
+  if(resumeFailure==='fresh')expect(updated.cli_session_id).not.toBe(session.cli_session_id);
+});
+
+test.each([['codex','openai'],['claude','anthropic']] as const)('injects %s credentials only into the scrubbed child environment', async (cli,kind) => {
+  await connect();
+  for(const key of ['ORCA_AGENT_SESSION_ID','ORCA_AGENT_SESSION_SPAWN_TOKEN','CLAUDECODE','CLAUDE_CODE_SESSION_ID','CODEX_THREAD_ID']){
+    vi.stubEnv(key,'parent-session-marker');
+  }
+  const secret='random-test-secret-do-not-persist-in-events';
+  const profile=await api('providers','POST',{name:'测试端点',kind,baseUrl:'http://127.0.0.1:15555/v1',model:'fixture',secret},201);
+  expect(profile).toMatchObject({hasSecret:true});
+  expect(JSON.stringify(await api('providers'))).not.toContain(secret);
+  const row=app.store.db.prepare('SELECT secret_ref FROM provider_profiles WHERE id=?').get(profile.id);
+  if(process.platform!=='win32')expect((await stat(join(directory,'weave.sqlite.secrets',String(row?.secret_ref)))).mode&0o777).toBe(0o600);
+  const fixture=linear('密钥',agent('a',cli,{prompt:'[node=a] [env] [leak]',providerProfile:profile.id}));
+  const {id}=await api('workflows','POST',{graph:fixture},201);
+  const run=await api('workflows/'+id+'/runs','POST',undefined,201);
+  const done=await event(update=>update.type==='run'&&update.run.id===run.id&&update.run.status==='done');
+  expect(done.run.outputs).toEqual(['[已隐藏]']);
+  const [dispatch]=await api('runs/'+run.id+'/dispatches');
+  expect(JSON.stringify(await api('dispatches/'+dispatch.id+'/events'))).not.toContain(secret);
+  expect(JSON.stringify(await api('runs/'+run.id+'/logs'))).not.toContain(secret);
+  expect(JSON.stringify(messages)).not.toContain(secret);
+  await api('providers/'+profile.id,'DELETE');
+});
+
+test('bounds normalized event history and emits an explicit truncation event', async ()=>{
+  await connect();
+  const {id}=await api('workflows','POST',{graph:linear('截断',agent('a','codex',{prompt:'[node=a] [large]'}))},201);
+  const run=await api('workflows/'+id+'/runs','POST',undefined,201);
+  await event(update=>update.type==='run'&&update.run.id===run.id&&update.run.status==='done');
+  const [dispatch]=await api('runs/'+run.id+'/dispatches');
+  const events=await api('dispatches/'+dispatch.id+'/events');
+  expect(events.some(({event}:{event:{kind:string}})=>event.kind==='truncated')).toBe(true);
+  expect(events.some(({event}:{event:{kind:string}})=>event.kind==='raw')).toBe(true);
+  expect(Buffer.byteLength(JSON.stringify(events))).toBeLessThan(600*1024);
 });

@@ -8,7 +8,7 @@ import type { Graph, RunLog, RunState } from '@weave/core';
 export type RunStatus = 'running' | 'paused' | 'done';
 export type RunRow = { id: string; workflow_id: string; workflow_version_id: string; status: RunStatus; state_json: string; reason: string | null; revision: number };
 export type DispatchRow = {
-  id: string; run_id: string; token_id: string; node_key: string; attempt: number;
+  id: string; run_id: string; token_id: string; node_key: string; attempt: number; session_id: string | null; turn_kind: 'workflow' | 'takeover';
   process_json: string | null; process_clean: number; cleanup_error: string | null;
   status: 'running' | 'interrupted' | 'retrying' | 'retried' | 'cancelled' | 'done' | 'failed';
 };
@@ -64,7 +64,7 @@ export class Store {
     try {
       this.db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
       const version = Number(this.db.prepare('PRAGMA user_version').get()?.user_version);
-      if (version > 2) throw Error('此工作区数据库需要更新版本的 Weave。');
+      if (version > 3) throw Error('此工作区数据库需要更新版本的 Weave。');
       if (version === 0) this.transaction(() => this.db.exec(
         'CREATE TABLE workflows (id TEXT PRIMARY KEY, name TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);' +
         'CREATE TABLE workflow_versions (id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE, graph_json TEXT NOT NULL, created_at TEXT NOT NULL);' +
@@ -90,6 +90,13 @@ export class Store {
         "ALTER TABLE dispatches ADD COLUMN cleanup_error TEXT;" +
         "UPDATE dispatches SET cleanup_error='旧版本未记录 CLI 进程身份，无法确认进程已停止。' WHERE status='running';" +
         "PRAGMA user_version=2;"
+      ));
+      if (version < 3) this.transaction(() => this.db.exec(
+        "ALTER TABLE dispatches ADD COLUMN turn_kind TEXT NOT NULL DEFAULT 'workflow';" +
+        "CREATE INDEX IF NOT EXISTS dispatches_by_session ON dispatches(session_id);" +
+        "CREATE UNIQUE INDEX IF NOT EXISTS session_per_run ON agent_sessions(workflow_id,node_key,cli,run_id) WHERE policy='run';" +
+        "CREATE UNIQUE INDEX IF NOT EXISTS session_persistent ON agent_sessions(workflow_id,node_key,cli) WHERE policy='persistent';" +
+        "PRAGMA user_version=3;"
       ));
     } catch (error) { this.db.close(); throw error; }
   }
@@ -133,7 +140,8 @@ export class Store {
   remove(id: string) {
     this.transaction(() => {
       this.workflow(id);
-      if (this.db.prepare("SELECT id FROM runs WHERE workflow_id=? AND status='running'").get(id)) throw new HttpError(409, '请先暂停运行。');
+      if (this.db.prepare("SELECT id FROM runs WHERE workflow_id=? AND status='running'").get(id) ||
+        this.db.prepare("SELECT 1 FROM dispatches d JOIN runs r ON d.run_id=r.id WHERE r.workflow_id=? AND (d.status='running' OR d.process_clean=0)").get(id)) throw new HttpError(409, '请先暂停运行。');
       this.db.prepare('DELETE FROM workflows WHERE id=?').run(id);
     });
   }

@@ -9,6 +9,7 @@ export type AgentNode = NodeBase & {
   type: 'agent'; cli: Cli; prompt: string; fields?: Field[]; inputs?: Input[];
   delivery?: 'single' | 'stream'; providerProfile?: string; model?: string;
   sessionPolicy?: 'fresh' | 'run' | 'persistent'; shareContext?: 'none' | 'summary';
+  resumeFailure?: 'fail' | 'fresh';
   workspace?: 'shared' | 'worktree';
 };
 export type ControlNode = NodeBase & (
@@ -58,3 +59,15 @@ export type AgentRequest = { round: number; inputs: Data; sequence?: number; cur
 export type RunLog = { title: string; output: string; nodeId?: string; round?: number;
   routes?: { id: string; taken: boolean; condition: string }[] };
 export type Issue = { code: string; message: string; nodeId?: string; edgeId?: string };
+
+export type WeaveEvent =
+  | { kind: 'session'; cliSessionId: string }
+  | { kind: 'message' | 'reasoning' | 'error' | 'stdout' | 'stderr' | 'truncated'; text: string }
+  | { kind: 'tool_call'; name: string; id?: string; input: Json }
+  | { kind: 'tool_result'; id: string; output: Json }
+  | { kind: 'command'; command: string; output?: string; exitCode?: number }
+  | { kind: 'file_change'; changes: Json }
+  | { kind: 'usage'; input?: number; output?: number; cached?: number }
+  | { kind: 'turn_end'; ok: boolean }
+  | { kind: 'raw'; value: Json }
+  | { kind: 'result'; output: Data };

@@ -7,17 +7,23 @@ import { fileURLToPath } from 'node:url';
 import { identifyProcess, stopRecordedProcess } from './process-tree.js';
 import type { ProcessIdentity } from './process-tree.js';
 import { StringDecoder } from 'node:string_decoder';
-import type { Cli, Data, Field } from '@weave/core';
+import type { Cli, Data, Field, WeaveEvent } from '@weave/core';
+import { randomUUID } from 'node:crypto';
+import { cliEnvironment, redactSecrets } from './cli-environment.js';
+import { normalizeEvent } from './cli-events.js';
+import { providerLaunch } from './providers.js';
+import type { ProviderConfig } from './providers.js';
+export type { WeaveEvent } from '@weave/core';
 
 export const commands = { codex: 'codex', claude: 'claude', antigravity: 'agy' } as const;
 export const cliIds = Object.keys(commands) as Cli[];
+export const cliCapabilities = (cli: Cli) => ({ resume: true, mcp: false, streamJson: true, providerOverride: cli !== 'antigravity' });
 const labels = { codex: 'Codex CLI', claude: 'Claude Code', antigravity: 'Antigravity' };
 const resultLimit = 2 * 1024 * 1024, outputLimit = 16 * resultLimit;
 
-export type WeaveEvent = { kind: 'stdout' | 'stderr'; text: string } | { kind: 'result'; output: Data };
 export type TurnOptions = {
-  sessionId?: string; prompt: string; cwd: string; env: Record<string, string>;
-  mcp?: { command: string; args: string[] }; profile?: { id: string }; model?: string;
+  sessionId?: string; prompt: string; cwd: string; env: NodeJS.ProcessEnv;
+  mcp?: { command: string; args: string[] }; profile?: ProviderConfig; model?: string; structured?: boolean;
   signal: AbortSignal; planning?: boolean; onProcess?: (identity: ProcessIdentity) => void; onCleanup?: (clean: boolean) => void;
 };
 export interface CliAdapter {
@@ -61,19 +67,24 @@ function file(path: string): boolean {
   try { return statSync(path).isFile(); } catch { return false; }
 }
 
-export function invocation(id: Cli, prompt: string, output: string, planning = false) {
+export function invocation(id: Cli, prompt: string, output: string, planning = false,
+  sessionId?: string, modelArgs: string[] = []) {
   if (id === 'codex') {
     const limits = planning ? ['--sandbox', 'read-only', '--ephemeral', '--disable', 'shell_tool', '-c', 'mcp_servers={}',
       '-c', 'web_search="disabled"', '--disable', 'apps', '--disable', 'plugins'] : [];
-    return { args: ['exec', ...limits, '--skip-git-repo-check', '--color', 'never', '--output-last-message', output, '-'], input: prompt };
+    const base = planning ? [...limits, '--color', 'never', '--output-last-message', output]
+      : sessionId ? ['--json'] : ['--json', '--color', 'never'];
+    return { args: ['exec', ...(sessionId ? ['resume', sessionId] : []), ...base, ...modelArgs, '--skip-git-repo-check', '-'], input: prompt };
   }
   if (id === 'claude') {
     const limits = planning ? ['--tools', '', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
       '--no-session-persistence', '--settings', '{"disableAllHooks":true}'] : [];
-    return { args: ['-p', ...limits, '--input-format', 'text', '--output-format', 'json'], input: prompt };
+    const mode = planning ? ['--output-format', 'json'] : ['--output-format', 'stream-json', '--verbose',
+      ...(sessionId ? ['--resume', sessionId] : ['--session-id', randomUUID()])];
+    return { args: ['-p', ...limits, ...mode, ...modelArgs, '--input-format', 'text'], input: prompt };
   }
   const limits = planning ? ['--mode', 'plan', '--sandbox', '--disable-slash-commands'] : [];
-  return { args: [...limits, '--input-format', 'stream-json', '--output-format', 'stream-json'],
+  return { args: [...limits, ...(sessionId ? ['--conversation', sessionId] : []), ...modelArgs, '--input-format', 'stream-json', '--output-format', 'stream-json'],
     input: JSON.stringify({ event: 'user', message: { content: prompt } }) + '\n' };
 }
 
@@ -122,6 +133,10 @@ export async function parseAnswer(id: Cli, stdout: string, messageFile: string):
     if (result?.status !== 'SUCCESS') throw Error(String(result?.error || 'Antigravity 未返回成功结果。').slice(0, 1500));
     answer = result.structured_output ?? result.response;
   }
+  return parseFinal(answer);
+}
+
+export function parseFinal(answer: unknown): Data {
   if (typeof answer === 'string') {
     try { answer = json(answer.trim().replace(/^\x60{3}(?:json)?\r?\n([\s\S]*)\r?\n\x60{3}$/, '$1')); }
     catch { throw Error('CLI 的最终答复不符合约定的 JSON 格式。'); }
@@ -148,7 +163,7 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
       const command = resolveCommand(id, workspace);
       return { installed: Boolean(command), path: command?.[0] };
     },
-    capabilities: () => ({ resume: false, mcp: false, streamJson: id === 'antigravity', providerOverride: false }),
+    capabilities: () => cliCapabilities(id),
     async *startTurn(options) {
       const controller = new AbortController(), signal = AbortSignal.any([options.signal, controller.signal]);
       turns.add(controller);
@@ -162,14 +177,19 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
         const cwd = planning ? join(temp, 'planning') : options.cwd;
         if (planning) await mkdir(cwd);
         signal.throwIfAborted();
-        const { args, input } = invocation(id, options.prompt, output, planning);
+        const launch = providerLaunch(id, options.profile, options.model);
+        const environment = cliEnvironment(process.env, { ...options.env, ...launch.env });
+        const secrets = Object.entries(environment).flatMap(([key, value]) =>
+          value && /(?:API_KEY|AUTH_TOKEN|OAUTH_TOKEN)$/i.test(key) ? [value] : []);
+        const redact = <T>(value:T) => redactSecrets(value,secrets);
+        const { args, input } = invocation(id, options.prompt, output, planning, options.sessionId, launch.args);
         const gate = fileURLToPath(new URL('./process-gate.js', import.meta.url));
         const cliArgs = [...command, ...args];
         const gated = options.onProcess && (process.platform === 'linux' || process.platform === 'win32');
         // Test runners import source TS; the gate is standalone Node-compatible TypeScript.
         const gatePath = gate.endsWith('.js') && import.meta.url.endsWith('.ts') ? gate.slice(0, -3) + '.ts' : gate;
         const child = spawn(gated ? process.execPath : cliArgs[0], gated ? [gatePath, ...cliArgs] : cliArgs.slice(1), {
-          cwd, env: { ...process.env, ...options.env }, windowsHide: true, detached: process.platform !== 'win32',
+          cwd, env: environment, windowsHide: true, detached: process.platform !== 'win32',
           stdio: gated ? ['pipe', 'pipe', 'pipe', 'ipc'] : ['pipe', 'pipe', 'pipe'], shell: false,
         });
         const { stdin, stdout: outputStream, stderr: errorStream } = child;
@@ -180,7 +200,9 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
           return cleanup;
         };
         const events: WeaveEvent[] = [], stdout: Buffer[] = [];
+        let answer: unknown, turnFailure: string | undefined;
         let closed = false, failure: Error | undefined, stderr = '', wake: (() => void) | undefined;
+        let forceSettle = () => {};
         const notify = () => { wake?.(); wake = undefined; };
         const stop = (reason: Error) => {
           if (failure || closed) return;
@@ -191,7 +213,7 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
               stdin.destroy();outputStream.destroy();errorStream.destroy();
               if (child.connected) child.disconnect();
               child.unref();
-              child.emit('close', null, null);
+              forceSettle();
             }
           });
           else if (child.pid) killTree(child.pid, () => child.kill('SIGKILL'));
@@ -205,14 +227,26 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
           const decoder = new StringDecoder('utf8');
           function lines(text: string, end = false) {
             const fragments = (pending + text).split(/\r?\n/);
-            pending = end ? '' : (fragments.pop() ?? '').slice(0, 8192);
-            for (const line of fragments) if (line) events.push({ kind, text: line.slice(0, 8192) });
+            pending = end ? '' : (fragments.pop() ?? '');
+            for (const line of fragments) {
+              if (!line) continue;
+              if (kind === 'stdout' && !planning) {
+                try {
+                  const normalized = normalizeEvent(id, json(line));
+                  if (normalized.answer !== undefined) answer = normalized.answer;
+                  turnFailure ??= normalized.failure;
+                  events.push(...normalized.events.map(redact));
+                  continue;
+                } catch { /* A non-JSON line can carry a CLI diagnostic. */ }
+              }
+              events.push({ kind, text: redact(line).slice(0, 8192) });
+            }
             notify();
           }
           stream.on('data', (chunk: Buffer) => {
             bytes += chunk.length;
             if (bytes > outputLimit) { stop(Error('CLI 超出日志大小上限。')); return; }
-            if (kind === 'stdout' && id !== 'codex') stdout.push(chunk);
+            if (kind === 'stdout' && (planning || id !== 'codex')) stdout.push(chunk);
             const text = decoder.write(chunk);
             if (kind === 'stderr') stderr = (stderr + text).slice(-1500);
             lines(text);
@@ -239,7 +273,8 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
               void cleanTree()?.then(clean => { if (!clean) child.disconnect(); });
             } else if (message.error) stop(Error(message.error));
           });
-          child.once('close', status => {
+          const finish = (status: number | null) => {
+            if (closed) return;
             const code = exitCode ?? status;
             closed = true;
             if (code !== 0 && !failure) {
@@ -255,7 +290,9 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
             }
             notify();
             resolveExit();
-          });
+          };
+          forceSettle = () => finish(null);
+          child.once('close', finish);
         });
         stdin.on('error', () => {});
         try {
@@ -270,8 +307,13 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
             else await new Promise<void>(resolveWake => { wake = resolveWake; });
           }
           if (identity && !(await cleanTree())) throw Error('无法确认 CLI 进程树已停止。');
-          if (failure) throw failure;
-          yield { kind: 'result', output: await parseAnswer(id, Buffer.concat(stdout).toString('utf8'), output) };
+          if (failure || turnFailure) throw Error(redact(turnFailure || failure!.message));
+          try {
+            const result = planning ? await parseAnswer(id, Buffer.concat(stdout).toString('utf8'), output)
+              : options.structured === false && answer !== undefined ? { message: typeof answer === 'string' ? answer : JSON.stringify(answer) }
+              : parseFinal(answer);
+            yield { kind: 'result', output: redact(result) };
+          } catch (error) { throw Error(redact(error instanceof Error ? error.message : String(error))); }
         } finally {
           clearTimeout(timer);
           signal.removeEventListener('abort', abort);

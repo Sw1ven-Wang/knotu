@@ -3,10 +3,11 @@ import { createReadStream } from 'node:fs';
 import { realpath, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { extname, resolve, sep } from 'node:path';
+import { extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocket, WebSocketServer } from 'ws';
 import type { Cli, Data, Field } from '@weave/core';
+import { Providers } from './providers.js';
 import { Engine } from './engine.js';
 import { asObject, fields, graphFrom } from './graph.js';
 import { cliIds } from './runner.js';
@@ -82,6 +83,7 @@ export async function startServer(options: ServerOptions) {
   catch (error) { release(); throw error; }
   const sockets = new WebSocketServer({ noServer: true, maxPayload: 1024,
     handleProtocols: protocols => protocols.has('weave') ? 'weave' : false });
+  const providers = new Providers(store, database === ':memory:' ? join(workspace,'.weave-secrets') : database+'.secrets');
   const engine = new Engine(store, workspace, maxCli, event => {
     if (!sockets.clients.size) return;
     const payload = JSON.stringify(event);
@@ -90,14 +92,35 @@ export async function startServer(options: ServerOptions) {
       if (socket.bufferedAmount > 8 * 1024 * 1024) socket.terminate();
       else socket.send(payload);
     }
-  }, options.timeoutOverride);
+  }, providers, options.timeoutOverride);
   let port = options.port ?? 4777, closing = false, ready = false;
 
   async function api(request: IncomingMessage, response: ServerResponse, pathname: string) {
     const method = request.method, [, , resource, id, action, child, extra] = pathname.split('/');
     if (extra !== undefined) throw new HttpError(404, 'API 不存在。');
-    if (resource === 'status' && !id && method === 'GET') return send(response, 200, { workspace, tools: await engine.detected(), plannerVersion: 1, maxCli });
+    if (resource === 'status' && !id && method === 'GET') return send(response, 200, { workspace, tools: await engine.detected(), plannerVersion: 1, maxCli, capabilities: engine.capabilities() });
+    if (resource === 'providers') {
+      if (!id && method === 'GET') return send(response,200,providers.list());
+      if (!id && method === 'POST') return send(response,201,providers.save(await body(request)));
+      if (id && !action && method === 'PUT') return send(response,200,providers.save(await body(request),id));
+      if (id && !action && method === 'DELETE') {providers.remove(id);return send(response,200,{id});}
+    }
+    if (resource === 'sessions' && id) {
+      if (action === 'turns' && !child && method === 'GET') return send(response,200,engine.sessions.turns(engine.sessions.get(id)));
+      if (action === 'takeover' && !child && method === 'POST') {
+        const data=await body(request);
+        if(typeof data.prompt!=='string')throw new HttpError(400,'对话内容无效。');
+        return send(response,202,await engine.takeover(id,data.prompt));
+      }
+    }
+    if (resource === 'dispatches' && id && action === 'events' && !child && method === 'GET') {
+      if (!store.dispatch(id)) throw new HttpError(404,'找不到派发。');
+      const after=Number(new URL(request.url!,'http://127.0.0.1').searchParams.get('after')||0);
+      if(!Number.isSafeInteger(after)||after<0)throw new HttpError(400,'事件游标无效。');
+      return send(response,200,engine.sessions.events(id,after));
+    }
     if (resource === 'workflows') {
+      if (id && action === 'sessions' && child && method === 'GET') return send(response,200,engine.sessions.list(id,child));
       if (!id && method === 'GET') return send(response, 200, store.listWorkflows());
       if (!id && method === 'POST') {
         const data = await body(request), graph = graphFrom(data.graph);

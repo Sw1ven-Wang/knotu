@@ -36,16 +36,17 @@ export function identifyProcess(pid: number): ProcessIdentity {
   return { ...base, pgid: pid, birth: '' };
 }
 
-function linuxGroupAlive(identity: ProcessIdentity): boolean {
-  const [boot, start] = identity.birth.split(':');
-  if (boot !== linuxBoot()) return false;
+function linuxSessionGroups(identity: ProcessIdentity): Set<number> {
+  const [boot, start] = identity.birth.split(':'), groups = new Set<number>();
+  if (boot !== linuxBoot()) return groups;
   const leader = proc(identity.pid);
-  if (leader && leader.start !== start) return false; // Linux retains the PGID while any group member exists.
-  return readdirSync('/proc').some(name => {
-    if (!/^[0-9]+$/.test(name)) return false;
+  if (leader && leader.start !== start) return groups; // Linux retains the session ID while any member exists.
+  for (const name of readdirSync('/proc')) {
+    if (!/^[0-9]+$/.test(name)) continue;
     const member = proc(Number(name));
-    return member && member.group === identity.pgid && member.session === identity.pgid && !['Z', 'X'].includes(member.state);
-  });
+    if (member && member.session === identity.pgid && member.group > 0 && !['Z', 'X'].includes(member.state)) groups.add(member.group);
+  }
+  return groups;
 }
 
 /** Verify identity before signalling, then verify that the process tree has stopped. */
@@ -53,14 +54,16 @@ export async function stopRecordedProcess(identity: ProcessIdentity, rootExited 
   if (!Number.isSafeInteger(identity.pid) || identity.pid <= 0 || identity.platform !== process.platform) return false;
   try {
     if (process.platform === 'linux' && identity.pgid === identity.pid && identity.birth) {
-      if (!linuxGroupAlive(identity)) return true;
-      try { process.kill(-identity.pid, 'SIGKILL'); }
-      catch (error) { if (!(error instanceof Error && 'code' in error && error.code === 'ESRCH')) return false; }
       for (let attempt = 0; attempt < 20; attempt++) {
-        if (!linuxGroupAlive(identity)) return true;
+        const groups = linuxSessionGroups(identity);
+        if (!groups.size) return true;
+        for (const group of groups) {
+          try { process.kill(-group, 'SIGKILL'); }
+          catch (error) { if (!(error instanceof Error && 'code' in error && error.code === 'ESRCH')) return false; }
+        }
         await wait(25);
       }
-      return false;
+      return !linuxSessionGroups(identity).size;
     }
     if (process.platform === 'win32') {
       const birth = windowsBirth(identity.pid);
