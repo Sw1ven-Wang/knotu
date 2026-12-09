@@ -52,7 +52,7 @@ export function graphFrom(raw: unknown): Graph {
         optional(node.resumeFailure, value => value === 'fail' || value === 'fresh') &&
         optional(node.providerProfile, value => typeof value === 'string' && (value === '' || id(value))) &&
         optional(node.model, validModelId) &&
-        optional(node.permission, value=>value==='read-only'||value==='workspace-write'||value==='full'), '会话策略或提供方配置无效。');
+        optional(node.permission, value=>value==='read-only'||value==='workspace-write'||value==='full'||value==='workspace-write-no-shell'&&node.cli==='claude'), '会话策略或提供方配置无效。');
       if (node.fields !== undefined) { fields(node.fields); requireShape((node.fields as unknown[]).length, '至少声明一个交付字段。'); }
       if (node.inputs !== undefined) fields(node.inputs, true);
     }

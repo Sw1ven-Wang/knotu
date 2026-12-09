@@ -32,10 +32,10 @@ Linux 派发记录 PID、进程组、启动时间、内核启动标识与进程�
 | CLI | 只读 | 工作区可写（默认） | 完全访问 |
 | --- | --- | --- | --- |
 | Codex | `-c sandbox_mode="read-only" -c approval_policy="never"` | `-c sandbox_mode="workspace-write" -c approval_policy="never"` | `--dangerously-bypass-approvals-and-sandbox` |
-| Claude Code | `--permission-mode dontAsk --tools Read,Glob,Grep,LS`，并启用 shell 沙箱 | `--permission-mode acceptEdits`，自动批准沙箱内 Bash，禁止请求非沙箱 Bash | `--dangerously-skip-permissions` |
+| Claude Code | `--permission-mode dontAsk --tools Read,Glob,Grep,LS`，禁用终端工具和终端沙箱 | `--permission-mode acceptEdits`，自动批准沙箱内 Bash，禁止请求非沙箱 Bash | `--dangerously-skip-permissions` |
 | Antigravity | `--mode plan --sandbox` | `--mode accept-edits --sandbox`，命令可在沙箱内执行 | `--dangerously-skip-permissions`，关闭终端沙箱 |
 
-CLI 适配器把同样的节点权限应用于原生续接和 Weave 面板内接管。权限由 CLI 的模式、沙箱与配置共同执行。已有 hooks、插件和用户配置的第三方 MCP 保持各自的访问边界。Claude 的受限 shell 回合要求可用的系统沙箱，Linux 依赖 bubblewrap 和 socat。Antigravity 的沙箱是否可用取决于平台和 CLI 支持。直接在终端续接时由终端自身的 CLI 配置决定权限。
+CLI 适配器把同样的节点权限应用于原生续接和 Weave 面板内接管。权限由 CLI 的模式、沙箱与配置共同执行。已有 hooks、插件和用户配置的第三方 MCP 保持各自的访问边界。Claude 默认的工作区可写档要求可用的系统沙箱，Linux 需安装 bubblewrap 和 socat（Debian/Ubuntu 可运行 apt install bubblewrap socat）。缺少依赖时启动返回 422。可显式选择「可改工作区（无终端沙箱）」，仅保留读写文件工具，禁用终端工具。Antigravity 的沙箱是否可用取决于平台和 CLI 支持。直接在终端续接时由终端自身的 CLI 配置决定权限。
 
 Codex 通过 `-c mcp_servers.weave.command`、`args` 及 `default_tools_approval_mode="approve"` 注入 stdio MCP。Claude Code 用回合私有目录下的 `--mcp-config` 和 `--allowedTools mcp__weave__*`，保留原生 MCP 配置。Linux 真实工作流验证了 Codex 的委托与提交、Claude Code 的提交及两者在临时工作区创建文件。
 

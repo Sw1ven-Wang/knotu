@@ -101,3 +101,5 @@ dialog .providerSelect select{margin-top:0;padding-left:43px}
 .channelTag{color:#58337e;background:#f3eafb}
 .nodeWaiting{outline:2px dashed #7850ad}
 .fullPermissionWarning{color:#ae2323}
+
+.sandboxPermissionHint{color:#795600;background:#fff1bd;padding:5px 8px;border-radius:5px}

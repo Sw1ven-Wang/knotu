@@ -6,7 +6,7 @@ import type { Delegation, Mail } from './agent-channels.js';
 import { randomUUID } from 'node:crypto';
 import { agentOutput, commit, createRun, fail, getNode, reserveDispatches, prepare, resume, schema, summarize, validateGraph } from '@weave/core';
 import type { AgentNode, AgentRequest, Cli, Data, Graph, Json, RunState, Token, Transition } from '@weave/core';
-import { buildPrompt, cliCapabilities, cliIds, makeAdapter, parseFinal } from './runner.js';
+import { buildPrompt, claudeSandbox, cliCapabilities, cliIds, makeAdapter, parseFinal } from './runner.js';
 import type { CliAdapter, PromptInput } from './runner.js';
 import { TurnFiles } from './turn-files.js';
 import { Providers } from './providers.js';
@@ -101,6 +101,12 @@ export class Engine {
     return this.view(row.id);
   }
 
+  private assertPermission(node:AgentNode){
+    if(node.cli!=='claude'||(node.permission??'workspace-write')!=='workspace-write')return;
+    const {available,reason}=claudeSandbox();
+    if(!available)throw new HttpError(422,node.name+'：'+reason);
+  }
+
   start(workflowId: string) {
     this.assertProcessSafety(workflowId);
     const id = randomUUID();
@@ -112,7 +118,10 @@ export class Engine {
       if (graph.nodes.some(node => node.type === 'agent' && (!cliIds.includes(node.cli) || !node.prompt.trim()))) {
         throw new HttpError(422, '请为每个 Agent 选择 CLI 并填写任务。');
       }
-      for (const node of graph.nodes) if (node.type === 'agent' && node.providerProfile) this.providers.load(node.providerProfile,node.cli);
+      for(const node of graph.nodes)if(node.type==='agent'){
+        this.assertPermission(node);
+        if(node.providerProfile)this.providers.load(node.providerProfile,node.cli);
+      }
       const state = createRun(graph);
       this.store.db.prepare("INSERT INTO runs (id,workflow_id,workflow_version_id,status,state_json,started_at) VALUES (?,?,?,'running',?,?)")
         .run(id, workflowId, version.version_id, JSON.stringify(state), this.store.timestamp());
@@ -145,6 +154,7 @@ export class Engine {
     this.store.transaction(() => {
       const row = this.store.run(id);
       if (row.status !== 'paused') throw new HttpError(409, '只有暂停的运行可以继续。');
+      for(const node of this.runGraph(row).nodes)if(node.type==='agent')this.assertPermission(node);
       const allDispatches = this.store.dispatches(id);
       const blocked = allDispatches.find(dispatch => dispatch.cleanup_error && (!retryId || dispatch.id === retryId));
       if (blocked) throw new HttpError(409, blocked.cleanup_error!);
@@ -558,6 +568,7 @@ export class Engine {
       if (!this.sessions.canTakeOver(session)) throw new HttpError(409,'任务执行中不可接管，或此会话尚无可恢复的 CLI ID。');
       const row = this.store.run(session.run_id), graph = this.runGraph(row), node = getNode(graph,session.node_key);
       if (node.type!=='agent') throw new HttpError(409,'此节点没有可恢复的 Agent。');
+      this.assertPermission(node);
       if (node.providerProfile) this.providers.load(node.providerProfile,node.cli);
       const dispatch: DispatchRow = { id:randomUUID(), run_id:row.id, token_id:randomUUID(), node_key:node.id,
         session_id:session.id, attempt:1, status:'running', turn_kind:'takeover', process_json:null,process_clean:1,cleanup_error:null };

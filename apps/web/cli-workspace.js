@@ -16,7 +16,8 @@ function paintCliConnection(){
 function editCliStep(n){
   const body='<div class="cliToolSelect"><span id="cliMark">'+roleBadge(cliBadge(n.cli))+'</span>'+select('cli','执行工具',{'':'选择 CLI',...cliChoices},n.cli)+'</div>'+
     field('name','步骤名称',n.name)+
-    select('permission','权限级别',{'read-only':'只读','workspace-write':'工作区内可写',full:'完全访问'},n.permission||'workspace-write')+
+    select('permission','权限级别',{'read-only':'只读','workspace-write':'工作区内可写','workspace-write-no-shell':'可改工作区（无终端沙箱）',full:'完全访问'},n.permission||'workspace-write')+
+    '<small id="sandboxPermissionHint" class="sandboxPermissionHint" hidden></small>'+
     '<small class="fullPermissionWarning" '+(n.permission==='full'?'':'hidden')+'>完全访问允许 Agent 读写工作区外文件，并跳过 CLI 权限确认。</small>'+
     (cliHost?.turnPeerVerified===false?'<small>当前平台使用回合令牌认证，同一系统用户的其他进程可能读取令牌。</small>':'')+
     '<details class="settingsDetails"><summary>会话与模型</summary>'+
@@ -38,10 +39,23 @@ function editCliStep(n){
     controls.providerProfile.value=[...controls.providerProfile.options].some(option=>option.value===provider)?provider:'';
     controls.providerProfile.disabled=!caps?.providerOverride;
   }
-  controls.permission.onchange=()=>{$('.fullPermissionWarning').hidden=controls.permission.value!=='full'};
+  function paintPermission(){
+    const claude=controls.cli.value==='claude', permission=controls.permission;
+    const fallback=permission.querySelector('[value="workspace-write-no-shell"]');
+    fallback.disabled=fallback.hidden=!claude;
+    if(!claude&&permission.value==='workspace-write-no-shell')permission.value='workspace-write';
+    const warning=$('#sandboxPermissionHint');
+    warning.textContent=permission.value==='workspace-write-no-shell'?'文件编辑由 Claude 文件工具控制，该档禁用终端工具。':
+      claude&&permission.value==='workspace-write'?cliHost?.capabilities?.claude?.sandbox?.reason||'':'';
+    warning.hidden=!warning.textContent;
+    $('.fullPermissionWarning').hidden=permission.value!=='full';
+  }
+  controls.permission.onchange=paintPermission;
+  paintPermission();
   updateAgentCapabilities();
   controls.cli.onchange=()=>{
     updateAgentCapabilities(controls.providerProfile.value);
+    paintPermission();
     $('#cliMark').innerHTML=roleBadge(cliBadge(controls.cli.value));
     if(!controls.name.value||controls.name.value===cliTools[n.cli]?.title)controls.name.value=cliTools[controls.cli.value]?.title||n.name;
   };

@@ -17,7 +17,20 @@ export type { WeaveEvent } from '@weave/core';
 
 export const commands = { codex: 'codex', claude: 'claude', antigravity: 'agy' } as const;
 export const cliIds = Object.keys(commands) as Cli[];
-export const cliCapabilities = (cli: Cli) => ({ resume: true, mcp: cli !== 'antigravity', streamJson: true, providerOverride: cli !== 'antigravity' });
+export function claudeSandbox(env:NodeJS.ProcessEnv=process.env, platform=process.platform) {
+  const executable=(path:string)=>{
+    try{accessSync(path,constants.X_OK);return file(path);}catch{return false;}
+  };
+  if(platform==='linux'){
+    const folders=(env.PATH??'').split(delimiter).filter(path=>isAbsolute(path));
+    const missing=['bwrap','socat'].filter(name=>!folders.some(folder=>executable(join(folder,name))));
+    return {available:missing.length===0,reason:missing.length?
+      'Claude 沙箱缺少 '+missing.join('、')+'。Debian/Ubuntu 可运行 apt install bubblewrap socat。也可显式选择无终端沙箱的工作区权限。':null};
+  }
+  const available=platform==='darwin'&&executable('/usr/bin/sandbox-exec');
+  return {available,reason:available?null:'当前系统没有可用的 Claude 终端沙箱。可显式选择无终端沙箱的工作区权限。'};
+}
+export const cliCapabilities = (cli: Cli) => ({ resume: true, mcp: cli !== 'antigravity', streamJson: true, providerOverride: cli !== 'antigravity', ...(cli==='claude'?{sandbox:claudeSandbox()}:{}) });
 const labels = { codex: 'Codex CLI', claude: 'Claude Code', antigravity: 'Antigravity' };
 const resultLimit = 2 * 1024 * 1024, outputLimit = 16 * resultLimit;
 
@@ -83,6 +96,7 @@ export function invocation(id: Cli, prompt: string, output: string, planning = f
       '--no-session-persistence', '--settings', '{"disableAllHooks":true}']
       : permission==='full'?['--dangerously-skip-permissions']
       : permission==='read-only'?['--permission-mode','dontAsk','--tools','Read,Glob,Grep,LS']
+      : permission==='workspace-write-no-shell'?['--permission-mode','acceptEdits','--tools','Read,Glob,Grep,LS,Edit,Write,MultiEdit']
       : ['--permission-mode','acceptEdits'];
     const mode = planning ? ['--output-format', 'json'] : ['--output-format', 'stream-json', '--verbose',
       ...(sessionId ? ['--resume', sessionId] : ['--session-id', randomUUID()])];
@@ -195,8 +209,10 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
         if(id==='claude'&&!planning&&options.permission!=='full'){
           const index=launch.args.indexOf('--settings');
           const settings=index<0?{}:JSON.parse(launch.args[index+1]);
-          settings.sandbox={enabled:true,failIfUnavailable:true,autoAllowBashIfSandboxed:true,allowUnsandboxedCommands:false,
-            filesystem:{denyRead:options.denyRead??[],allowWrite:[],denyWrite:options.permission==='read-only'?['.']:[]}};
+          const sandbox=(options.permission??'workspace-write')==='workspace-write';
+          settings.sandbox=sandbox?{enabled:true,failIfUnavailable:true,autoAllowBashIfSandboxed:true,allowUnsandboxedCommands:false,
+            filesystem:{denyRead:options.denyRead??[],allowWrite:[]}}:{enabled:false};
+          if(!sandbox&&options.denyRead?.length)settings.permissions={deny:options.denyRead.map(path=>'Read(/'+path+'/**)')};
           if(index<0)launch.args.push('--settings',JSON.stringify(settings));
           else launch.args[index+1]=JSON.stringify(settings);
         }
@@ -350,7 +366,10 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
             else await new Promise<void>(resolveWake => { wake = resolveWake; });
           }
           if (identity && !(await cleanTree())) throw Error('无法确认 CLI 进程树已停止。');
-          if (failure || turnFailure) throw Error(redact(turnFailure || failure!.message));
+          if (failure || turnFailure) {
+            const reason=turnFailure??failure!.message, last=stderr.trim().split(/\r?\n/).at(-1);
+            throw Error(redact(last&&!reason.includes(last)?reason+' '+last:reason));
+          }
           try {
             const result = planning ? await parseAnswer(id, Buffer.concat(stdout).toString('utf8'), output)
               : options.structured === false ? { message: answer === undefined ? '' : typeof answer === 'string' ? answer : JSON.stringify(answer) }

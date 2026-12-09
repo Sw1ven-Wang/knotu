@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { identifyProcess } from '../src/process-tree.js';
 import { once } from 'node:events';
-import { mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises';
+import { writeFile, mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises';
 import { createServer, request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -22,6 +22,10 @@ let messages: Record<string, any>[];
 beforeEach(async () => {
   directory = await mkdtemp(join(tmpdir(), 'weave-test-'));
   const fake = fileURLToPath(new URL('./fixtures/fake-cli.mjs', import.meta.url));
+  if(process.platform==='linux'){
+    vi.stubEnv('PATH', directory+':'+process.env.PATH);
+    for(const binary of ['bwrap','socat'])await writeFile(join(directory,binary),'#!/bin/sh\nexit 0\n',{mode:0o700});
+  }
   vi.stubEnv('WEAVE_TEST_CLI_CODEX', fake);
   vi.stubEnv('WEAVE_TEST_CLI_CLAUDE', fake);
   vi.stubEnv('WEAVE_TEST_CLI_ANTIGRAVITY', fake);
@@ -680,3 +684,16 @@ test.skipIf(process.platform!=='linux')('rejects a credential presented outside 
   await runStatus(run.id,'done');
   expect(JSON.stringify(await api('runs/'+run.id+'/logs'))).toContain('疑似冒用');
 },14000);
+
+test.skipIf(process.platform!=='linux')('preflights unavailable Claude sandbox and offers explicit restricted modes',async()=>{
+  vi.stubEnv('PATH','/nonexistent-weave-test');
+  const status=await api('status');
+  expect(status.capabilities.claude.sandbox).toMatchObject({available:false,reason:expect.stringContaining('apt install bubblewrap socat')});
+  const flow=await api('workflows','POST',{graph:linear('Sandbox missing',agent('write','claude'))},201);
+  const failure=await api('workflows/'+flow.id+'/runs','POST',undefined,422);
+  expect(failure.error).toContain('apt install bubblewrap socat');
+  for(const permission of ['read-only','workspace-write-no-shell'] as const){
+    const run=await launch(linear('Explicit safe mode',agent('write','claude',{permission})));
+    await runStatus(run.id,'done');
+  }
+},12000);
