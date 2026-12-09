@@ -83,7 +83,7 @@ export class Sessions {
   }
   canTakeOver(session: SessionRow): boolean {
     const run=this.store.run(session.run_id);
-    const node=this.store.version(run.workflow_version_id).nodes.find(n=>n.id===session.node_key);
+    const node=this.store.graphForRun(run).nodes.find(n=>n.id===session.node_key);
     if(session.cwd&&!existsSync(session.cwd))return false;
     if(node?.type!=='agent'||session.provider_scope!==this.scope(node))return false;
     if(session.policy==='persistent'&&this.store.db.prepare("SELECT 1 FROM runs WHERE workflow_id=? AND status='running' LIMIT 1").get(session.workflow_id))return false;
@@ -97,7 +97,7 @@ export class Sessions {
     return rows.map(row => {
       const busy = this.busy(row.id), canTakeOver = this.canTakeOver(row);
       const run=this.store.run(row.run_id);
-      const node=this.store.version(run.workflow_version_id).nodes.find(n=>n.id===row.node_key);
+      const node=this.store.graphForRun(run).nodes.find(n=>n.id===row.node_key);
       const providerConfigured=node?.type==='agent'&&Boolean(node.providerProfile);
       return { ...row, busy, canTakeOver, providerConfigured, terminal: canTakeOver ? this.terminal(row) : null };
     });

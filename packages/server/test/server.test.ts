@@ -129,14 +129,14 @@ function direct(fixture: Graph) {
 }
 
 test('creates and reopens the versioned SQLite schema with all architecture tables', () => {
-  expect(app.store.db.prepare('PRAGMA user_version').get()?.user_version).toBe(8);
+  expect(app.store.db.prepare('PRAGMA user_version').get()?.user_version).toBe(9);
   expect(app.store.db.prepare('PRAGMA foreign_keys').get()?.foreign_keys).toBe(1);
   expect(app.store.db.prepare('PRAGMA journal_mode').get()?.journal_mode).toBe('wal');
   const tables = app.store.db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(row => row.name);
   expect(tables).toEqual(expect.arrayContaining(['workflows','workflow_versions','provider_profiles','agent_sessions','runs','dispatches',
     'events','submissions','delegations','mailbox','discussions','orchestration_log']));
   const second = new Store(join(directory, 'weave.sqlite'));
-  expect(second.db.prepare('PRAGMA user_version').get()?.user_version).toBe(8);
+  expect(second.db.prepare('PRAGMA user_version').get()?.user_version).toBe(9);
   second.db.close();
 });
 
@@ -856,7 +856,7 @@ test('compiles a fixed discussion and channels patch returned through the fake p
   });
   const parser=await readFile(new URL('../../../apps/web/planner-graph.js',import.meta.url),'utf8');
   const compile=runInNewContext(parser+';compilePlan',{
-    WeaveCore:core,structuredClone,validFieldName:core.validFieldName,schema:core.schema,
+    WeaveCore:core,webState:{status:{gitWorkspace:true}},structuredClone,validFieldName:core.validFieldName,schema:core.schema,
     cliTools:{codex:{}},types:core.fieldTypes,providerProfiles:[],isTaskNode:(node:Node)=>node.type==='agent',
     def:(name:string,type:string,note:string,publish:string)=>({name,type,note,publish}),
     edge:(from:string,to:string)=>({id:from+'-'+to,from,to,op:'always'}),
@@ -867,6 +867,9 @@ test('compiles a fixed discussion and channels patch returned through the fake p
   const design=compile(base,patch);
   expect(design.channels).toHaveLength(1);
   expect(design.nodes.find(node=>node.id==='talk')).toMatchObject({participants:['a','b']});
+  const writable=structuredClone(patch);
+  writable.nodes.find((node:{id:string})=>node.id==='a').permission='workspace-write';
+  expect(compile(base,writable).nodes.find(node=>node.id==='a')).toMatchObject({workspace:'worktree'});
   const invalid=structuredClone(patch);
   invalid.nodes.find((node:{id:string})=>node.id==='a').providerProfile='unknown';
   expect(()=>compile(base,invalid)).toThrow('提供方配置不存在');
@@ -1115,4 +1118,28 @@ test('does not reset an existing internal checkout ref',async()=>{
   git(directory,['update-ref',ref,base]);
   expect(()=>app.engine.worktrees.use(app.store.run(run.id),agent('a','codex'),base)).toThrow(/无法新建隔离引用/);
   expect(git(directory,['rev-parse',ref]).trim()).toBe(base);
+},15000);
+
+test('defaults writable delegated, discussion and parallel agents to isolation only in Git',()=>{
+  const flow=graph('Workspace policy',[start,end,agent('a','codex'),agent('b','codex',{permission:'read-only'}),
+    agent('c','claude',{workspace:'shared'}),agent('d','codex'),agent('e','codex'),agent('f','codex'),
+    {id:'talk',type:'discussion',name:'talk',topic:'test',participants:['e','f'],maxRounds:2,endWhen:'maxRounds'}],
+  [link('start','a'),link('start','b'),link('a','end'),link('b','end')]);
+  flow.channels=[channel('a','c'),channel('a','d')];
+  const modes=(git:boolean)=>Object.fromEntries(core.worktreeDefaults(flow,git).nodes.filter(node=>node.type==='agent').map(node=>[node.id,node.workspace??'shared']));
+  expect(modes(true)).toEqual({a:'worktree',b:'shared',c:'shared',d:'worktree',e:'worktree',f:'worktree'});
+  expect(modes(false)).toEqual({a:'shared',b:'shared',c:'shared',d:'shared',e:'shared',f:'shared'});
+});
+
+test('runs a writable parallel node with omitted workspace in an isolated directory',async()=>{
+  await initArtifactRepo();
+  const design=artifactGraph();
+  for(const node of design.nodes)if(node.type==='agent'&&node.permission!=='read-only')delete node.workspace;
+  const run=await launch(design);
+  await runStatus(run.id,'done');
+  for(const row of app.store.dispatches(run.id)){
+    const cwd=app.engine.sessions.get(row.session_id!).cwd;
+    if(row.node_key==='judge')expect(cwd).toBe(directory);
+    else expect(cwd?.startsWith(app.engine.worktrees.root)).toBe(true);
+  }
 },15000);

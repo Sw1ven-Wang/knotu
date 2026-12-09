@@ -109,14 +109,13 @@ export class Worktrees {
   }
   assertPersistentAvailable(row:Pick<RunRow,'id'|'workflow_id'>, node:Pick<AgentNode,'id'|'name'|'sessionPolicy'>) {
     if(node.sessionPolicy!=='persistent')return;
-    const owner=this.store.db.prepare(
-      "SELECT r.id FROM runs r JOIN workflow_versions v ON v.id=r.workflow_version_id "+
-      "WHERE r.workflow_id=? AND r.id<>? AND (r.status<>'done' OR EXISTS "+
-      "(SELECT 1 FROM dispatches d WHERE d.run_id=r.id AND (d.status IN ('running','waiting') OR d.process_clean=0))) "+
-      "AND (EXISTS (SELECT 1 FROM worktrees w WHERE w.path=? AND w.run_id=r.id) OR EXISTS "+
-      "(SELECT 1 FROM json_each(v.graph_json,'$.nodes') n WHERE json_extract(n.value,'$.id')=? "+
-      "AND json_extract(n.value,'$.workspace')='worktree' AND json_extract(n.value,'$.sessionPolicy')='persistent')) LIMIT 1"
-    ).get(row.workflow_id,row.id,this.pathFor(row,node),node.id);
+    const candidates=this.store.db.prepare(
+      "SELECT r.* FROM runs r WHERE r.workflow_id=? AND r.id<>? AND (r.status<>'done' OR EXISTS "+
+      "(SELECT 1 FROM dispatches d WHERE d.run_id=r.id AND (d.status IN ('running','waiting') OR d.process_clean=0)))"
+    ).all(row.workflow_id,row.id) as RunRow[];
+    const recorded=this.tree(this.pathFor(row,node));
+    const owner=candidates.find(run=>recorded?.run_id===run.id||this.store.graphForRun(run).nodes.some(candidate=>
+      candidate.type==='agent'&&candidate.id===node.id&&candidate.workspace==='worktree'&&candidate.sessionPolicy==='persistent'));
     if(owner)throw new HttpError(409,node.name+' 的跨运行隔离工作区正在使用，请先完成运行 '+owner.id+'。');
   }
 

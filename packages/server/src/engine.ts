@@ -6,7 +6,7 @@ import type { Delegation, Mail } from './agent-channels.js';
 import { Artifacts, conflictFiles } from './artifacts.js';
 import { Worktrees, head } from './worktrees.js';
 import { randomUUID } from 'node:crypto';
-import { agentOutput, ancestors, commit, createRun, fail, getNode, reserveDispatches, prepare, resume, schema, summarize, validateGraph } from '@weave/core';
+import { agentOutput, ancestors, commit, createRun, fail, getNode, reserveDispatches, prepare, resume, schema, summarize, validateGraph, worktreeDefaults } from '@weave/core';
 import type { AgentNode, AgentRequest, Cli, Data, DiscussionNode, Graph, Json, RunState, Token, Transition } from '@weave/core';
 import { buildPrompt, claudeSandbox, cliCapabilities, cliIds, makeAdapter, parseFinal } from './runner.js';
 import type { CliAdapter, PromptInput } from './runner.js';
@@ -124,7 +124,8 @@ export class Engine {
     this.assertProcessSafety(workflowId);
     const id = randomUUID();
     this.store.transaction(() => {
-      const version = this.store.workflow(workflowId), graph = this.store.version(version.version_id);
+      const base=this.worktrees.baseline(), version=this.store.workflow(workflowId);
+      const graph=worktreeDefaults(this.store.version(version.version_id),Boolean(base));
       const issues = validateGraph(graph);
       if (issues.length) throw new HttpError(422, issues.map(issue => issue.message).join('\n'));
       if (!graph.goal.trim() || !graph.nodes.some(node => node.type === 'agent')) throw new HttpError(422, '请填写任务目标并添加 Agent。');
@@ -135,14 +136,13 @@ export class Engine {
         this.assertPermission(node);
         if(node.providerProfile)this.providers.load(node.providerProfile,node.cli);
       }
-      const base=this.worktrees.baseline();
       for(const node of graph.nodes)if(node.type==='agent'&&node.workspace==='worktree'){
         if(!base)throw new HttpError(422,'隔离工作区需要有提交的 Git 仓库。');
         this.worktrees.assertPersistentAvailable({id,workflow_id:workflowId},node);
         if(node.sessionPolicy==='persistent'&&this.worktrees.dirtyPersistent({id,workflow_id:workflowId},node))throw new HttpError(409,'持久隔离工作区有未提交改动：'+node.name);
       }
       const state = createRun(graph);
-      this.store.db.prepare("INSERT INTO runs (id,workflow_id,workflow_version_id,status,state_json,started_at,base_sha) VALUES (?,?,?,'running',?,?,?)")
+      this.store.db.prepare("INSERT INTO runs (id,workflow_id,workflow_version_id,status,state_json,started_at,base_sha,workspace_defaults) VALUES (?,?,?,'running',?,?,?,1)")
         .run(id, workflowId, version.version_id, JSON.stringify(state), this.store.timestamp(),base);
     });
     this.changed(id);
@@ -194,7 +194,7 @@ export class Engine {
   }
 
   private runGraph(row: RunRow): Graph {
-    const graph = this.store.version(row.workflow_version_id);
+    const graph = this.store.graphForRun(row);
     const budget = this.store.db.prepare('SELECT budget_json FROM runs WHERE id=?').get(row.id)?.budget_json;
     if (typeof budget === 'string') graph.limit = (JSON.parse(budget) as { limit: number }).limit;
     return graph;

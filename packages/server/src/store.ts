@@ -1,3 +1,4 @@
+import { worktreeDefaults } from '@weave/core';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { closeSync, constants, fchmodSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -6,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import type { Graph, RunLog, RunState } from '@weave/core';
 
 export type RunStatus = 'running' | 'paused' | 'done';
-export type RunRow = { id: string; workflow_id: string; workflow_version_id: string; status: RunStatus; state_json: string; reason: string | null; revision: number; base_sha?:string|null };
+export type RunRow = { id: string; workflow_id: string; workflow_version_id: string; status: RunStatus; state_json: string; reason: string | null; revision: number; base_sha?:string|null; workspace_defaults?:number };
 export type DispatchRow = {
   id: string; run_id: string; token_id: string; node_key: string; attempt: number; session_id: string | null; turn_kind: 'workflow' | 'takeover' | 'delegate' | 'message' | 'discussion';
   process_json: string | null; process_clean: number; cleanup_error: string | null;
@@ -64,7 +65,7 @@ export class Store {
     try {
       this.db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
       const version = Number(this.db.prepare('PRAGMA user_version').get()?.user_version);
-      if (version > 8) throw Error('此工作区数据库需要更新版本的 Weave。');
+      if (version > 9) throw Error('此工作区数据库需要更新版本的 Weave。');
       if (version === 0) this.transaction(() => this.db.exec(
         'CREATE TABLE workflows (id TEXT PRIMARY KEY, name TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);' +
         'CREATE TABLE workflow_versions (id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE, graph_json TEXT NOT NULL, created_at TEXT NOT NULL);' +
@@ -134,6 +135,9 @@ export class Store {
       if(version<8)this.transaction(()=>this.db.exec(
         'ALTER TABLE worktrees ADD COLUMN gitdir TEXT; ALTER TABLE worktrees ADD COLUMN marker TEXT; PRAGMA user_version=8;'
       ));
+      if(version<9)this.transaction(()=>this.db.exec(
+        'ALTER TABLE runs ADD COLUMN workspace_defaults INTEGER NOT NULL DEFAULT 0; PRAGMA user_version=9;'
+      ));
     } catch (error) { this.db.close(); throw error; }
   }
   transaction<T>(fn: () => T): T {
@@ -180,6 +184,9 @@ export class Store {
         this.db.prepare("SELECT 1 FROM dispatches d JOIN runs r ON d.run_id=r.id WHERE r.workflow_id=? AND (d.status='running' OR d.process_clean=0 OR d.cleanup_error IS NOT NULL)").get(id)) throw new HttpError(409, '请先暂停运行。');
       this.db.prepare('DELETE FROM workflows WHERE id=?').run(id);
     });
+  }
+  graphForRun(row:RunRow) {
+    return worktreeDefaults(this.version(row.workflow_version_id),Boolean(row.workspace_defaults&&row.base_sha));
   }
   run(id: string): RunRow {
     const row = this.db.prepare('SELECT * FROM runs WHERE id=?').get(id) as RunRow | undefined;

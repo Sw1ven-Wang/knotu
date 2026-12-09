@@ -5,3 +5,4 @@ export * from './routing.js';
 export * from './field-map.js';
 export * from './validate.js';
 export * from './scheduler.js';
+export * from './workspace-defaults.js';

@@ -58,7 +58,7 @@ function planRule(raw){
 }
 function changePlanNode(flow,raw){
   const p=planObject(raw,'节点'),id=planId(p.id);
-  planKeys(p,['id','type','cli','name','prompt','inputs','fields','delivery','maxReworks','joinMode','pairMode','finish','deliver','permission','sessionPolicy','shareContext','summaryLimit','providerProfile','topic','topicSource','participants','moderator','maxRounds','endWhen','keepRecentRounds'],'节点');
+  planKeys(p,['id','type','cli','name','prompt','inputs','fields','delivery','maxReworks','joinMode','pairMode','finish','deliver','permission','sessionPolicy','shareContext','summaryLimit','providerProfile','workspace','topic','topicSource','participants','moderator','maxRounds','endWhen','keepRecentRounds'],'节点');
   let n=flow.nodes.find(n=>n.id===id);
   const kind=planChoice(p.type??n?.type,['agent','start','end','branch','join','loop','discussion'],'节点类型');
   if(n&&n.type!==kind)throw Error('已有节点 '+id+' 的类型不同，请使用新 ID');
@@ -78,6 +78,7 @@ function changePlanNode(flow,raw){
     if(p.delivery!==undefined)n.delivery=planChoice(p.delivery,['single','stream'],'输出方式');
     if(p.permission!==undefined)n.permission=planChoice(p.permission,
       ['read-only','workspace-write',...(n.cli==='claude'?['workspace-write-no-shell']:[]),...(n.permission==='full'?['full']:[])],'节点权限');
+    if(p.workspace!==undefined)n.workspace=planChoice(p.workspace,['shared','worktree'],'工作区');
     if(p.sessionPolicy!==undefined)n.sessionPolicy=planChoice(p.sessionPolicy,['fresh','run','persistent'],'会话策略');
     if(p.shareContext!==undefined)n.shareContext=planChoice(p.shareContext,['none','summary'],'上下文共享');
     if(p.summaryLimit!==undefined)n.summaryLimit=planCount(p.summaryLimit,'摘要长度');
@@ -206,6 +207,7 @@ function compilePlan(base,change){
       maxCalls:planCount(values.maxCalls,'通道调用上限'),
     });
   }
+  next.nodes=WeaveCore.worktreeDefaults(next,webState.status?.gitWorkspace===true).nodes;
   validatePlan(next,reset?null:base);
   const structure=g=>JSON.stringify([g.nodes.map(n=>n.id),g.edges.map(e=>[e.from,e.to])]);
   if(reset||structure(base)!==structure(next))arrange(next);
