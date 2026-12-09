@@ -1,0 +1,155 @@
+# Weave 架构设计（第一阶段）
+
+> Weave：通过可视化流程图编排本机原生 CLI Agent（Codex、Claude Code、Antigravity CLI）。
+> 不重写任何 Agent，只通过框架和协议编排。本文是开发的唯一设计依据；与实现冲突时先改本文再改代码。
+
+## 0. 已确定的决定
+
+| 项 | 决定 |
+|---|---|
+| 基础 | 在 Relay v24 demo 上演进，产品名全部改为 Weave |
+| 语言 | TypeScript + Node.js 24 LTS；前端暂保持原生 JS，共享逻辑放进 TS 包 |
+| 平台 | 优先 Windows、Linux；macOS 以后 |
+| 部署 | 本机优先：一个 `weave` 进程同时提供 Web 界面、编排引擎、SQLite、Runner，只监听 127.0.0.1 |
+| 节点 | 一个 Agent 节点 = 一个 Agent 会话（一个全新的 Agent） |
+| 会话形态 | 无界面（headless）模式；点击节点可查看该 Agent 的真实会话内容 |
+| 接管 | 任务执行中不可接管；结束后可在面板继续对话（headless resume），并给出终端 resume 命令 |
+| 会话策略 | 节点级配置：`fresh`（每次到达刷新上下文）/ `run`（本次运行内保持）/ `persistent`（跨运行长期存在） |
+| 跨节点上下文 | 默认不共享，只传连线映射的结构化字段；可选"压缩后共享"（上游提交 `context_summary`） |
+| 编排方式 | 第一阶段：固定流程、指导者委托、多 Agent 讨论 |
+| API 配置 | 全局"提供方配置"，节点选用；CLI 启动时注入，不修改用户本地 CLI 配置；密钥只存本机 |
+| 旧数据 | 不迁移，删除 live API 模式、旧版迁移、线上站点配对 |
+
+## 1. 仓库结构
+
+```
+weave/
+  package.json            # npm workspaces
+  packages/core/          # 纯 TS，无 I/O：图类型、校验、条件表达式、字段映射、契约校验、调度状态机
+  packages/server/        # Node：HTTP + WebSocket、SQLite、调度器、Runner、CLI 适配器、MCP 服务
+  apps/web/               # 原 v24 前端（原生 JS），由 server 静态提供；通过构建产物 weave-core.js 使用 core
+  docs/
+```
+
+- `packages/core` 打包成 ESM（server 用）和 IIFE 全局 `WeaveCore`（web 用），前后端用同一份校验与路由逻辑。
+- 测试：vitest。core 必须有单元测试；server 有集成测试，用"假 CLI"（一个模拟 codex/claude 输出格式的 Node 脚本）跑端到端，不依赖真实模型。
+- Windows 与 Linux 都要能 `npm ci && npm test && npm start`。
+
+## 2. 核心概念与数据模型（SQLite）
+
+| 表 | 关键字段 | 说明 |
+|---|---|---|
+| `workflows` | id, name, created_at | 工作流 |
+| `workflow_versions` | id, workflow_id, graph_json, created_at | 每次保存一个版本；Run 启动时引用并冻结 |
+| `provider_profiles` | id, name, kind(anthropic/openai/…), base_url, model, secret_ref | API 配置；密钥存本机（文件权限 0600 或 Windows DPAPI，第一阶段可明文存于受保护目录并在文档注明） |
+| `agent_sessions` | id, node_key, workflow_id, cli, cli_session_id, policy, status, run_id | 一个节点对应的 CLI 会话；`persistent` 策略按 (workflow_id,node_key) 复用 |
+| `runs` | id, workflow_version_id, status, budget_json, started_at | 一次运行 |
+| `tokens` | id, run_id, node_key, round, state_json, version_json, loop_counts_json, message_json, status | 流程队列（即 v24 snapshot.queue / waiting 的持久化） |
+| `dispatches` | id, run_id, token_id, session_id, attempt, status, started_at, ended_at | 一次实际派发；结果带 dispatch_id，过期 dispatch 的提交被拒绝 |
+| `events` | id, session_id, dispatch_id, seq, kind, payload_json, ts | 归一化的会话事件流（消息、工具调用、命令输出、错误） |
+| `submissions` | id, dispatch_id, payload_json, context_summary, valid, error | 结构化提交 |
+| `delegations` | id, run_id, parent_dispatch_id, from_node, to_node, task_json, status, result_json | 委托 |
+| `mailbox` | id, run_id, from_node, to_node, body, status | 消息（不改变流程状态） |
+| `discussions` | id, run_id, node_key, round, transcript_json, summary, status | 讨论 |
+| `orchestration_log` | id, run_id, kind, payload_json, ts | 派发记录、分支决定、契约校验结果 |
+
+**事务规则**："提交结果入库 + 路由出下游 token" 在同一个 SQLite 事务完成。重启后状态为 `running` 的 dispatch 标为 `interrupted`，不自动重跑（避免副作用重复），由用户在面板选择重试。
+
+## 3. 图模型（在 v24 基础上扩展）
+
+保留 v24 的 start / end / branch / join / loop 节点、`inputs`/`fields` 契约、`bindings`/`fieldMap` 字段映射、条件连线（含首轮/返工轮 `phases`）、`maxReworks`、`limit`、`dispatch(pipeline/serial)`。
+
+Agent 节点（原 `type:'cli'`）新增：
+
+```ts
+{
+  type: 'agent',
+  cli: 'codex' | 'claude' | 'antigravity',
+  providerProfile?: string,          // 不填则用 CLI 本机默认登录
+  model?: string,
+  sessionPolicy: 'fresh' | 'run' | 'persistent',   // 默认 'fresh'
+  shareContext: 'none' | 'summary',  // 默认 'none'；作为上游时是否附带压缩摘要
+  workspace: 'shared' | 'worktree',  // 默认 'shared'；并行改代码时用 'worktree'
+  prompt, inputs, fields, delivery
+}
+```
+
+新增节点 / 元素：
+- **通道 `channels`**：`{from, to, kinds:['delegate','message'], maxCalls}`。画布上以虚线表示，与流程连线区分。Agent 只能在声明过的通道内委托、发消息。
+- **讨论节点 `type:'discussion'`**：`{participants:[nodeKey], moderator?:nodeKey, topicSource, maxRounds, endWhen:'consensus'|'moderator'|'maxRounds', keepRecentRounds:1}`；输出字段 `conclusion:string`、`transcript:array`、`consensus:boolean`。
+
+## 4. 执行模型
+
+### 4.1 调度器（server 端，移植自 v24 scheduler.js / engine.js）
+- 语义与 v24 一致：队列、并行、join（all/any、按轮次和 taskId 配对）、loop 上限、stream 续传、goalReached、全局步数 `limit`。
+- 区别：状态全部在 SQLite；每个 Agent 节点的执行是一次 dispatch，交给该节点的会话调度器。
+- 路由只看结构化字段（确定性），绝不读终端文本。
+
+### 4.2 会话调度器（每个 agent_session 一个）
+- 一个会话同一时间只跑一个回合（turn）。会话忙时新任务排队。
+- 回合输入 = 任务 prompt（角色指令 + 本步任务 + 输入数据 JSON + 交付字段说明 + 可用的 Weave 工具说明）。上游输出作为**数据**注入，标注为不可信内容。
+- `fresh`：每个 dispatch 开新 CLI 会话。`run`：本 Run 内第一次开新会话，之后 resume。`persistent`：按 (workflow, node) 复用，跨 Run resume。
+
+### 4.3 CLI 适配器接口
+
+```ts
+interface CliAdapter {
+  id: 'codex' | 'claude' | 'antigravity'
+  detect(): Promise<{installed: boolean; version?: string; path?: string}>
+  capabilities(): {resume: boolean; mcp: boolean; streamJson: boolean; providerOverride: boolean}
+  startTurn(opts: {sessionId?: string; prompt: string; cwd: string; env: Record<string,string>;
+                   mcp: McpLaunchSpec; profile?: ProviderProfile; model?: string; signal: AbortSignal}):
+    AsyncIterable<WeaveEvent>   // 归一化事件；其中一个事件携带 cli_session_id
+  interrupt(): Promise<void>
+}
+```
+- Codex：`codex exec --json [resume <id>]`，从 JSONL 事件取 thread/session id；MCP 和提供方用 `-c` 覆盖注入（`mcp_servers.weave.*`、`model_provider`、`model_providers.<x>.*`），或用临时 `CODEX_HOME`（复制必要的认证文件需评估）。不改 `~/.codex/config.toml`。
+- Claude Code：`claude -p --output-format stream-json --verbose [--resume <id> | --session-id <uuid>] --mcp-config <临时json>`；提供方用环境变量 `ANTHROPIC_BASE_URL` / `ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_MODEL` 注入。
+- Antigravity（`agy`）：沿用 v24 的 stream-json 调用；resume、MCP、自定义端点能力需实测，不支持的能力在 `capabilities()` 返回 false，界面降级（例如只能 `fresh`、不能选提供方配置），不支持 MCP 时走第 5 节的兜底。
+- Windows：沿用 relay_cli.py 的可执行文件解析（只从 PATH 绝对目录找，npm `.cmd` 垫片改为 `node.exe + cli.js` 直接启动，不经 shell），进程树终止用 `taskkill /T /F`；Linux 用进程组 SIGKILL。
+- 每回合有超时、输出大小上限；取消 = 中断进程，dispatch 标 cancelled。
+
+### 4.4 完成判定
+- 以 `weave_submit` 的结构化提交为准，并按节点 `fields` 校验（core 的 protocolError 逻辑）。
+- 回合结束却没有有效提交：在同一会话 resume 一次提醒（附校验错误），最多 2 次；仍失败则 dispatch 失败、Run 暂停并在面板上报。
+- 兼容兜底：CLI 不支持 MCP 时，解析最后一条消息中的 JSON（v24 的 parse_answer 逻辑）。
+
+## 5. Agent 通信协议（MCP）
+
+server 为每个 dispatch 生成一个短期令牌，启动一个 stdio MCP 服务进程（`weave mcp --token <t>`，通过本地 HTTP 回连 server）注入给 CLI。身份由令牌决定，Agent 不能自报身份。
+
+| 工具 | 参数 | 行为 |
+|---|---|---|
+| `weave_submit` | `{fields, context_summary?}` | 提交本步结果；校验失败返回错误让 Agent 改正后重交；成功后提示 Agent 结束回合 |
+| `weave_delegate` | `{to, task, inputs?}`（可多次调用） | 仅限通道 `delegate`；创建委托；Agent 随后应结束回合；全部结果到齐后 server resume 委托方并附上结果 |
+| `weave_reply` | `{delegation_id, result}` | 被委托方交回结果（等价于被委托任务的 submit） |
+| `weave_send` | `{to, body}` | 仅限通道 `message`；进对方邮箱；对方空闲时作为新回合投递（受预算限制），忙时排队到下一回合开头 |
+| `weave_discuss_say` | `{position, reasoning, agree}` | 讨论节点中的一次发言（仅讨论回合可用） |
+
+规则：
+- 只能在声明过的通道内通信；消息不改变流程状态。
+- 委托不阻塞：发出委托后结束回合，等结果再被唤醒。发起委托时检测委托环（A→B→…→A 等待链）并拒绝。
+- 预算：每通道 `maxCalls`、消息跳数上限、每 Run 全局 dispatch 上限、连续失败熔断。
+- 不支持 MCP 的 CLI：兜底为 `weave` 命令行（同样的工具以子命令形式提供）+ 在 prompt 里说明用法。
+
+## 6. 编排方式（第一阶段）
+
+1. **固定流程**：流程连线 + 条件 + 字段映射 + 有上限循环（v24 已有，移到服务端）。
+2. **指导者委托**：指导者节点（如 Codex）通过 `weave_delegate` 把子任务派给通道内的 B、C；B、C 可以是图中的普通 Agent 节点（只接受委托的节点可不接流程连线）。被委托节点默认 `workspace:'worktree'`。
+3. **讨论**：讨论节点由引擎主持。每轮按顺序给每个参与者一个回合：输入 = 议题 + 最近 `keepRecentRounds` 轮原文 + 更早轮次的压缩摘要；参与者用 `weave_discuss_say` 发言。终止：全员 agree / 主持人判定 / 达到 `maxRounds`。有主持人时，每轮结束由主持人回合产出本轮小结与是否结束；无主持人时用最后一轮发言汇总作结论（由最后一位发言者额外产出 `conclusion`）。输出 `conclusion`、`transcript`、`consensus`。
+
+## 7. 上下文共享
+- 默认 `none`：下游只拿到连线映射的字段。
+- `summary`：上游 Agent 在 `weave_submit` 中附带 `context_summary`（字数上限，默认 1500 字），下游 prompt 里作为"上游背景（参考资料）"注入。摘要由上游自己写，不额外开会话。
+
+## 8. 界面（apps/web）
+- 画布沿用 v24；Agent 节点配置增加：会话策略、上下文共享、提供方配置、工作区隔离；新增通道连线与讨论节点。
+- 运行面板：节点状态实时更新（WebSocket）；点击节点显示该会话的事件流（消息、工具调用、命令输出）；单独的编排日志页。
+- 接管：节点所在 Run 结束（或该会话无进行中的 dispatch）后，出现"继续对话"输入框（headless resume）和"在终端打开"命令（如 `claude --resume <id>`、`codex resume <id>`）。执行中输入框禁用。
+- 设置页：提供方配置的增删改（密钥只写不读回）。
+- AI 编排助手（planner-chat）保留，改为调用 server 的 `/api/plans`，并让它认识新节点类型和字段。
+
+## 9. 安全
+- server 只监听 127.0.0.1；所有 API 需要本机会话令牌（首次启动打印带令牌的 URL），校验 Host 与 Origin，防 DNS 重绑定和跨站请求。
+- 上游输出只当数据；路由只看结构化字段。
+- CLI 的登录凭据留在各自目录，Weave 不读取；提供方密钥只在启动子进程时以环境变量/临时文件注入，临时文件回合结束即删除。
