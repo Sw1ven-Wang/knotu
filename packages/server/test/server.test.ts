@@ -1067,3 +1067,14 @@ test('maps the CLI cwd into the project subdirectory of an isolated worktree',as
   expect(git(directory,['show',published+':packages/app/child.txt'])).toBe('in-subdirectory\n');
   expect(app.engine.sessions.get(app.store.dispatches(run.id)[0].session_id!).cwd).toContain(join('packages','app'));
 },15000);
+
+test('rejects a competing persistent-worktree run before dispatch and while paused',async()=>{
+  await initArtifactRepo();
+  const flow=await api('workflows','POST',{graph:linear('Lease',agent('a','codex',{
+    workspace:'worktree',sessionPolicy:'persistent',prompt:'[node=a] [delay=1600]',
+  }))},201);
+  const first=await api('workflows/'+flow.id+'/runs','POST',{},201);
+  expect((await api('workflows/'+flow.id+'/runs','POST',{},409)).error).toContain('正在使用');
+  await api('runs/'+first.id+'/pause','POST',{});
+  expect((await api('workflows/'+flow.id+'/runs','POST',{},409)).error).toContain(first.id);
+},15000);

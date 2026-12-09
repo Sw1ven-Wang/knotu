@@ -138,6 +138,7 @@ export class Engine {
       const base=this.worktrees.baseline();
       for(const node of graph.nodes)if(node.type==='agent'&&node.workspace==='worktree'){
         if(!base)throw new HttpError(422,'隔离工作区需要有提交的 Git 仓库。');
+        this.worktrees.assertPersistentAvailable({id,workflow_id:workflowId},node);
         if(node.sessionPolicy==='persistent'&&this.worktrees.dirtyPersistent({id,workflow_id:workflowId},node))throw new HttpError(409,'持久隔离工作区有未提交改动：'+node.name);
       }
       const state = createRun(graph);
