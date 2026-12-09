@@ -67,6 +67,7 @@ Agent 节点（原 `type:'cli'`）新增：
   cli: 'codex' | 'claude' | 'antigravity',
   providerProfile?: string,          // 不填则用 CLI 本机默认登录
   model?: string,
+  permission?: 'read-only' | 'workspace-write' | 'full', // 默认 'workspace-write'
   sessionPolicy: 'fresh' | 'run' | 'persistent',   // 默认 'fresh'
   shareContext: 'none' | 'summary',  // 默认 'none'；作为上游时是否附带压缩摘要
   workspace: 'shared' | 'worktree',  // 默认 'shared'；并行改代码时用 'worktree'
@@ -75,7 +76,7 @@ Agent 节点（原 `type:'cli'`）新增：
 ```
 
 新增节点 / 元素：
-- **通道 `channels`**：`{from, to, kinds:['delegate','message'], maxCalls}`。画布上以虚线表示，与流程连线区分。Agent 只能在声明过的通道内委托、发消息。
+- **通道 `channels`**：`{id, from, to, kinds:['delegate','message'], maxCalls}`。画布上以虚线表示，与流程连线区分。Agent 只能在声明过的通道内委托、发消息。
 - **讨论节点 `type:'discussion'`**：`{participants:[nodeKey], moderator?:nodeKey, topicSource, maxRounds, endWhen:'consensus'|'moderator'|'maxRounds', keepRecentRounds:1}`；输出字段 `conclusion:string`、`transcript:array`、`consensus:boolean`。
 
 ## 4. 执行模型
@@ -103,20 +104,20 @@ interface CliAdapter {
   interrupt(): Promise<void>
 }
 ```
-- Codex：`codex exec --json [resume <id>]`，从 JSONL 事件取 thread/session id；MCP 和提供方用 `-c` 覆盖注入（`mcp_servers.weave.*`、`model_provider`、`model_providers.<x>.*`），或用临时 `CODEX_HOME`（复制必要的认证文件需评估）。不改 `~/.codex/config.toml`。
-- Claude Code：`claude -p --output-format stream-json --verbose [--resume <id> | --session-id <uuid>] --mcp-config <临时json>`；提供方用环境变量 `ANTHROPIC_BASE_URL` / `ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_MODEL` 注入。
-- Antigravity（`agy`）：沿用 v24 的 stream-json 调用；resume、MCP、自定义端点能力需实测，不支持的能力在 `capabilities()` 返回 false，界面降级（例如只能 `fresh`、不能选提供方配置），不支持 MCP 时走第 5 节的兜底。
-- Windows：沿用 relay_cli.py 的可执行文件解析（只从 PATH 绝对目录找，npm `.cmd` 垫片改为 `node.exe + cli.js` 直接启动，不经 shell），进程树终止用 `taskkill /T /F`；Linux 用进程组 SIGKILL。
+- Codex：`codex exec --json [resume <id>]`，从 JSONL 事件取 thread/session id；MCP 和提供方用 `-c` 覆盖注入（`mcp_servers.weave.*`、`model_provider`、`model_providers.<x>.*`）。不改 `~/.codex/config.toml`。
+- Claude Code：`claude -p --output-format stream-json --verbose [--resume <id> | --session-id <uuid>] --mcp-config <临时json>`；提供方在同一份回合 settings 中通过 `apiKeyHelper` 注入密钥并覆盖端点和模型。
+- Antigravity（`agy`）：支持 stream-json 与 `--conversation` 续接。M4 不改用户或项目的 MCP 配置，使用第 5 节的命令兜底。提供方沿用本机登录。
+- Windows：以 v24 的规则解析可执行文件（只从 PATH 绝对目录找，npm `.cmd` 垫片改为 `node.exe + cli.js` 直接启动，不经 shell），进程树终止用 `taskkill /T /F`；Linux 用进程组 SIGKILL。
 - 每回合有超时、输出大小上限；取消 = 中断进程，dispatch 标 cancelled。
 
 ### 4.4 完成判定
-- 以 `weave_submit` 的结构化提交为准，并按节点 `fields` 校验（core 的 protocolError 逻辑）。
+- Codex、Claude 以最后一次通过 `fields` 校验的 `weave_submit` 为准。逐项交付同时提交 `done` 与 `cursor`。委托的结果按目标节点字段校验，单次返回。
 - 回合结束却没有有效提交：在同一会话 resume 一次提醒（附校验错误），最多 2 次；仍失败则 dispatch 失败、Run 暂停并在面板上报。
 - 兼容兜底：CLI 不支持 MCP 时，解析最后一条消息中的 JSON（v24 的 parse_answer 逻辑）。
 
 ## 5. Agent 通信协议（MCP）
 
-server 为每个 dispatch 生成一个短期令牌，启动一个 stdio MCP 服务进程（`weave mcp --token <t>`，通过本地 HTTP 回连 server）注入给 CLI。身份由令牌决定，Agent 不能自报身份。
+server 为每个 CLI 回合签发随机能力令牌，由进程私有目录中的 0600 文件交给 `weave mcp --credential-file <path>`。stdio 服务通过本机 HTTP 回连，能力绑定当前 Run、派发、节点和会话。参数中仅传文件路径。回合结束撤销授权并删除目录，服务重启先清理残留。每回合的工具清单只展示可用工具，`to` 的枚举由通道决定。
 
 | 工具 | 参数 | 行为 |
 |---|---|---|
@@ -124,18 +125,21 @@ server 为每个 dispatch 生成一个短期令牌，启动一个 stdio MCP 服�
 | `weave_delegate` | `{to, task, inputs?}`（可多次调用） | 仅限通道 `delegate`；创建委托；Agent 随后应结束回合；全部结果到齐后 server resume 委托方并附上结果 |
 | `weave_reply` | `{delegation_id, result}` | 被委托方交回结果（等价于被委托任务的 submit） |
 | `weave_send` | `{to, body}` | 仅限通道 `message`；进对方邮箱；对方空闲时作为新回合投递（受预算限制），忙时排队到下一回合开头 |
-| `weave_discuss_say` | `{position, reasoning, agree}` | 讨论节点中的一次发言（仅讨论回合可用） |
+
 
 规则：
 - 只能在声明过的通道内通信；消息不改变流程状态。
 - 委托不阻塞：发出委托后结束回合，等结果再被唤醒。发起委托时检测委托环（A→B→…→A 等待链）并拒绝。
-- 预算：每通道 `maxCalls`、消息跳数上限、每 Run 全局 dispatch 上限、连续失败熔断。
+- 委托方保留工作流令牌和会话，派发进入 `waiting` 并让出 CLI 槽位。所有子任务结束后，在原会话附上各项结果继续。子任务失败通过结果回传，父链可以继续委托或提交。若持久会话正在另一 Run 等待委托，则本次委托返回失败，防止两个 Run 互相等待。
+- 每通道每 Run 的总调用上限为 `maxCalls`；委托和消息唤醒共用每 Run 100 次通信派发预算。工作流连线继续使用核心的 `limit`。同一目标连续失败三次熔断，最大委托深度三层。
+- 邮件在目标节点下一回合开头交付。存在本 Run 内的空闲会话时可单独唤醒消息回合。消息链超过四跳时只入队，消息回合没有工作流令牌。
+- 运行暂停或重启时，待执行的通信派发取消或中断，继续运行按工作流令牌重试。Run 结束后不再唤醒节点，未投递的邮箱记录保留。历史委托与结果保留。
 - 不支持 MCP 的 CLI：兜底为 `weave` 命令行（同样的工具以子命令形式提供）+ 在 prompt 里说明用法。
 
 ## 6. 编排方式（第一阶段）
 
 1. **固定流程**：流程连线 + 条件 + 字段映射 + 有上限循环（v24 已有，移到服务端）。
-2. **指导者委托**：指导者节点（如 Codex）通过 `weave_delegate` 把子任务派给通道内的 B、C；B、C 可以是图中的普通 Agent 节点（只接受委托的节点可不接流程连线）。被委托节点默认 `workspace:'worktree'`。
+2. **指导者委托**：指导者节点（如 Codex）通过 `weave_delegate` 把子任务派给通道内的 B、C；B、C 可以是图中的普通 Agent 节点（只接受委托的节点可不接流程连线）。M4 中并行 Agent 共享工作区，可能同时修改同一文件。工作树隔离从 M6 开始。
 3. **讨论**：讨论节点由引擎主持。每轮按顺序给每个参与者一个回合：输入 = 议题 + 最近 `keepRecentRounds` 轮原文 + 更早轮次的压缩摘要；参与者用 `weave_discuss_say` 发言。终止：全员 agree / 主持人判定 / 达到 `maxRounds`。有主持人时，每轮结束由主持人回合产出本轮小结与是否结束；无主持人时用最后一轮发言汇总作结论（由最后一位发言者额外产出 `conclusion`）。输出 `conclusion`、`transcript`、`consensus`。
 
 ## 7. 上下文共享
@@ -150,6 +154,6 @@ server 为每个 dispatch 生成一个短期令牌，启动一个 stdio MCP 服�
 - AI 编排助手（planner-chat）保留，改为调用 server 的 `/api/plans`，并让它认识新节点类型和字段。
 
 ## 9. 安全
-- server 只监听 127.0.0.1；所有 API 需要本机会话令牌（首次启动打印带令牌的 URL），校验 Host 与 Origin，防 DNS 重绑定和跨站请求。
+- server 只监听 127.0.0.1；浏览器 API 需要本机会话令牌（首次启动打印带令牌的 URL），校验 Host 与 Origin。回合工具端点使用独立的短期授权，拒绝浏览器请求。
 - 上游输出只当数据；路由只看结构化字段。
 - CLI 的登录凭据留在各自目录，Weave 不读取；提供方密钥只在启动子进程时以环境变量/临时文件注入，临时文件回合结束即删除。

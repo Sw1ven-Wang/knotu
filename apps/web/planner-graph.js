@@ -155,14 +155,16 @@ function compilePlan(base,change){
   const p=planObject(change,'流程变更'),allowed=['reset','name','goal','dispatch','limit','nodes','edges','removeNodes','removeEdges'];
   planKeys(p,allowed,'流程');
   const reset=planFlag(p.reset,false),next=structuredClone(base);
-  if(reset){next.nodes=[];next.edges=[];next.material='';next.name='新协作流程';next.goal='完成流程并交付结果。';next.limit=60;next.dispatch='pipeline';next.template='cli-chat'}
+  if(reset){next.nodes=[];next.edges=[];next.channels=[];next.material='';next.name='新协作流程';next.goal='完成流程并交付结果。';next.limit=60;next.dispatch='pipeline';next.template='cli-chat'}
   if(p.name!==undefined)next.name=planText(p.name,'工作流名称',140);
   if(p.goal!==undefined)next.goal=planText(p.goal,'工作流目标',3000);
   if(p.dispatch!==undefined)next.dispatch=planChoice(p.dispatch,['pipeline','serial'],'执行方式');
   if(p.limit!==undefined)next.limit=planCount(p.limit,'总步数上限');
   for(const id of planList(p.removeNodes??[],'移除节点',180)){
     if(!next.nodes.some(n=>n.id===planId(id)))throw Error('要移除的节点不存在 '+id);
-    next.nodes=next.nodes.filter(n=>n.id!==id);next.edges=next.edges.filter(e=>e.from!==id&&e.to!==id);
+    next.nodes=next.nodes.filter(n=>n.id!==id);
+    if(next.channels)next.channels=next.channels.filter(c=>c.from!==id&&c.to!==id);
+    next.edges=next.edges.filter(e=>e.from!==id&&e.to!==id);
   }
   for(const ref of planList(p.removeEdges??[],'移除连线',550)){
     const from=planId(ref.from),to=planId(ref.to);

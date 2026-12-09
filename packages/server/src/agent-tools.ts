@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { agentOutput } from '@weave/core';
 import type { AgentNode, AgentRequest, Data } from '@weave/core';
 import { HttpError, Store } from './store.js';
@@ -56,21 +56,50 @@ export function submit(store: Store, dispatch: DispatchRow, node: AgentNode, req
 }
 
 export function latestSubmission(store: Store, id: string, after = 0) {
-  const rows=store.db.prepare('SELECT payload_json,valid,error FROM submissions WHERE dispatch_id=? AND rowid>? ORDER BY rowid DESC').all(id,after);
-  const valid=rows.find(row=>row.valid===1);
-  return {output:valid?JSON.parse(String(valid.payload_json)) as Data:undefined,error:rows[0]?.error as string|undefined};
+  const latest=store.db.prepare('SELECT payload_json FROM submissions WHERE dispatch_id=? AND valid=1 AND rowid>? ORDER BY rowid DESC LIMIT 1')
+    .get(id,after);
+  const invalid=latest?undefined:store.db.prepare('SELECT error FROM submissions WHERE dispatch_id=? AND rowid>? ORDER BY rowid DESC LIMIT 1')
+    .get(id,after);
+  return {output:latest?JSON.parse(String(latest.payload_json)) as Data:undefined,error:invalid?.error as string|undefined};
 }
 
 export function toolClient(path: string) {
   const {origin,token}=JSON.parse(readFileSync(path,'utf8')) as {origin:string;token:string};
   if(!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin)||!/^[\w-]{43}$/.test(token)) throw Error('回合授权文件无效。');
-  return async (input: unknown) => {
-    const response=await fetch(origin+'/turn-tools',{
-      method:'POST',redirect:'error',headers:{'content-type':'application/json',authorization:'Bearer '+token},
-      body:JSON.stringify(input),signal:AbortSignal.timeout(10000),
-    });
-    const value=await response.json() as {error?:string;tools?:Tool[]};
-    if(!response.ok)throw Error(value.error??'工具请求失败。');
-    return value;
-  };
+  return (input: unknown) => callTurnTool(origin,token,input);
+}
+
+async function callTurnTool(origin:string, token:string, input:unknown) {
+  const response=await fetch(origin+'/turn-tools',{
+    method:'POST',redirect:'error',headers:{'content-type':'application/json',authorization:'Bearer '+token},
+    body:JSON.stringify(input),signal:AbortSignal.timeout(10000),
+  });
+  const value=await response.json() as {error?:string;tools?:Tool[]};
+  if(!response.ok)throw Error(value.error??'工具请求失败。');
+  return value;
+}
+
+export function fallbackCommand(path:string, names:string[]) {
+  const safe=/^[a-zA-Z0-9_./-]+$/;
+  if(process.platform==='win32'||!safe.test(path)||!safe.test(process.execPath))return;
+  const executable=join(dirname(path),'weave-tool.mjs');
+  // This narrowly approved command runs outside agy's sandbox. It has no dependency on workspace code.
+  writeFileSync(executable,`#!${process.execPath}
+import { readFileSync } from 'node:fs';
+const callTurnTool = ${callTurnTool.toString()};
+try {
+  const [name, flag, encoded, extra] = process.argv.slice(2);
+  if (flag !== '--json' || !encoded || extra !== undefined) throw Error('需要 --json 参数。');
+  const { origin, token } = JSON.parse(readFileSync(${JSON.stringify(path)}, 'utf8'));
+  if (!/^http:\\/\\/127\\.0\\.0\\.1:\\d+$/.test(origin) || !/^[A-Za-z0-9_-]{43}$/.test(token)) throw Error('回合授权文件无效。');
+  const result = await callTurnTool(origin, token, { action: 'call', name, arguments: JSON.parse(encoded) });
+  console.log(JSON.stringify(result));
+  if (result.error) process.exitCode = 1;
+} catch (error) {
+  console.error(error.message);
+  process.exitCode = 1;
+}
+`,{flag:'wx',mode:0o700});
+  const escaped=executable.replace(/[.]/g,'[.]');
+  return { executable, rule:`command(regex:^${escaped} (${names.join('|')}) --json '[^'\\r\\n]*'$)` };
 }

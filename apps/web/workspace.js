@@ -79,7 +79,7 @@ function renderStepList(){
 }
 function progressView(){
   const list=graph.nodes.filter(isTaskNode);
-  return '<div class="progressList">'+list.map(n=>'<div class="'+(active.has(n.id)?'working':badgesDone.has(n.id)?'finished':'')+'">'+roleBadge(appearance(n))+'<b>'+esc(n.name)+'</b><small>'+ (active.has(n.id)?'处理中':badgesDone.has(n.id)?'已完成':'等待交接')+'</small></div>').join('')+'</div>';
+  return '<div class="progressList">'+list.map(n=>'<div class="'+(active.has(n.id)?'working':badgesDone.has(n.id)?'finished':'')+'">'+roleBadge(appearance(n))+'<b>'+esc(n.name)+'</b><small>'+ (waiting.has(n.id)?'等待委托结果':active.has(n.id)?'处理中':badgesDone.has(n.id)?'已完成':'等待交接')+'</small></div>').join('')+'</div>';
 }
 function reportMarkup(value){
   const text=typeof value==='string'?value:JSON.stringify(value,null,2);

@@ -553,3 +553,114 @@ test('requires the configured Anthropic credential again before reserving a take
   await api('sessions/'+session.id+'/takeover','POST',{prompt:'missing credentials'},422);
   expect(await api('sessions/'+session.id+'/turns')).toHaveLength(1);
 });
+
+function tool(name:string, args:Record<string,unknown>) {
+  return '[tool='+Buffer.from(JSON.stringify({name,...args})).toString('base64url')+']';
+}
+const channel=(from:string,to:string,kinds:('delegate'|'message')[]=['delegate'],maxCalls=3)=>
+  ({id:from+'-'+to,from,to,kinds,maxCalls});
+async function launch(design:Graph) {
+  const saved=await api('workflows','POST',{graph:design},201);
+  return api('workflows/'+saved.id+'/runs','POST',undefined,201);
+}
+async function runStatus(id:string,status:string) {
+  return vi.waitFor(async()=>{
+    const run=await api('runs/'+id);
+    expect(run.status,JSON.stringify(run.records)).toBe(status);
+    return run;
+  },{timeout:11000,interval:40});
+}
+
+test('validates MCP submissions, resumes reminders and invalidates the private capability immediately',async()=>{
+  const run=await launch(linear('MCP submission',agent('mcp','codex',{
+    prompt:'[node=mcp] [correct-submit] [remind] [credential-probe]',
+  })));
+  await runStatus(run.id,'done');
+  const rows=app.store.db.prepare('SELECT valid FROM submissions ORDER BY rowid').all();
+  expect(rows.map(row=>row.valid)).toEqual([0,0,1]);
+  const {path,token}=JSON.parse(await readFile(join(directory,'credential-probe.json'),'utf8'));
+  await expect(stat(path)).rejects.toMatchObject({code:'ENOENT'});
+  const rejected=await fetch(app.url+'turn-tools',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+    body:JSON.stringify({action:'list'})});
+  expect(rejected.status).toBe(401);
+},14000);
+
+test('resumes the leader in the same session after both delegate outcomes arrive',async()=>{
+  const lead=agent('leader','codex',{prompt:'[node=leader] '+tool('weave_delegate',{to:'claude',task:'Inspect'})+
+    tool('weave_delegate',{to:'agy',task:'Check'})});
+  const design=linear('Multiple delegates',lead);
+  design.nodes.push(agent('claude','claude',{prompt:'[node=claude] [delay=100]'}),agent('agy','antigravity',{prompt:'[failure]'}));
+  design.channels=[channel('leader','claude'),channel('leader','agy')];
+  const run=await launch(design);
+  await runStatus(run.id,'done');
+  const assignments=app.store.db.prepare('SELECT to_node,status,result_json,delivered FROM delegations ORDER BY rowid').all();
+  expect(assignments.map(row=>[row.to_node,row.status,row.delivered])).toEqual([['claude','done',1],['agy','failed',1]]);
+  const rows=await api('runs/'+run.id+'/dispatches');
+  expect(rows.filter((d:{turn_kind:string})=>d.turn_kind==='workflow')).toHaveLength(1);
+  const session=await api('sessions/'+rows[0].session_id+'/turns');
+  const events=await api('dispatches/'+session[0].id+'/events');
+  expect(events.filter((item:{event:{kind:string}})=>item.event.kind==='session')).toHaveLength(2);
+  expect(JSON.stringify(events)).toContain('委托结果已到齐');
+},14000);
+
+test('rejects cyclic, undeclared and over-budget delegate calls through the stdio client',async()=>{
+  const call=(to:string,expectError?:string)=>tool('weave_delegate',{to,task:'Review',expectError});
+  const design=linear('Delegation guards',agent('a','codex',{prompt:'[node=a] '+call('b')+call('b','上限')+call('unknown','未声明')}));
+  design.nodes.push(agent('b','claude',{prompt:'[node=b] '+call('a','委托环')+call('c')}),
+    agent('c','codex',{prompt:'[node=c] '+call('a','委托环')}));
+  design.channels=[channel('a','b',['delegate'],1),channel('b','a'),channel('b','c'),channel('c','a')];
+  const run=await launch(design);
+  const completed=await runStatus(run.id,'done');
+  expect(JSON.stringify(completed.records)).toContain('检测到委托环');
+  expect(JSON.stringify(completed.records)).toContain('未声明此通道');
+  expect(app.store.db.prepare('SELECT status FROM delegations ORDER BY rowid').all().map(row=>row.status)).toEqual(['done','done']);
+},14000);
+
+test('queues messages for a fresh node and wakes a previous session without consuming a flow token',async()=>{
+  const first=agent('first','codex',{prompt:'[node=first] '+tool('weave_send',{to:'second',body:'hello second'})});
+  const second=agent('second','claude',{prompt:'[node=second] '+tool('weave_send',{to:'first',body:'hello first'})});
+  const design=linear('Mail delivery',first,second,agent('tail','antigravity',{prompt:'[node=tail] [delay=3500]'}));
+  design.channels=[channel('first','second',['message'],10),channel('second','first',['message'],10)];
+  const run=await launch(design);
+  await runStatus(run.id,'done');
+  const dispatch=app.store.db.prepare("SELECT * FROM dispatches WHERE turn_kind='message'").all();
+  expect(dispatch.length).toBeGreaterThan(0);
+  const mail=app.store.db.prepare('SELECT status,hop FROM mailbox ORDER BY rowid').all();
+  expect(mail.slice(0,2).map(item=>[item.status,item.hop])).toEqual([['delivered',1],['delivered',2]]);
+  expect(mail.map(item=>item.hop)).toEqual([1,2,3,4,5]);
+  expect(dispatch).toHaveLength(3);
+  expect(mail.at(-1)?.status).toBe('queued');
+},14000);
+
+test('uses a real scoped helper for Antigravity fallback submissions', {skip:process.platform==='win32',timeout:14000}, async()=>{
+  const run=await launch(linear('Command fallback',agent('agy','antigravity',{prompt:'[node=agy] [fallback-submit]'})));
+  await runStatus(run.id,'done');
+  expect(app.store.db.prepare('SELECT valid FROM submissions').get()?.valid).toBe(1);
+});
+
+test('rejects a fourth level of delegation and accepts a scoped reply',async()=>{
+  const delegate=(to:string,expectError?:string)=>tool('weave_delegate',{to,task:'Review',expectError});
+  const design=linear('Delegate depth',agent('one','codex',{prompt:'[node=one] '+delegate('two')}));
+  design.nodes.push(agent('two','codex',{prompt:'[node=two] '+delegate('three')}),
+    agent('three','claude',{prompt:'[node=three] '+delegate('four')}),
+    agent('four','codex',{prompt:'[node=four] [reply] '+delegate('five','深度上限')}),
+    agent('five','claude'));
+  design.channels=[channel('one','two'),channel('two','three'),channel('three','four'),channel('four','five')];
+  const run=await launch(design);
+  await runStatus(run.id,'done');
+  expect(app.store.db.prepare('SELECT depth FROM delegations ORDER BY depth').all().map(row=>row.depth)).toEqual([1,2,3]);
+  expect(app.store.db.prepare("SELECT count(*) n FROM events WHERE kind='tool_result' AND json_extract(payload_json,'$.id')='weave_reply'").get()?.n).toBe(1);
+},14000);
+
+test('returns subordinate failures to the parent and opens the fuse after three in the same run',async()=>{
+  const delegate=()=>tool('weave_delegate',{to:'sub',task:'Run failure probe'});
+  const plan=agent('lead','codex',{prompt:'[node=lead] '+delegate()+delegate()+delegate()+
+    tool('weave_delegate',{to:'sub',task:'Reject this call',expectError:'已熔断',afterDelegation:true})});
+  const design=linear('Delegation fuse',plan);
+  design.nodes.push(agent('sub','claude',{prompt:'[node=sub] [failure]'}));
+  design.channels=[channel('lead','sub',['delegate'],8)];
+  const run=await launch(design);
+  await runStatus(run.id,'done');
+  expect(app.store.db.prepare('SELECT status FROM delegations ORDER BY rowid').all().map(row=>row.status)).toEqual(['failed','failed','failed']);
+  expect(JSON.stringify(await api('runs/'+run.id+'/logs'))).toContain('已熔断');
+},14000);

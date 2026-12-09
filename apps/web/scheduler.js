@@ -10,7 +10,9 @@ function refreshRecovery(){
 }
 function displayRecord(entry){
  if(!entry.nodeId)return entry;
- const data=JSON.parse(entry.output);
+ let data;
+ try{data=JSON.parse(entry.output)}catch{return entry}
+ if(!data||typeof data!=='object')return entry;
  if(data.cli)data.cli=cliTools[data.cli]?.title||data.cli;
  return {...entry,output:JSON.stringify(data,null,2)};
 }
@@ -21,7 +23,7 @@ function applyRun(run,show=false){
  currentRun=run;running=run.status==='running';active=new Set(run.active);waiting=new Set(run.waiting);
  records=run.records.map(displayRecord);
  badgesDone.clear();
- for(const entry of records)if(entry.nodeId)badgesDone.set(entry.nodeId,(badgesDone.get(entry.nodeId)||0)+1);
+ for(const entry of records)if(entry.nodeId&&entry.round!==undefined)badgesDone.set(entry.nodeId,(badgesDone.get(entry.nodeId)||0)+1);
  lastResult=run.outputs.length?{items:run.outputs,goal:run.goal,material:run.material,partial:!!run.missing}:null;
  if(show){sideTab='result';mobilePane='task';panelView='run'}
  const label=running?'本机 CLI 运行 · 已完成 '+run.count+' 步'

@@ -3,13 +3,14 @@ const eventLabels={session:'会话',message:'助手',reasoning:'推理摘要',to
 let sessionPanel;
 
 function eventMarkup(event){
- const label=eventLabels[event.kind]||event.kind;
+ const label=event.kind==='message'&&event.text.startsWith('提交提醒')?'提交提醒':
+  event.kind==='message'&&event.text.startsWith('委托结果')?'委托续接':eventLabels[event.kind]||event.kind;
  if(event.kind==='message'||event.kind==='error')return '<div class="sessionMessage '+(event.kind==='error'?'sessionError':'')+'"><small>'+label+'</small><p>'+esc(event.text)+'</p></div>';
  if(event.kind==='session')return '<small>CLI 会话 '+esc(event.cliSessionId)+'</small>';
  if(event.kind==='turn_end')return '<small>'+(event.ok?'回合完成':'回合失败')+'</small>';
  if(event.kind==='usage')return '<small>输入 '+esc(event.input??'—')+' · 输出 '+esc(event.output??'—')+' token'+(event.cached?' · 缓存 '+esc(event.cached):'')+'</small>';
  const value=event.text??event.value??event.output??event.input??event.changes??event;
- const detail=event.name??event.command??'';
+ const detail=event.name??event.command??(event.kind==='tool_result'&&event.id?.startsWith('weave_')?event.id:'');
  const content=event.kind==='command'?event.command+(event.output?'\n'+event.output:'')+(event.exitCode!==undefined?'\n退出码 '+event.exitCode:''):
   typeof value==='string'?value:JSON.stringify(value,null,2);
  return '<details class="sessionEvent"><summary>'+esc(label)+(detail?' · '+esc(String(detail).slice(0,90)):'')+'</summary><pre>'+esc(content)+'</pre></details>';

@@ -63,17 +63,29 @@ export class AgentChannels {
     const seen=new Set([channel.to]);
     for(const node of seen)for(const link of links)if(link.from_node===node)seen.add(String(link.to_node));
     if(seen.has(dispatch.node_key))return reject('检测到委托环。');
-    const failures=this.store.db.prepare("SELECT status FROM delegations WHERE run_id=? AND to_node=? AND status IN ('done','failed') ORDER BY completed_at DESC,rowid DESC LIMIT 3")
-      .all(dispatch.run_id,channel.to);
-    if(failures.length===3&&failures.every(row=>row.status==='failed'))return reject('目标节点连续失败 3 次，委托已熔断。');
-    const budget=Math.max(1,graph.limit||100);
-    const total=Number(this.store.db.prepare('SELECT count(*) AS n FROM delegations WHERE run_id=?').get(dispatch.run_id)?.n)+
-      Number(this.store.db.prepare("SELECT count(*) AS n FROM dispatches WHERE run_id=? AND turn_kind!='delegate'").get(dispatch.run_id)?.n);
-    if(total>=budget)return reject('已达到 Run 派发预算。');
+    if(this.fused(dispatch.run_id,channel.to))return reject('目标节点连续失败 3 次，委托已熔断。');
+    if(!this.hasBudget(dispatch.run_id))return reject('已达到 Run 通信派发预算。');
     this.store.db.prepare("INSERT INTO delegations(id,run_id,parent_dispatch_id,from_node,to_node,task_json,status,channel_id,depth) VALUES(?,?,?,?,?,?,'queued',?,?)")
       .run(id,dispatch.run_id,dispatch.id,dispatch.node_key,channel.to,JSON.stringify({task:content,inputs}),channel.id,depth);
     this.log(dispatch,'创建委托',channel.to+' · '+id);
     return {delegation_id:id};
+  }
+
+  hasBudget(runId:string) {
+    const count=this.store.db.prepare("SELECT (SELECT count(*) FROM delegations WHERE run_id=?) + "+
+      "(SELECT count(*) FROM dispatches WHERE run_id=? AND turn_kind='message') AS n").get(runId,runId);
+    return Number(count?.n)<100;
+  }
+
+  fused(runId:string,nodeId:string) {
+    const recent=this.store.db.prepare("SELECT status FROM delegations WHERE run_id=? AND to_node=? AND status IN ('done','failed') AND completed_at IS NOT NULL ORDER BY completed_at DESC,rowid DESC LIMIT 3")
+      .all(runId,nodeId);
+    return recent.length===3&&recent.every(row=>row.status==='failed');
+  }
+
+  rejectQueued(runId:string,assignment:Delegation,reason:string) {
+    this.store.db.prepare("UPDATE delegations SET status='failed',result_json=? WHERE id=?").run(JSON.stringify({error:reason}),assignment.id);
+    this.store.log(runId,[{title:'委托拒绝',nodeId:assignment.to_node,output:reason}]);
   }
 
   assignment(dispatchId:string) {

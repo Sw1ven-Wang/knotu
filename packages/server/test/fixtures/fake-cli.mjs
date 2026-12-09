@@ -1,6 +1,6 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { execSync, spawn } from 'node:child_process';
+import { execFileSync, execSync, spawn } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 
@@ -88,16 +88,45 @@ if(config&&!free&&!planning&&!prompt.includes('[invalid]')){
  const client=new Client({name:'weave-fake-cli',version:'1'});
  try{
   await client.connect(new StdioClientTransport(config));
-  if(!(await client.listTools()).tools.some(t=>t.name==='weave_submit'))throw Error('Missing submit tool');
+  const messageTurn=prompt.includes('这是消息回合');
+  if(!messageTurn&&!(await client.listTools()).tools.some(t=>t.name==='weave_submit'))throw Error('Missing submit tool');
   if(prompt.includes('[correct-submit]')){
    const invalid=await client.callTool({name:'weave_submit',arguments:{fields:{}}});
    if(!invalid.isError)throw Error('Invalid submission was accepted');
   }
-  if(!prompt.includes('[remind]')||prompt.includes('提交提醒')){
-   const result=await client.callTool({name:'weave_submit',arguments:{fields:data,done:output.done,cursor:output.cursor}});
+  const actions=[...prompt.matchAll(/\[tool=([A-Za-z0-9_-]+)\]/g)].map(match=>JSON.parse(Buffer.from(match[1],'base64url')));
+  const afterDelegation=prompt.includes('已完成的委托');
+  for(const action of actions.filter(action=>Boolean(action.afterDelegation)===afterDelegation)){
+    const {name,expectError,resultFile,afterDelegation:_,...parameters}=action;
+    const result=await client.callTool({name,arguments:parameters});
+    if(Boolean(result.isError)!==Boolean(expectError)||expectError&&!JSON.stringify(result.content).includes(expectError))
+      throw Error('Unexpected tool result: '+JSON.stringify(result.content));
+    if(resultFile)await writeFile(resultFile,JSON.stringify(result.content));
+  }
+  const waitForDelegates=actions.some(action=>action.name==='weave_delegate'&&!action.expectError&&Boolean(action.afterDelegation)===afterDelegation);
+  if(!messageTurn&&!waitForDelegates&&(!prompt.includes('[remind]')||prompt.includes('提交提醒'))){
+   const assignment=prompt.match(/委托任务 ([a-f0-9-]+)/)?.[1];
+   const result=prompt.includes('[reply]')&&assignment
+     ? await client.callTool({name:'weave_reply',arguments:{delegation_id:assignment,result:data}})
+     : await client.callTool({name:'weave_submit',arguments:{fields:data,done:output.done,cursor:output.cursor}});
    if(result.isError)throw Error(JSON.stringify(result.content));
   }
  }finally{await client.close();}
+}
+if(format==='antigravity' && prompt.includes('[fallback-submit]')){
+ const launcher=prompt.match(/可调用 (\S+weave-tool\.mjs)/)?.[1];
+ if(!launcher)throw Error('Missing temporary tool launcher');
+ const settings=JSON.parse(value('--settings'));
+ if(!settings.permissions.allow.some(rule=>rule.includes('weave_submit')))throw Error('Missing scoped allow rule');
+ const result=execFileSync(launcher,['weave_submit','--json',JSON.stringify({fields:data})],{encoding:'utf8'});
+ if(!result.includes('已提交'))throw Error('Fallback tool submission rejected');
+}
+if(prompt.includes('[credential-probe]')){
+ const path=process.env.WEAVE_TURN_FILE;
+ const {token}=JSON.parse(await readFile(path,'utf8'));
+ const argv=process.platform==='linux'?await readFile('/proc/self/cmdline','utf8'):args.join(' ');
+ if(argv.includes(token))throw Error('Capability appeared in process arguments');
+ await writeFile(join(process.cwd(),'credential-probe.json'),JSON.stringify({path,token}));
 }
 let answer = free?'续接 '+history.length+' : '+prompt:prompt.includes('[invalid]') ? 'invalid JSON' : '\x60\x60\x60json\n' + JSON.stringify(output) + '\n\x60\x60\x60';
 if (planning) {

@@ -23,7 +23,7 @@ const resultLimit = 2 * 1024 * 1024, outputLimit = 16 * resultLimit;
 
 export type TurnOptions = {
   sessionId?: string; prompt: string; cwd: string; env: NodeJS.ProcessEnv;
-  mcp?: { command: string; args: string[] }; permission?: Permission; secrets?: string[]; profile?: ProviderConfig; model?: string; structured?: boolean; turnDirectory?: string;
+  mcp?: { command: string; args: string[] }; permission?: Permission; toolRule?: string; secrets?: string[]; profile?: ProviderConfig; model?: string; structured?: boolean; turnDirectory?: string;
   signal: AbortSignal; planning?: boolean; onProcess?: (identity: ProcessIdentity) => void; onCleanup?: (clean: boolean) => void;
 };
 export interface CliAdapter {
@@ -195,7 +195,7 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
         if(id==='claude'&&!planning&&options.permission!=='full'){
           const index=launch.args.indexOf('--settings');
           const settings=index<0?{}:JSON.parse(launch.args[index+1]);
-          settings.sandbox={enabled:true,failIfUnavailable:true,allowUnsandboxedCommands:false,
+          settings.sandbox={enabled:true,failIfUnavailable:true,autoAllowBashIfSandboxed:true,allowUnsandboxedCommands:false,
             filesystem:{allowWrite:[],denyWrite:options.permission==='read-only'?['.']:[]}};
           if(index<0)launch.args.push('--settings',JSON.stringify(settings));
           else launch.args[index+1]=JSON.stringify(settings);
@@ -211,6 +211,13 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
           mcpArgs.push('-c','mcp_servers.weave.command='+JSON.stringify(options.mcp.command),
             '-c','mcp_servers.weave.args='+JSON.stringify(options.mcp.args),
             '-c','mcp_servers.weave.default_tools_approval_mode="approve"');
+        }
+        if(id==='antigravity'&&!planning){
+          const settings:Record<string,unknown>={};
+          if(options.permission==='full')settings.enableTerminalSandbox=false;
+          else if(options.permission!=='read-only')settings.toolPermission='proceed-in-sandbox';
+          if(options.toolRule)settings.permissions={allow:[options.toolRule]};
+          if(Object.keys(settings).length)launch.args.push('--settings',JSON.stringify(settings));
         }
         const environment = cliEnvironment(process.env, { ...options.env, ...launch.env });
         const secrets = Object.entries(environment).flatMap(([key, value]) =>

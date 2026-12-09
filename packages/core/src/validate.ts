@@ -23,7 +23,7 @@ export function validateGraph(graph: Graph, { connected = true }: { connected?: 
       issues.push({code:'channel',message:'通道需要唯一 ID、不同的 Agent 端点、有效类型和正整数调用上限。'});
     }
     channelIds.add(channel.id);
-    for (const kind of channel.kinds ?? []) channelKinds.add(JSON.stringify([channel.from,channel.to,kind]));
+    for (const kind of Array.isArray(channel.kinds)?channel.kinds:[]) channelKinds.add(JSON.stringify([channel.from,channel.to,kind]));
   }
   for (const node of graph.nodes) {
     if (node.type === 'end' && node.deliver && node.deliver !== 'auto' &&
