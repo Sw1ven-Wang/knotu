@@ -1,3 +1,5 @@
+import { Agent as HttpAgent, get as httpGet } from 'node:http';
+import { Agent as HttpsAgent, get as httpsGet } from 'node:https';
 import { gitArgs, gitEnvironment } from './worktrees.js';
 import { execFile } from 'node:child_process';
 import { access, readFile, stat, statfs } from 'node:fs/promises';
@@ -79,6 +81,27 @@ function login(cli:Cli,result:CommandResult):Answer{
   return warn('登录命令未返回可识别的状态，请在本机确认。',{text:'在终端执行登录状态命令。',command:args.join(' ')},detail);
 }
 
+const [nodeMajor,nodeMinor]=process.versions.node.split('.').map(Number);
+const hasScopedProxy=nodeMajor>24||(nodeMajor===24&&nodeMinor>=5);
+
+async function providerStatus(url:URL,headers:Record<string,string>,env:NodeJS.ProcessEnv,signal:AbortSignal){
+  const tls=url.protocol==='https:';
+  const Agent=tls?HttpsAgent:HttpAgent, get=tls?httpsGet:httpGet;
+  // Node 24.5+ supports request-scoped proxy settings without changing the server's global agent.
+  const agent=new Agent({proxyEnv:hasScopedProxy?env:undefined,keepAlive:false});
+  try{
+    return await new Promise<number>((resolve,reject)=>{
+      const request=get(url,{agent,headers,signal},response=>{
+        const code=response.statusCode;
+        response.destroy();
+        if(code)resolve(code);
+        else reject(Error('Missing HTTP status'));
+      });
+      request.on('error',error=>reject(signal.aborted?signal.reason:error));
+    });
+  }finally{agent.destroy();}
+}
+
 export class Environment {
   private cached?:{at:number;checkedAt:string;checks:Check[]};
   private pending?:{promise:Promise<{checkedAt:string;checks:Check[]}>;listeners:Set<(event:CheckEvent)=>void>;events:CheckEvent[]};
@@ -97,6 +120,8 @@ export class Environment {
   private async probes():Promise<Probe[]>{
     const env=cliEnvironment(process.env), secrets=Object.entries(env).flatMap(([key,value])=>
       value&&/KEY|TOKEN|SECRET|PASSWORD/i.test(key)?[value]:[]);
+    const proxyEnv={...process.env};
+    const proxyConfigured=Boolean(proxyEnv.HTTP_PROXY||proxyEnv.http_proxy||proxyEnv.HTTPS_PROXY||proxyEnv.https_proxy);
     const configs=this.providers.list();
     const profiles=new Map(configs.map(profile=>{
       try{const configured=this.providers.load(profile.id,profile.kind==='openai'?'codex':'claude');
@@ -172,16 +197,14 @@ export class Environment {
     for(const profile of configs){
       const config=profiles.get(profile.id);
       const id='provider.'+profile.id+'.',label=redact(profile.name);
+      const url=new URL(profile.kind==='anthropic'?'v1/models':'models',profile.baseUrl.replace(/\/+$/,'')+'/');
       const reply=async(signal:AbortSignal)=>{
-        const url=new URL(profile.baseUrl+'/models');
         const headers:Record<string,string>={};
         if(config?.secret){
           if(profile.kind==='anthropic'){headers['x-api-key']=config.secret;headers['anthropic-version']='2023-06-01';}
-          else headers.Authorization='Bearer '+config.secret;
+          headers.Authorization='Bearer '+config.secret;
         }
-        const response=await fetch(url,{headers,redirect:'manual',signal:AbortSignal.any([signal,AbortSignal.timeout(5000)])});
-        await response.body?.cancel();
-        return response.status;
+        return providerStatus(url,headers,proxyEnv,AbortSignal.any([signal,AbortSignal.timeout(5000)]));
       };
       let promise:Promise<number>|undefined;
       const response=(signal:AbortSignal)=>promise??=reply(signal);
@@ -190,7 +213,11 @@ export class Environment {
           profile.kind==='anthropic'||profile.hasSecret?fail('没有可读取的提供方密钥。',{text:'在设置中重新填写密钥。'}):warn('未设置密钥，仅适用于无需密钥的端点。')},
         {id:id+'reach',label:label+' · 端点',run:async signal=>{
           try{const code=await response(signal);return ok('端点已返回 HTTP 响应。','GET '+redact(new URL(profile.baseUrl).origin)+' /…/models → HTTP '+code);}
-          catch(error){return fail(error instanceof Error&&error.name==='TimeoutError'?'检测超时。':'无法访问模型列表端点。',{text:'检查地址、代理和网络。'});}
+          catch(error){
+            const timedOut=error instanceof Error&&error.name==='TimeoutError';
+            const proxyHint=proxyConfigured?(hasScopedProxy?'已读取本机代理设置（遵循 NO_PROXY）。':'当前 Node 版本的探测未走代理。'):'';
+            return warn(timedOut?'检测未完成，可重试。':'无法确认模型列表端点可达。',{text:'检查地址、代理和网络。'},(timedOut?'端点检测超过 5 秒。':'')+proxyHint||undefined);
+          }
         }},
         {id:id+'auth',label:label+' · 认证',run:async signal=>{
           if(!config?.secret)return skip('没有密钥，仅检查端点是否可达。');

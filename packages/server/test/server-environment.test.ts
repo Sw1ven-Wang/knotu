@@ -68,7 +68,7 @@ test('provider list probes distinguish authentication from reachability and disc
     expect(at(denied,'reach').status).toBe('ok');
     expect(at(denied,'auth').status).toBe('fail');
     expect(at(unsupported,'auth').status).toBe('skip');
-    expect(at(slow,'reach').summary).toContain('超时');
+    expect(at(slow,'reach')).toMatchObject({status:'warn',summary:'检测未完成，可重试。'});
     expect(JSON.stringify(value)).not.toContain(secret);
   }finally{
     mock.closeAllConnections();
@@ -187,3 +187,56 @@ test.skipIf(process.platform==='win32')('cannot turn an unconfirmed HEAD or queu
     expect.objectContaining({id:'a.codex.login',status:'warn'}),
   ]));
 },10000);
+
+test('checks an Anthropic model list under its configured base path using both auth headers',async()=>{
+  const secret='anthropic-fixture-key-not-for-output';
+  let seen=false;
+  const mock=createServer((request,response)=>{
+    seen=request.method==='GET'&&request.url==='/gateway/v1/models'&&request.headers['x-api-key']===secret&&
+      request.headers.authorization==='Bearer '+secret&&request.headers['anthropic-version']==='2023-06-01';
+    response.writeHead(seen?200:401);
+    response.end('private '+secret);
+  });
+  await new Promise<void>(resolve=>mock.listen(0,'127.0.0.1',resolve));
+  try{
+    const port=(mock.address() as {port:number}).port;
+    vi.stubEnv('no_proxy','127.0.0.1');
+    const profile=await api('providers','POST',{name:'Claude gateway',kind:'anthropic',model:'fixture',
+      baseUrl:'http://127.0.0.1:'+port+'/gateway/',secret},201);
+    const result=await api('environment');
+    expect(seen).toBe(true);
+    expect(checkMap(result)['provider.'+profile.id+'.auth'].status).toBe('ok');
+    expect(JSON.stringify(result)).not.toContain(secret);
+  }finally{
+    mock.closeAllConnections();
+    await new Promise<void>(resolve=>mock.close(()=>resolve()));
+  }
+},15000);
+
+const [proxyNodeMajor,proxyNodeMinor]=process.versions.node.split('.').map(Number);
+test.skipIf(proxyNodeMajor===24&&proxyNodeMinor<5)('uses a scoped HTTP proxy and observes NO_PROXY without changing other requests',async()=>{
+  let proxyHits=0,originHits=0;
+  const origin=createServer((_request,response)=>{originHits++;response.end('origin');});
+  const proxy=createServer((request,response)=>{
+    if(/^http:\/\/127\.0\.0\.1:\d+\/models$/.test(request.url??''))proxyHits++;
+    response.end('proxied');
+  });
+  for(const server of [origin,proxy])await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
+  try{
+    const port=(origin.address() as {port:number}).port;
+    const proxyPort=(proxy.address() as {port:number}).port;
+    await api('providers','POST',{name:'Proxy probe',kind:'openai',model:'fixture',baseUrl:'http://127.0.0.1:'+port,secret:'test-key'},201);
+    vi.stubEnv('http_proxy','http://127.0.0.1:'+proxyPort);
+    vi.stubEnv('no_proxy','example.invalid');
+    await api('environment?refresh=1');
+    expect([proxyHits,originHits]).toEqual([1,0]);
+    vi.stubEnv('no_proxy','127.0.0.1');
+    await api('environment?refresh=1');
+    expect([proxyHits,originHits]).toEqual([1,1]);
+  }finally{
+    for(const server of [origin,proxy]){
+      server.closeAllConnections();
+      await new Promise<void>(resolve=>server.close(()=>resolve()));
+    }
+  }
+},15000);
