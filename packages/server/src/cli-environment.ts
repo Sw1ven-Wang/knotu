@@ -1,5 +1,5 @@
 // Child tools need the user's ordinary environment, but must not register with the parent agent.
-const parentSession = /^(?:ORCA_|CLAUDECODE$|CLAUDE_PID$|CLAUDE_SESSION(?:_|$)|CLAUDE_CODE_(?:OAUTH_TOKEN(?:_|$)|SESSION(?:_|$)|MESSAGING(?:_|$)|CHILD_SESSION(?:_|$)|ENTRYPOINT$|EMIT_SESSION_STATE_EVENTS$|EXECPATH$|PARENT_SESSION(?:_|$)|IPC(?:_|$))|CODEX_.*(?:SESSION|THREAD)|WEAVE_.*(?:TOKEN|AUTH))/i;
+const parentSession = /^(?:ORCA_|CLAUDECODE$|CLAUDE_PID$|CLAUDE_SESSION(?:_|$)|CLAUDE_CODE_(?:SESSION(?:_|$)|MESSAGING(?:_|$)|CHILD_SESSION(?:_|$)|ENTRYPOINT$|EMIT_SESSION_STATE_EVENTS$|EXECPATH$|PLUGIN_DIRS$|SSE_PORT$|PARENT_SESSION(?:_|$)|IPC(?:_|$))|ENABLE_IDE_INTEGRATION$|CLAUDE_EFFORT$|AI_AGENT$|CODEX_.*(?:SESSION|THREAD)|WEAVE_.*(?:TOKEN|AUTH))/i;
 
 export function cliEnvironment(base: NodeJS.ProcessEnv, injected: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   const keyName = (key: string) => process.platform === 'win32' ? key.toUpperCase() : key;
