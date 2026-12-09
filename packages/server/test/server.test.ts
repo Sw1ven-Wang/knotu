@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { identifyProcess } from '../src/process-tree.js';
 import { once } from 'node:events';
 import { mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises';
-import { request } from 'node:http';
+import { createServer, request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -409,7 +409,16 @@ test.each([['codex','openai'],['claude','anthropic']] as const)('injects %s cred
     vi.stubEnv(key,'parent-session-marker');
   }
   const secret='random-test-secret-do-not-persist-in-events';
-  const profile=await api('providers','POST',{name:'测试端点',kind,baseUrl:'http://127.0.0.1:15555/v1',model:'fixture',secret},201);
+  vi.stubEnv('CLAUDE_CODE_OAUTH_TOKEN','ambient-oauth-must-not-appear');
+  const headers: Array<{auth?:string;key?:string;beta?:string|string[]}>=[];
+  const endpoint=createServer((req,res)=>{
+    headers.push({auth:req.headers.authorization,key:String(req.headers['x-api-key']??''),beta:req.headers['anthropic-beta']});
+    req.resume();res.end('{}');
+  });
+  await new Promise<void>(done=>endpoint.listen(0,'127.0.0.1',done));
+  const baseUrl='http://127.0.0.1:'+(endpoint.address() as {port:number}).port+'/v1';
+  try {
+  const profile=await api('providers','POST',{name:'测试端点',kind,baseUrl,model:'fixture',secret},201);
   expect(profile).toMatchObject({hasSecret:true});
   expect(JSON.stringify(await api('providers'))).not.toContain(secret);
   const row=app.store.db.prepare('SELECT secret_ref FROM provider_profiles WHERE id=?').get(profile.id);
@@ -423,7 +432,9 @@ test.each([['codex','openai'],['claude','anthropic']] as const)('injects %s cred
   expect(JSON.stringify(await api('dispatches/'+dispatch.id+'/events'))).not.toContain(secret);
   expect(JSON.stringify(await api('runs/'+run.id+'/logs'))).not.toContain(secret);
   expect(JSON.stringify(messages)).not.toContain(secret);
+  expect(headers).toEqual(cli==='codex'?[{auth:'Bearer '+secret,key:'',beta:undefined}]:[{auth:undefined,key:secret,beta:undefined}]);
   await api('providers/'+profile.id,'DELETE');
+  } finally { await new Promise<void>(done=>endpoint.close(()=>done())); }
 });
 
 test('bounds normalized event history and emits an explicit truncation event', async ()=>{
@@ -460,4 +471,12 @@ test('observes the combined workflow and planner subprocess budget', async ()=>{
     const types=[...active.values()];overlap ||= types.includes(true)&&types.includes(false);
   }
   expect([peak,overlap,active.size]).toEqual([2,true,0]);
+});
+
+test('rejects an unkeyed Anthropic profile before reserving a dispatch', async () => {
+  const profile=await api('providers','POST',{name:'无密钥',kind:'anthropic',baseUrl:'http://127.0.0.1:1',model:''},201);
+  const {id}=await api('workflows','POST',{graph:linear('无密钥',agent('a','claude',{providerProfile:profile.id}))},201);
+  const result=await api('workflows/'+id+'/runs','POST',undefined,422);
+  expect(result.error).toContain('未设置密钥');
+  expect(await api('workflows/'+id+'/runs')).toEqual([]);
 });

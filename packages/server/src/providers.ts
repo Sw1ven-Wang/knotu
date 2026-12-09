@@ -26,6 +26,7 @@ export class Providers {
       try { secret = readFileSync(join(this.directory, row.secret_ref), 'utf8'); }
       catch { throw new HttpError(422, '无法读取提供方密钥，请重新设置。'); }
     }
+    requireProviderSecret(row.kind, secret);
     return { kind: row.kind, baseUrl: row.base_url, model: row.model, secret };
   }
   private removeSecret(ref: string | null) {
@@ -69,17 +70,31 @@ export class Providers {
   }
 }
 
+function requireProviderSecret(kind: ProviderKind, secret: string | undefined) {
+  if (kind === 'anthropic' && !secret?.trim()) throw new HttpError(422, 'Anthropic 提供方未设置密钥，请先在设置中填写。');
+}
+
 export function providerLaunch(cli: Cli, profile: ProviderConfig | undefined, model?: string) {
   const args: string[] = [], env: NodeJS.ProcessEnv = {};
   if (profile && profile.kind !== providerForCli(cli)) throw Error('所选 CLI 不支持此提供方。');
   if (profile?.kind === 'anthropic') {
+    requireProviderSecret(profile.kind, profile.secret);
+    args.push('--bare');
+    env.CLAUDE_CODE_OAUTH_TOKEN = undefined;
+    env.CLAUDE_CODE_USE_BEDROCK = undefined;
+    env.CLAUDE_CODE_USE_VERTEX = undefined;
+    env.CLAUDE_CODE_USE_FOUNDRY = undefined;
+    env.ANTHROPIC_CUSTOM_HEADERS = undefined;
     env.ANTHROPIC_BASE_URL = profile.baseUrl;
-    env.ANTHROPIC_API_KEY = undefined;
-    env.ANTHROPIC_AUTH_TOKEN = profile.secret;
+    env.ANTHROPIC_API_KEY = profile.secret;
+    env.ANTHROPIC_AUTH_TOKEN = undefined;
     if (model || profile.model) env.ANTHROPIC_MODEL = model || profile.model;
   } else if (profile?.kind === 'openai') {
     args.push('-c', 'model_provider="weave"', '-c', 'model_providers.weave.name="Weave provider"',
-      '-c', 'model_providers.weave.base_url=' + JSON.stringify(profile.baseUrl), '-c', 'model_providers.weave.wire_api="responses"');
+      '-c', 'model_providers.weave.base_url=' + JSON.stringify(profile.baseUrl), '-c', 'model_providers.weave.wire_api="responses"',
+      '-c', 'model_providers.weave.requires_openai_auth=false');
+    env.OPENAI_API_KEY = undefined;
+    env.CODEX_API_KEY = undefined;
     if (profile.secret) {
       env.WEAVE_PROVIDER_API_KEY = profile.secret;
       args.push('-c', 'model_providers.weave.env_key="WEAVE_PROVIDER_API_KEY"',

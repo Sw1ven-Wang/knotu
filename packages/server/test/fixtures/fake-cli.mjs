@@ -56,9 +56,13 @@ if(prompt.includes('[env]')){
  if(names.some(name=>name in process.env))throw Error('inherited parent session environment');
 }
 if(prompt.includes('[leak]')){
- const key=process.env.WEAVE_PROVIDER_API_KEY||process.env.ANTHROPIC_AUTH_TOKEN;
+ const key=process.env.WEAVE_PROVIDER_API_KEY||process.env.ANTHROPIC_API_KEY;
  if(!key||args.some(arg=>arg.includes(key)))throw Error('provider secret placement incorrect');
- if (!args.some(arg=>arg.includes('model_providers.weave.base_url')) && !process.env.ANTHROPIC_BASE_URL)throw Error('missing base URL');
+ const base=format==='codex'?JSON.parse(args.find(arg=>arg.startsWith('model_providers.weave.base_url=')).split('=').slice(1).join('=')):process.env.ANTHROPIC_BASE_URL;
+ if(format==='claude'&&(!args.includes('--bare')||process.env.CLAUDE_CODE_OAUTH_TOKEN))throw Error('OAuth isolation missing');
+ const response=await fetch(base+(format==='codex'?'/responses':'/messages'),{method:'POST',
+  headers:format==='codex'?{authorization:'Bearer '+key}:{'x-api-key':key}});
+ if(!response.ok)throw Error('credential header rejected');
  console.error('fake secret '+key);
  console.log(JSON.stringify({type:'unknown',payload:key}));
  data.result=key;
