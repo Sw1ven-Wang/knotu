@@ -64,7 +64,7 @@ export class Store {
     try {
       this.db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
       const version = Number(this.db.prepare('PRAGMA user_version').get()?.user_version);
-      if (version > 3) throw Error('此工作区数据库需要更新版本的 Weave。');
+      if (version > 4) throw Error('此工作区数据库需要更新版本的 Weave。');
       if (version === 0) this.transaction(() => this.db.exec(
         'CREATE TABLE workflows (id TEXT PRIMARY KEY, name TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);' +
         'CREATE TABLE workflow_versions (id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE, graph_json TEXT NOT NULL, created_at TEXT NOT NULL);' +
@@ -97,6 +97,14 @@ export class Store {
         "CREATE UNIQUE INDEX IF NOT EXISTS session_per_run ON agent_sessions(workflow_id,node_key,cli,run_id) WHERE policy='run';" +
         "CREATE UNIQUE INDEX IF NOT EXISTS session_persistent ON agent_sessions(workflow_id,node_key,cli) WHERE policy='persistent';" +
         "PRAGMA user_version=3;"
+      ));
+      if (version < 4) this.transaction(() => this.db.exec(
+        "ALTER TABLE agent_sessions ADD COLUMN provider_scope TEXT;" +
+        "DROP INDEX session_per_run;" +
+        "DROP INDEX session_persistent;" +
+        "CREATE UNIQUE INDEX session_per_run ON agent_sessions(workflow_id,node_key,cli,run_id,provider_scope) WHERE policy='run';" +
+        "CREATE UNIQUE INDEX session_persistent ON agent_sessions(workflow_id,node_key,cli,provider_scope) WHERE policy='persistent';" +
+        "PRAGMA user_version=4;"
       ));
     } catch (error) { this.db.close(); throw error; }
   }

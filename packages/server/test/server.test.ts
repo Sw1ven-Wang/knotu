@@ -120,14 +120,14 @@ function direct(fixture: Graph) {
 }
 
 test('creates and reopens the versioned SQLite schema with all architecture tables', () => {
-  expect(app.store.db.prepare('PRAGMA user_version').get()?.user_version).toBe(3);
+  expect(app.store.db.prepare('PRAGMA user_version').get()?.user_version).toBe(4);
   expect(app.store.db.prepare('PRAGMA foreign_keys').get()?.foreign_keys).toBe(1);
   expect(app.store.db.prepare('PRAGMA journal_mode').get()?.journal_mode).toBe('wal');
   const tables = app.store.db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(row => row.name);
   expect(tables).toEqual(expect.arrayContaining(['workflows','workflow_versions','provider_profiles','agent_sessions','runs','dispatches',
     'events','submissions','delegations','mailbox','discussions','orchestration_log']));
   const second = new Store(join(directory, 'weave.sqlite'));
-  expect(second.db.prepare('PRAGMA user_version').get()?.user_version).toBe(3);
+  expect(second.db.prepare('PRAGMA user_version').get()?.user_version).toBe(4);
   second.db.close();
 });
 
@@ -489,4 +489,26 @@ test('rejects an unkeyed Anthropic profile before reserving a dispatch', async (
   const result=await api('workflows/'+id+'/runs','POST',undefined,422);
   expect(result.error).toContain('未设置密钥');
   expect(await api('workflows/'+id+'/runs')).toEqual([]);
+});
+
+test('scopes persisted sessions to the selected provider and invalidates takeover after an endpoint change', async()=>{
+  await connect();
+  const fixture=linear('提供方隔离',agent('a','codex',{sessionPolicy:'persistent'}));
+  const {id}=await api('workflows','POST',{graph:fixture},201);
+  async function run(){
+    const started=await api('workflows/'+id+'/runs','POST',undefined,201);
+    await event(update=>update.type==='run'&&update.run.id===started.id&&update.run.status==='done');
+    return (await api('runs/'+started.id+'/dispatches'))[0].session_id as string;
+  }
+  const local=await run();
+  const config={name:'OpenAI 测试',kind:'openai',baseUrl:'http://127.0.0.1:13371',model:'fixture'};
+  const profile=await api('providers','POST',config,201);
+  fixture.nodes[1]={...fixture.nodes[1],providerProfile:profile.id} as AgentNode;
+  await api('workflows/'+id,'PUT',{graph:fixture});
+  const custom=await run();
+  expect(custom).not.toBe(local);
+  expect(await run()).toBe(custom);
+  await api('providers/'+profile.id,'PUT',{...config,baseUrl:'http://127.0.0.1:13372'});
+  await api('sessions/'+custom+'/takeover','POST',{prompt:'must not resume at another endpoint'},409);
+  expect(await run()).not.toBe(custom);
 });
