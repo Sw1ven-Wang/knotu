@@ -1047,3 +1047,23 @@ test('disables fsmonitor and rejects nested repository links during artifact cap
   await writeFile(join(checkout,'.git'),'gitdir: invalid\n');
   expect(()=>head(checkout)).toThrow(/Git 登记文件已变化/);
 },15000);
+
+test('maps the CLI cwd into the project subdirectory of an isolated worktree',async()=>{
+  await initArtifactRepo();
+  const project=join(directory,'packages','app');
+  const {mkdir}=await import('node:fs/promises');
+  await mkdir(project,{recursive:true});
+  await writeFile(join(project,'readme.txt'),'base');
+  git(directory,['add','.']);
+  git(directory,['-c','user.name=Test','-c','user.email=test@localhost','commit','-m','subdirectory']);
+  await app.close();
+  app=await startServer({workspace:project,port:0,database:join(directory,'weave.sqlite')});
+  const design=linear('Child project',agent('a','codex',{workspace:'worktree',
+    fields:[artifactField,{name:'result',type:'string'}],prompt:'[node=a] [write=child.txt:in-subdirectory]'}));
+  Object.assign(design.nodes.at(-1)!,{deliver:'a.result'});
+  const run=await launch(design);
+  await runStatus(run.id,'done');
+  const published=String(app.store.db.prepare('SELECT sha FROM artifacts WHERE run_id=?').get(run.id)?.sha);
+  expect(git(directory,['show',published+':packages/app/child.txt'])).toBe('in-subdirectory\n');
+  expect(app.engine.sessions.get(app.store.dispatches(run.id)[0].session_id!).cwd).toContain(join('packages','app'));
+},15000);

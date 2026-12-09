@@ -23,7 +23,7 @@ function checkedWorktree(cwd:string): string[] {
     const path=join(entry.root,'.git');
     try{
       if(entry.gitdir&&entry.marker&&realpathSync(entry.root)===entry.root&&inside(entry.root,realpathSync(cwd))&&
-          lstatSync(path).isFile()&&readFileSync(path,'utf8')===entry.marker)
+          lstatSync(path).isFile()&&lstatSync(path).size<4096&&readFileSync(path,'utf8')===entry.marker)
         return ['--git-dir='+entry.gitdir,'--work-tree='+entry.root];
     }catch{ /* Report a consistent error on missing or replaced metadata. */ }
     throw new HttpError(409,'隔离工作区 Git 登记文件已变化，请检查：'+path);
@@ -64,7 +64,7 @@ export class Worktrees {
       const gitdir=join(registry,item.name);
       if(resolve(readFileSync(join(gitdir,'gitdir'),'utf8').trim())!==markerPath)continue;
       const marker=lstatSync(markerPath).isFile()?readFileSync(markerPath,'utf8'):null;
-      if(!marker||marker.trimEnd()!=='gitdir: '+gitdir)
+      if(!marker?.startsWith('gitdir: ')||relative(gitdir,resolve(path,marker.slice(8).trimEnd()))!=='')
         throw new HttpError(409,'隔离工作区 Git 登记文件已变化，请检查：'+markerPath);
       this.store.db.prepare('UPDATE worktrees SET gitdir=?,marker=? WHERE path=?').run(gitdir,marker,path);
       registrations.set(path,{root:path,gitdir,marker});
@@ -74,6 +74,27 @@ export class Worktrees {
   }
   baseline(): string | null {
     try {return head(this.workspace);} catch {return null;}
+  }
+  private repoRoot() {
+    return git(this.workspace,['rev-parse','--show-toplevel']).trim();
+  }
+  cwd(path:string, create=false) {
+    const subdir=relative(this.repoRoot(),this.workspace);
+    if(!subdir)return path;
+    if(!inside(this.repoRoot(),this.workspace))throw new HttpError(409,'无法映射项目子目录。');
+    const cwd=join(path,subdir);
+    if(create){
+      checkedWorktree(path);
+      let candidate=path;
+      for(const part of subdir.split(sep)){
+        candidate=join(candidate,part);
+        try{mkdirSync(candidate);}
+        catch(error){if((error as NodeJS.ErrnoException).code!=='EEXIST')throw error;}
+        if(!lstatSync(candidate).isDirectory()||realpathSync(candidate)!==candidate)
+          throw new HttpError(409,'隔离工作区子目录已重定向：'+candidate);
+      }
+    }
+    return cwd;
   }
   pathFor(row: Pick<RunRow,'id'|'workflow_id'>, node: Pick<AgentNode,'id'|'sessionPolicy'>) {
     const persistent = node.sessionPolicy==='persistent';
@@ -88,7 +109,7 @@ export class Worktrees {
   }
   use(row: RunRow, node: Pick<AgentNode,'id'|'name'|'sessionPolicy'>, base: string) {
     const path=this.pathFor(row,node), persistent=node.sessionPolicy==='persistent';
-    const repo=git(this.workspace,['rev-parse','--show-toplevel']).trim();
+    const repo=this.repoRoot();
     const rel=relative(repo,path);
     if(!rel || (!rel.startsWith('..'+sep) && rel!=='..' && !isAbsolute(rel)))
       throw new HttpError(422,'Weave 状态目录必须在 Git 工作区之外。');

@@ -86,7 +86,7 @@ export class Artifacts {
     }
     let snapshot:Artifact|null=null;
     if(initialHead&&node.workspace==='worktree'&&node.permission!=='read-only'){
-      git(cwd,['add','-A','--','.']);
+      git(cwd,['add','-A','--',':/']);
       const staged=git(cwd,['diff','--cached','--raw','--no-renames','--ignore-submodules=none','-z']);
       const committed=git(cwd,['diff','--raw','--no-renames','--ignore-submodules=none','-z',initialHead,'HEAD','--']);
       if([staged,committed].some(raw=>raw.split('\0').some((part,index)=>index%2===0&&/^:(?:160000 [0-7]+|[0-7]+ 160000) /.test(part))))

@@ -665,11 +665,11 @@ export class Engine {
       throw Error('隔离工作区只能接收一个 Git 产物作为起点，请先汇合。');
     const retained=dispatch?.turn_kind==='takeover'||dispatch?.turn_kind==='message'?knownCwd:undefined;
     const isolated=row&&node?.workspace==='worktree'?node:undefined;
-    const plannedCwd=overrideCwd??retained??(isolated?this.worktrees.pathFor(row!,isolated):this.workspace);
+    const plannedCwd=overrideCwd??retained??(isolated?this.worktrees.cwd(this.worktrees.pathFor(row!,isolated)):this.workspace);
     if(session&&node?.workspace==='worktree'&&this.store.db.prepare(
       "SELECT 1 FROM dispatches d JOIN agent_sessions s ON s.id=d.session_id WHERE s.cwd=? AND d.id!=? AND (d.status IN ('running','waiting') OR d.process_clean=0) LIMIT 1"
     ).get(plannedCwd,dispatch!.id))throw Error('隔离工作区正在被其他派发使用。');
-    const cwd=isolated&&!overrideCwd&&!retained?this.worktrees.use(row!,isolated,inbound[0]?.sha??row!.base_sha!):plannedCwd;
+    const cwd=isolated&&!overrideCwd&&!retained?this.worktrees.cwd(this.worktrees.use(row!,isolated,inbound[0]?.sha??row!.base_sha!),true):plannedCwd;
     const initialHead=isolated&&!overrideCwd?head(cwd):null;
     if(knownCwd&&knownCwd!==cwd&&session)this.sessions.updateCliId(session.id,null);
     if(session)this.store.db.prepare('UPDATE agent_sessions SET cwd=? WHERE id=?').run(cwd,session.id);
