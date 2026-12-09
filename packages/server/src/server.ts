@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { realpath, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -10,7 +10,7 @@ import type { Cli, Data, Field } from '@weave/core';
 import { Engine } from './engine.js';
 import { asObject, fields, graphFrom } from './graph.js';
 import { cliIds } from './runner.js';
-import { databasePath, HttpError, lockWorkspace, Store } from './store.js';
+import { databasePath, HttpError, lockWorkspace, Store, workspaceToken } from './store.js';
 
 const defaultWeb = fileURLToPath(new URL('../../../apps/web/', import.meta.url));
 const maxBody = 2 * 1024 * 1024;
@@ -74,11 +74,11 @@ export async function startServer(options: ServerOptions) {
   if (!(await stat(workspace)).isDirectory()) throw Error('请选择存在的工作区目录。');
   const maxCli = options.maxCli ?? 2;
   if (!Number.isSafeInteger(maxCli) || maxCli < 1) throw Error('并发上限必须为正整数。');
-  const webRoot = resolve(options.webRoot ?? defaultWeb), token = randomBytes(32).toString('base64url');
+  const webRoot = resolve(options.webRoot ?? defaultWeb);
   const database = options.database ?? databasePath(workspace);
   const release = lockWorkspace(database);
-  let store: Store;
-  try { store = new Store(database); }
+  let store: Store, token: string;
+  try { token = workspaceToken(database); store = new Store(database); }
   catch (error) { release(); throw error; }
   const sockets = new WebSocketServer({ noServer: true, maxPayload: 1024,
     handleProtocols: protocols => protocols.has('weave') ? 'weave' : false });

@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { identifyProcess } from '../src/process-tree.js';
 import { once } from 'node:events';
-import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { mkdtemp, realpath, rm, stat } from 'node:fs/promises';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -317,4 +317,17 @@ test('prohibits retry if the previous process identity cannot be verified', asyn
   store.db.close();
   app=await startServer({workspace:directory,database,port:0});
   expect((await api('runs/'+run.id+'/retry/unknown','POST',{},409)).error).toContain('无法确认');
+});
+
+
+test('retains authentication across a workspace restart for existing HTTP and WebSocket clients', async () => {
+  const token = app.token;
+  await connect();
+  await app.close();
+  const database = join(directory, 'weave.sqlite');
+  app = await startServer({workspace:directory,database,port:0});
+  expect(app.token).toBe(token);
+  if(process.platform!=='win32')expect((await stat(database+'.token')).mode & 0o777).toBe(0o600);
+  await connect();
+  expect(await api('status')).toMatchObject({workspace:await realpath(directory)});
 });
