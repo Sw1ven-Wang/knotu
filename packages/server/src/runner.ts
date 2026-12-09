@@ -212,7 +212,7 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
           const sandbox=(options.permission??'workspace-write')==='workspace-write';
           settings.sandbox=sandbox?{enabled:true,failIfUnavailable:true,autoAllowBashIfSandboxed:true,allowUnsandboxedCommands:false,
             filesystem:{denyRead:options.denyRead??[],allowWrite:[]}}:{enabled:false};
-          if(!sandbox&&options.denyRead?.length)settings.permissions={deny:options.denyRead.map(path=>'Read(/'+path+'/**)')};
+          if(options.denyRead?.length)settings.permissions={deny:options.denyRead.map(path=>'Read(/'+path+'/**)')};
           if(index<0)launch.args.push('--settings',JSON.stringify(settings));
           else launch.args[index+1]=JSON.stringify(settings);
         }

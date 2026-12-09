@@ -75,7 +75,7 @@ export class Engine {
       waiting: dispatches.filter(dispatch=>dispatch.status==='waiting').map(dispatch=>dispatch.node_key),
       discussions:this.store.db.prepare('SELECT id,node_key,status,transcript_json,summary FROM discussions WHERE run_id=? ORDER BY rowid').all(id)
         .map(item=>({id:item.id,nodeId:item.node_key,status:item.status,state:JSON.parse(String(item.transcript_json)) as DiscussionState})),
-      interrupted: dispatches.filter(dispatch => dispatch.status === 'interrupted' && dispatch.turn_kind === 'workflow'), records: this.store.logs(id) };
+      interrupted: dispatches.filter(dispatch => dispatch.status === 'interrupted' && (dispatch.turn_kind === 'workflow'||dispatch.turn_kind==='discussion')), records: this.store.logs(id) };
   }
 
   private blockedProcesses(workflowId: string) {
@@ -163,7 +163,7 @@ export class Engine {
       const allDispatches = this.store.dispatches(id);
       const blocked = allDispatches.find(dispatch => dispatch.cleanup_error && (!retryId || dispatch.id === retryId));
       if (blocked) throw new HttpError(409, blocked.cleanup_error!);
-      const interrupted = allDispatches.filter(dispatch => dispatch.status === 'interrupted' && dispatch.turn_kind === 'workflow');
+      const interrupted = allDispatches.filter(dispatch => dispatch.status === 'interrupted' && (dispatch.turn_kind === 'workflow'||dispatch.turn_kind==='discussion'));
       if (retryId) {
         if (!interrupted.some(dispatch => dispatch.id === retryId)) throw new HttpError(409, '此派发不可重试。');
         this.store.db.prepare("UPDATE dispatches SET status='retrying' WHERE id=?").run(retryId);
@@ -231,7 +231,7 @@ export class Engine {
       }
       return false;
     }
-    const blocked = new Set(this.store.dispatches(id).filter(dispatch => dispatch.status === 'interrupted' && dispatch.turn_kind === 'workflow').map(dispatch => dispatch.token_id));
+    const blocked = new Set(this.store.dispatches(id).filter(dispatch => dispatch.status === 'interrupted' && (dispatch.turn_kind === 'workflow'||dispatch.turn_kind==='discussion')).map(dispatch => dispatch.token_id));
     // Apply core's queue ordering and reservations, then take the first eligible slot.
     const eligible = { ...state, queue: state.queue.filter(token => !blocked.has(token.uid)) };
     const { tokens: candidates } = reserveDispatches(graph, eligible);
@@ -271,12 +271,15 @@ export class Engine {
     if(progress.conclusion!==undefined||!this.channels.hasBudget(row.id)){
       this.store.transaction(()=>{
         if(progress.conclusion===undefined){
-          this.store.db.prepare("UPDATE discussions SET status='paused' WHERE id=?").run(key);
-          this.apply(row.id,graph,fail(graph,state,token.uid,'已达到讨论通信派发预算。'));
+          progress.conclusion=progress.briefings.at(-1)?.summary??(progress.transcript.map(item=>item.node+'：'+item.position).join('\n')||'讨论预算耗尽，暂无发言。');
+          progress.budget_exhausted=true;
+          progress.consensus=false;
+          this.store.db.prepare("INSERT INTO discussions(id,run_id,node_key,round,transcript_json,status) VALUES(?,?,?,?,?,'done') ON CONFLICT(id) DO UPDATE SET status='done',transcript_json=excluded.transcript_json").run(key,row.id,node.id,progress.round,JSON.stringify(progress));
+          this.apply(row.id,graph,commit(graph,state,token.uid,{conclusion:progress.conclusion,rounds:progress.round,transcript:progress.transcript,consensus:progress.consensus,budget_exhausted:true}));
         }else{
           this.store.db.prepare("UPDATE discussions SET status='done' WHERE id=?").run(key);
           this.apply(row.id,graph,commit(graph,state,token.uid,{
-            conclusion:progress.conclusion,rounds:progress.round,transcript:progress.transcript,consensus:progress.consensus,
+            conclusion:progress.conclusion,rounds:progress.round,transcript:progress.transcript,consensus:progress.consensus,budget_exhausted:false,
           }));
         }
       });
@@ -304,8 +307,10 @@ export class Engine {
       this.store.db.prepare("INSERT INTO discussions(id,run_id,node_key,round,transcript_json,summary,status) VALUES (?,?,?,?,?,?,'running') "+
         "ON CONFLICT(id) DO UPDATE SET status='running'")
         .run(key,row.id,node.id,progress.round,JSON.stringify(progress),null);
-      this.store.db.prepare("INSERT INTO dispatches(id,run_id,token_id,node_key,attempt,status,started_at,session_id,turn_kind) VALUES(?,?,?,?,1,'running',?,?,'discussion')")
-        .run(id,row.id,randomUUID(),participant.id,this.store.timestamp(),session.id);
+      const attempt=Number(this.store.db.prepare('SELECT coalesce(MAX(attempt),0) AS n FROM dispatches WHERE run_id=? AND token_id=?').get(row.id,token.uid)?.n)+1;
+      this.store.db.prepare("UPDATE dispatches SET status='retried' WHERE run_id=? AND token_id=? AND status='retrying'").run(row.id,token.uid);
+      this.store.db.prepare("INSERT INTO dispatches(id,run_id,token_id,node_key,attempt,status,started_at,session_id,turn_kind) VALUES(?,?,?,?,?,'running',?,?,'discussion')")
+        .run(id,row.id,token.uid,participant.id,attempt,this.store.timestamp(),session.id);
       return this.store.dispatch(id)!;
     });
     this.lastLaunch='work';

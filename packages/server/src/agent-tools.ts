@@ -94,7 +94,9 @@ export function fallbackCommand(path:string, names:string[]) {
   if(process.platform==='win32'||!safe.test(path)||!safe.test(process.execPath))return;
   const executable=join(dirname(path),'weave-tool.mjs');
   // This narrowly approved command runs outside agy's sandbox. It has no dependency on workspace code.
-  writeFileSync(executable,`#!/usr/bin/env -S -i ${process.execPath} --
+  const payload=executable+'-payload.mjs';
+  writeFileSync(executable,`#!/bin/sh\nexec /usr/bin/env -i ${process.execPath} ${payload} "$@"\n`,{flag:'wx',mode:0o700});
+  writeFileSync(payload,`
 import { readFileSync } from 'node:fs';
 const callTurnTool = ${callTurnTool.toString()};
 try {

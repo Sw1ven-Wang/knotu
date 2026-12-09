@@ -2,7 +2,7 @@ import type { Data, DiscussionNode, Json } from '@weave/core';
 
 export type Speech = {round:number;node:string;position:string;reasoning:string;agree:boolean;abstained?:boolean};
 type Briefing = {round:number;summary:string;decision:string};
-export type DiscussionState = {round:number;step:number;transcript:Speech[];briefings:Briefing[];conclusion?:string;consensus:boolean};
+export type DiscussionState = {round:number;step:number;transcript:Speech[];briefings:Briefing[];conclusion?:string;consensus:boolean;budget_exhausted?:boolean};
 export type DiscussionPhase = 'say'|'moderate'|'conclude';
 export const initialDiscussion=():DiscussionState=>({round:1,step:0,transcript:[],briefings:[],consensus:false});
 
@@ -51,7 +51,7 @@ export function applyDiscussion(node:DiscussionNode,state:DiscussionState,phase:
   }
   state.consensus=state.transcript.filter(item=>item.round===state.round).every(item=>item.agree);
   const done=state.round>=node.maxRounds||node.endWhen==='consensus'&&state.consensus||
-    node.endWhen==='moderator'&&data?.decision==='stop';
+    node.endWhen!=='maxRounds'&&data?.decision==='stop';
   if(done){
     if(node.moderator&&typeof data?.conclusion==='string')state.conclusion=data.conclusion;
     else if(node.moderator)state.conclusion=state.briefings.at(-1)!.summary;

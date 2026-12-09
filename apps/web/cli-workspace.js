@@ -27,7 +27,7 @@ function editCliStep(n){
     select('providerProfile','提供方配置',{'':'使用 CLI 本机登录'},'')+'<small>切换提供方或模型会新建会话。</small>'+field('model','模型 ID（可选）',n.model||'')+'</details>'+'<label>本步任务<textarea name="task" maxlength="24000" required>'+esc(n.prompt)+'</textarea></label>'+
     '<details class="settingsDetails"><summary>上下文共享</summary>'+
     select('shareContext','共享方式',{none:'关闭',summary:'共享摘要'},n.shareContext||'none')+
-    field('summaryLimit','摘要字数上限',n.summaryLimit??1500,'number')+'<small>摘要随直接下游或委托结果传递，会占用接收方的上下文额度。</small></details>'+
+    field('summaryLimit','摘要字数上限',n.summaryLimit??1500,'number')+'<small>摘要穿过控制节点送达下一个 Agent，或随委托结果传递，会占用接收方的上下文额度。</small></details>'+
     '<details class="settingsDetails" id="cliInputs"><summary>输入来源 · '+(n.inputs||[]).length+' 项</summary>'+inputPickerMarkup+'</details>'+outputFieldsMarkup+
     '<details class="settingsDetails"><summary>执行与交接</summary>'+select('delivery','输出方式',{single:'单次交付',stream:'逐项交付 · 每项完成即传给下游'},n.delivery||'single')+'</details>'+nextStepOptions(n)+'<p class="checkMessage" id="cliEditIssue" role="alert"></p>';
   form('编辑 CLI 步骤',body,values=>apply(values),()=>{

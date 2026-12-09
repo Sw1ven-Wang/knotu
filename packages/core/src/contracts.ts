@@ -7,7 +7,7 @@ export const goalInput = (): Input => ({ name: 'goal', type: 'string', source: '
 export function schema(node: Node): Field[] {
   if (node.type === 'agent') return node.fields ?? [{ name: 'result', type: 'string', note: '节点的工作成果', publish: '' }];
   if (node.type === 'discussion') return [
-    { name: 'conclusion', type: 'string' }, { name: 'transcript', type: 'array' }, { name: 'consensus', type: 'boolean' }, { name:'rounds', type:'number' },
+    { name: 'conclusion', type: 'string' }, { name: 'transcript', type: 'array' }, { name: 'consensus', type: 'boolean' }, { name:'rounds', type:'number' }, {name:'budget_exhausted',type:'boolean'},
   ];
   const fields: Field[] = [
     { name: 'output', type: 'string', note: '任务成果或待处理内容' },

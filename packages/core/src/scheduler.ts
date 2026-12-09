@@ -152,7 +152,8 @@ function enqueue(graph: Graph, state: RunState, target: Node, token: Token): voi
     if (Object.values(inbox).every(queue => !queue.length)) delete state.waiting[group];
   }
   const messages = parts.map(part => part.message);
-  state.queue.push({ ...token, ...combine(parts), parts: messages, message: { fields: { messages } },
+  const summaries = [...new Set(parts.flatMap(part => part.contextSummary ? [part.contextSummary] : []))];
+  state.queue.push({ ...token, ...combine(parts), contextSummary: summaries.join('\n\n') || undefined, parts: messages, message: { fields: { messages } },
     score: Math.min(...parts.map(part => Number.isFinite(part.score) ? part.score! : 0)) });
 }
 
@@ -194,12 +195,13 @@ export function commit(graph: Graph, previous: RunState, uid: string, raw?: unkn
     running: previous.running.filter(uid => uid !== token.uid),
     queue: previous.queue.filter(item => item.uid !== token.uid), waiting: { ...previous.waiting } };
   if (node.type === 'end') state.outputs = [...state.outputs, data.output as string];
+  const summary = contextSummary ?? (['branch','loop','join'].includes(node.type) ? token.contextSummary : undefined);
   for (const { edge, taken } of routes) {
     if (!taken) continue;
     const message = envelope(graph, edge, { round, ...data }), target = getNode(graph, edge.to);
     log.push({ title: node.name + ' → ' + target.name, output: JSON.stringify(message, null, 2) });
     enqueue(graph, state, target, { uid: String(++state.nextId), taskId, id: target.id, round,
-      state: variables, version, loopCounts, message, ...(contextSummary?{contextSummary}:{}), ...(typeof data.score === "number" && Number.isFinite(data.score) ? { score: data.score } : {}) });
+      state: variables, version, loopCounts, message, ...(summary?{contextSummary:summary}:{}), ...(typeof data.score === "number" && Number.isFinite(data.score) ? { score: data.score } : {}) });
   }
   if (cursor !== undefined) state.queue.unshift({ ...token, uid: String(++state.nextId), sequence: sequence + 1, cursor });
   if (node.type === 'end' && node.finish === 'first') {

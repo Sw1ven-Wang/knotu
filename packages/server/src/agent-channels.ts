@@ -73,7 +73,7 @@ export class AgentChannels {
 
   hasBudget(runId:string) {
     const count=this.store.db.prepare("SELECT (SELECT count(*) FROM delegations WHERE run_id=? AND status!='cancelled') + "+
-      "(SELECT count(*) FROM dispatches WHERE run_id=? AND turn_kind IN ('message','discussion') AND status NOT IN ('cancelled','interrupted')) AS n").get(runId,runId);
+      "(SELECT count(*) FROM dispatches WHERE run_id=? AND turn_kind IN ('message','discussion') AND status NOT IN ('cancelled','interrupted','retrying','retried')) AS n").get(runId,runId);
     return Number(count?.n)<100;
   }
 

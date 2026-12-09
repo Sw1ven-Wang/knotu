@@ -687,6 +687,11 @@ test.skipIf(process.platform!=='linux')('rejects a credential presented outside 
   expect(JSON.stringify(await api('runs/'+run.id+'/logs'))).toContain('疑似冒用');
 },14000);
 
+test.skipIf(process.platform!=="linux")("Claude sandbox also denies file tool reads of private state",async()=>{
+  const run=await launch(linear("Sandbox deny",agent("write","claude",{prompt:"[node=write] [sandbox-deny]"})));
+  await runStatus(run.id,"done");
+});
+
 test.skipIf(process.platform!=='linux')('preflights unavailable Claude sandbox and offers explicit restricted modes',async()=>{
   vi.stubEnv('PATH','/nonexistent-weave-test');
   const status=await api('status');
@@ -757,14 +762,29 @@ test('discussion reaches consensus, validates speech and asks the last member to
 test('honors moderator stop and records abstention without failing the Run',async()=>{
   const run=await launch(debate([
     agent('one','codex',{prompt:'[node=one] [abstain]'}),agent('two','antigravity'),agent('host','claude',{prompt:'[node=host] [stop]'}),
-  ],{moderator:'host',endWhen:'moderator'}));
+  ],{moderator:'host',endWhen:'consensus'}));
   const finished=await runStatus(run.id,'done');
   expect(finished.outputs).toEqual(['主持结论']);
   expect(finished.discussions[0].state).toMatchObject({round:1,consensus:false,transcript:[{node:'one',abstained:true},{node:'two',agree:true}]});
 },14000);
 
+test("discussion completes with partial output when the budget is exhausted",async()=>{
+  const hasBudget=app.engine.channels.hasBudget.bind(app.engine.channels);
+  const budget=vi.spyOn(app.engine.channels,"hasBudget").mockImplementation(id=>
+    hasBudget(id)&&!app.store.dispatches(id).some(item=>item.turn_kind==="discussion"));
+  try{
+    const run=await launch(debate([agent("one","codex"),agent("two","claude")]));
+    const finished=await runStatus(run.id,"done");
+    expect(finished.discussions[0].state).toMatchObject({budget_exhausted:true,consensus:false,transcript:[{node:"one"}]});
+    expect(finished.outputs[0]).toContain("one");
+  }finally{budget.mockRestore();}
+},14000);
+
 test('shares context with the immediate downstream and keeps default prompts unchanged',async()=>{
   const design=linear('Context',agent('one','antigravity',{shareContext:'summary',summaryLimit:20}),agent('two','claude'),agent('three','codex'));
+  design.nodes.push({id:"branch",name:"Branch",type:"branch"});
+  design.edges=design.edges.filter(edge=>edge.from!=="one");
+  design.edges.push(link("one","branch"),link("branch","two"));
   const run=await launch(design);
   await runStatus(run.id,'done');
   const rows=app.store.dispatches(run.id);
@@ -781,11 +801,15 @@ test('discussion recovers the next speaker after restart and reaches the maximum
   await vi.waitFor(()=>{
     const row=app.store.db.prepare('SELECT transcript_json FROM discussions WHERE run_id=?').get(run.id);
     expect(row&&JSON.parse(String(row.transcript_json)).transcript).toHaveLength(1);
+    expect(app.store.dispatches(run.id).some(item=>item.node_key==='two'&&item.status==='running')).toBe(true);
   });
   await app.close({crash:true});
   app=await startServer({workspace:directory,port:0,database:join(directory,'weave.sqlite')});
-  expect((await api('runs/'+run.id)).status).toBe('paused');
-  await api('runs/'+run.id+'/continue','POST',{});
+  const paused=await api('runs/'+run.id);
+  expect(paused.status).toBe('paused');
+  expect(paused.interrupted[0].node_key).toBe('two');
+  await api('runs/'+run.id+'/continue','POST',{},409);
+  await api('runs/'+run.id+'/retry/'+paused.interrupted[0].id,'POST',{});
   const result=await runStatus(run.id,'done');
   const state=result.discussions[0].state;
   expect(state.transcript.map((entry:{round:number;node:string})=>[entry.round,entry.node])).toEqual([[1,'one'],[1,'two'],[2,'one'],[2,'two']]);
