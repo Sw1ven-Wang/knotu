@@ -94,6 +94,7 @@ const codexSetting = key => {
 };
 const config = format==='codex' && codexSetting('command') ? {command:codexSetting('command'),args:codexSetting('args')}
  : format==='claude' && value('--mcp-config') && !planning ? JSON.parse(await readFile(value('--mcp-config'),'utf8')).mcpServers.weave : undefined;
+if(format==='antigravity'&&prompt.includes('必须提供 context_summary'))output.context_summary='短摘要 '+task;
 const phase=prompt.match(/当前阶段 (weave_discuss_say|weave_moderate|weave_conclude)/)?.[1];
 if(phase==='weave_discuss_say')Object.assign(data,{position:'立场 '+task,reasoning:'详细理由 '+task,agree:!prompt.includes('[disagree]')});
 if(phase==='weave_moderate')Object.assign(data,{round_summary:'主持小结',decision:prompt.includes('[stop]')?'stop':'continue',...(prompt.includes('[stop]')?{conclusion:'主持结论'}:{})});

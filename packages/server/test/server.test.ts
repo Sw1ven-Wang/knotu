@@ -681,7 +681,7 @@ test.skipIf(process.platform!=='linux')('rejects a credential presented outside 
     return JSON.parse(await readFile(join(String(row!.turn_directory),'capability.json'),'utf8')) as { token: string };
   });
   const response=await fetch(app.url+'turn-tools',{method:'POST',headers:{Authorization:'Bearer '+capability.token,'Content-Type':'application/json'},
-    body:JSON.stringify({action:'list'})});
+    body:JSON.stringify({action:'call',name:'weave_submit',arguments:{fields:{result:'must be rejected'}}})});
   expect(response.status).toBe(403);
   await runStatus(run.id,'done');
   expect(JSON.stringify(await api('runs/'+run.id+'/logs'))).toContain('疑似冒用');
@@ -764,7 +764,7 @@ test('honors moderator stop and records abstention without failing the Run',asyn
 },14000);
 
 test('shares context with the immediate downstream and keeps default prompts unchanged',async()=>{
-  const design=linear('Context',agent('one','codex',{shareContext:'summary',summaryLimit:20}),agent('two','claude'),agent('three','codex'));
+  const design=linear('Context',agent('one','antigravity',{shareContext:'summary',summaryLimit:20}),agent('two','claude'),agent('three','codex'));
   const run=await launch(design);
   await runStatus(run.id,'done');
   const rows=app.store.dispatches(run.id);
@@ -840,3 +840,23 @@ test('compiles a fixed discussion and channels patch returned through the fake p
   const run=await launch(design);
   await runStatus(run.id,'done');
 },14000);
+
+test('discussion waits for a persistent participant session used by another Run',async()=>{
+  const design=debate([agent('one','codex',{sessionPolicy:'persistent',prompt:'[node=one] [delay=900]'}),agent('two','claude')]);
+  const saved=await api('workflows','POST',{graph:design},201);
+  const first=await api('workflows/'+saved.id+'/runs','POST',undefined,201);
+  await vi.waitFor(()=>{
+    expect(app.store.dispatches(first.id).find(row=>row.node_key==='one')?.status).toBe('running');
+  });
+  const second=await api('workflows/'+saved.id+'/runs','POST',undefined,201);
+  await vi.waitFor(()=>{
+    expect(app.store.state(app.store.run(second.id)).running).toHaveLength(1);
+  });
+  expect(app.store.dispatches(second.id)).toHaveLength(0);
+  await runStatus(first.id,'done');
+  await runStatus(second.id,'done');
+  const query=app.store.db.prepare("SELECT session_id,started_at,ended_at FROM dispatches WHERE node_key='one' ORDER BY rowid");
+  const completed=query.all();
+  expect(completed[0].session_id).toBe(completed[1].session_id);
+  expect(String(completed[1].started_at)>=String(completed[0].ended_at)).toBe(true);
+},16000);
