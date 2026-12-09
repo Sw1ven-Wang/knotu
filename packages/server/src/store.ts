@@ -64,7 +64,7 @@ export class Store {
     try {
       this.db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
       const version = Number(this.db.prepare('PRAGMA user_version').get()?.user_version);
-      if (version > 7) throw Error('此工作区数据库需要更新版本的 Weave。');
+      if (version > 8) throw Error('此工作区数据库需要更新版本的 Weave。');
       if (version === 0) this.transaction(() => this.db.exec(
         'CREATE TABLE workflows (id TEXT PRIMARY KEY, name TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);' +
         'CREATE TABLE workflow_versions (id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE, graph_json TEXT NOT NULL, created_at TEXT NOT NULL);' +
@@ -130,6 +130,9 @@ export class Store {
         'CREATE TABLE artifact_conflicts (run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE, token_id TEXT NOT NULL, path TEXT NOT NULL, payload TEXT NOT NULL, agent TEXT);'+
         'CREATE TABLE releases (run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE, sha TEXT NOT NULL, branch TEXT NOT NULL, merged_sha TEXT);'+
         'PRAGMA user_version=7;'
+      ));
+      if(version<8)this.transaction(()=>this.db.exec(
+        'ALTER TABLE worktrees ADD COLUMN gitdir TEXT; ALTER TABLE worktrees ADD COLUMN marker TEXT; PRAGMA user_version=8;'
       ));
     } catch (error) { this.db.close(); throw error; }
   }

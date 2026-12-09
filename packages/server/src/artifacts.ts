@@ -11,7 +11,7 @@ type Artifact = Data & {id:string; kind:'git-commit'|'file'; sha:string};
 type Release = {sha:string; branch:string; merged_sha:string|null};
 const identity = (name: string) => ['-c','user.name=Weave Agent ('+name.replace(/[\x00-\x1f<>]/g,' ').slice(0,100)+')','-c','user.email=weave@localhost'];
 export const conflictFiles = (path:string) => git(path,['diff','--name-only','--diff-filter=U','-z']).split('\0').filter(Boolean);
-const changes = (path:string) => git(path,['status','--porcelain=v1','--untracked-files=all','--ignore-submodules=none']);
+const changes = (path:string) => git(path,['status','--porcelain=v1','--untracked-files=all','--ignore-submodules=all']);
 const policy = ['-c','merge.ff=false','-c','merge.gpgSign=false'];
 
 export class Artifacts {
@@ -86,11 +86,12 @@ export class Artifacts {
     }
     let snapshot:Artifact|null=null;
     if(initialHead&&node.workspace==='worktree'&&node.permission!=='read-only'){
-      if(changes(cwd)){
-        git(cwd,['add','-A','--','.']);
-        if(git(cwd,['diff','--cached','--name-only','-z']))
-          git(cwd,[...identity(node.name),'commit','-m','Weave run '+row.id+' node '+node.id+' dispatch '+dispatch.id]);
-      }
+      git(cwd,['add','-A','--','.']);
+      const staged=git(cwd,['diff','--cached','--raw','--no-renames','--ignore-submodules=none','-z']);
+      const committed=git(cwd,['diff','--raw','--no-renames','--ignore-submodules=none','-z',initialHead,'HEAD','--']);
+      if([staged,committed].some(raw=>raw.split('\0').some((part,index)=>index%2===0&&/^:(?:160000 [0-7]+|[0-7]+ 160000) /.test(part))))
+        throw Error('产物包含 Git 子模块或嵌套仓库变更，拒绝快照。');
+      if(staged)git(cwd,[...identity(node.name),'commit','-m','Weave run '+row.id+' node '+node.id+' dispatch '+dispatch.id]);
       if(head(cwd)!==initialHead)snapshot=this.commitRef(row,node.id,dispatch.id,cwd,initialHead);
     }
     for(const field of declared)fields[field.name]=incoming.get(field.name)??snapshot;

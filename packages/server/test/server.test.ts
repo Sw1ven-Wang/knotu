@@ -129,14 +129,14 @@ function direct(fixture: Graph) {
 }
 
 test('creates and reopens the versioned SQLite schema with all architecture tables', () => {
-  expect(app.store.db.prepare('PRAGMA user_version').get()?.user_version).toBe(7);
+  expect(app.store.db.prepare('PRAGMA user_version').get()?.user_version).toBe(8);
   expect(app.store.db.prepare('PRAGMA foreign_keys').get()?.foreign_keys).toBe(1);
   expect(app.store.db.prepare('PRAGMA journal_mode').get()?.journal_mode).toBe('wal');
   const tables = app.store.db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(row => row.name);
   expect(tables).toEqual(expect.arrayContaining(['workflows','workflow_versions','provider_profiles','agent_sessions','runs','dispatches',
     'events','submissions','delegations','mailbox','discussions','orchestration_log']));
   const second = new Store(join(directory, 'weave.sqlite'));
-  expect(second.db.prepare('PRAGMA user_version').get()?.user_version).toBe(7);
+  expect(second.db.prepare('PRAGMA user_version').get()?.user_version).toBe(8);
   second.db.close();
 });
 
@@ -1017,4 +1017,27 @@ test('recovery removes only recorded orphan worktrees',async()=>{
   app=await startServer({workspace:directory,port:0,database:join(directory,'weave.sqlite')});
   await expect(stat(orphan)).rejects.toMatchObject({code:'ENOENT'});
   expect(head(user)).toBe(base);
+},15000);
+
+test('disables fsmonitor and rejects nested repository links during artifact capture',async()=>{
+  const base=await initArtifactRepo();
+  const run=await launch(linear('Git policy',agent('a','codex')));
+  await runStatus(run.id,'done');
+  const row=app.store.run(run.id);
+  const node=agent('a','codex',{workspace:'worktree',fields:[artifactField]});
+  const checkout=app.engine.worktrees.use(row,node,base);
+  const nested=join(directory,'nested-fixture');
+  const {mkdir,rename}=await import('node:fs/promises');
+  await mkdir(nested);
+  git(nested,['init']);
+  git(nested,['-c','user.name=Test','-c','user.email=test@localhost','commit','--allow-empty','-m','fixture']);
+  git(nested,['config','core.fsmonitor','/nonexistent-weave-test-monitor']);
+  expect(git(nested,['config','--get','core.fsmonitor']).trim()).toBe('false');
+  await rename(nested,join(checkout,'nested'));
+  const dispatch=app.store.dispatches(run.id)[0];
+  expect(()=>app.engine.artifacts.capture(row,dispatch,node,checkout,{artifact:null},base)).toThrow(/拒绝快照/);
+  expect(head(checkout)).toBe(base);
+  expect(app.store.db.prepare('SELECT id FROM artifacts WHERE run_id=?').all(run.id)).toEqual([]);
+  await writeFile(join(checkout,'.git'),'gitdir: invalid\n');
+  expect(()=>head(checkout)).toThrow(/Git 登记文件已变化/);
 },15000);
