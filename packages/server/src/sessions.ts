@@ -80,6 +80,7 @@ export class Sessions {
     const run=this.store.run(session.run_id);
     const node=this.store.version(run.workflow_version_id).nodes.find(n=>n.id===session.node_key);
     if(node?.type!=='agent'||session.provider_scope!==this.scope(node))return false;
+    if(session.policy==='persistent'&&this.store.db.prepare("SELECT 1 FROM runs WHERE workflow_id=? AND status='running' LIMIT 1").get(session.workflow_id))return false;
     return Boolean(session.cli_session_id && sessionIdPattern.test(session.cli_session_id) && !this.busy(session.id) && run.status !== 'running' &&
       !this.store.db.prepare("SELECT 1 FROM dispatches WHERE run_id=? AND (status='running' OR process_clean=0) LIMIT 1").get(session.run_id));
   }

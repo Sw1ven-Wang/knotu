@@ -512,3 +512,20 @@ test('scopes persisted sessions to the selected provider and invalidates takeove
   await api('sessions/'+custom+'/takeover','POST',{prompt:'must not resume at another endpoint'},409);
   expect(await run()).not.toBe(custom);
 });
+
+test('refuses persistent takeover while another run has not yet reached that Agent', async()=>{
+  await connect();
+  const fixture=linear('运行中的其他分支',agent('first','codex'),agent('a','codex',{sessionPolicy:'persistent'}));
+  const {id}=await api('workflows','POST',{graph:fixture},201);
+  const prior=await api('workflows/'+id+'/runs','POST',undefined,201);
+  await event(update=>update.type==='run'&&update.run.id===prior.id&&update.run.status==='done');
+  const [session]=await api('workflows/'+id+'/sessions/a');
+  expect(session.canTakeOver).toBe(true);
+  fixture.nodes[1]={...fixture.nodes[1],prompt:'[node=first] [delay=550]'} as AgentNode;
+  await api('workflows/'+id,'PUT',{graph:fixture});
+  const current=await api('workflows/'+id+'/runs','POST',undefined,201);
+  await event(update=>update.type==='dispatch'&&update.dispatch.run_id===current.id&&update.dispatch.node_key==='first');
+  const [busy]=await api('workflows/'+id+'/sessions/a');
+  expect(busy).toMatchObject({busy:false,canTakeOver:false,terminal:null});
+  await api('sessions/'+session.id+'/takeover','POST',{prompt:'blocked while another run is active'},409);
+});
