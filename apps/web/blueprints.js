@@ -56,12 +56,37 @@ async function refreshDesigns(){
  webState.designs=await cliApi('workflows');
  window.dispatchEvent(new CustomEvent('weave:history-change',{detail:{indexChanged:true}}));
 }
-let saveChain=Promise.resolve(), pendingSave, saveTimer;
+let saveChain=Promise.resolve(), pendingSave, saveTimer, saveConflict;
+async function resolveSaveConflict(keepDraft){
+ try{
+  const latest=await cliApi('workflows/'+graph.uid);
+  if(!keepDraft){location.reload();return}
+  const draft=saveConflict;
+  const saved=await cliApi('workflows/'+draft.uid,'PUT',{graph:draft,versionId:latest.versionId});
+  graph=structuredClone(draft);
+  webState.workflow={...latest,versionId:saved.versionId,graph:draft};
+  saveConflict=null;saveChain=Promise.resolve();
+  dlg.close();shell();draw();await refreshDesigns();report('已保存本页版本');
+ }catch(error){$('#saveConflictError').textContent=error.message}
+}
+function showSaveConflict(draft){
+ saveConflict=draft;
+ openDialog('工作流保存冲突','<p>另一页面已保存此流程。可以重新载入已保存版本，或用本页版本覆盖。</p><p id="saveConflictError" role="status"></p><footer><button id="reloadConflict">重新载入</button><button id="overwriteConflict">保存本页版本</button></footer>');
+ dlg.querySelector('.dialogTitle button')?.remove();
+ $('#reloadConflict').onclick=()=>resolveSaveConflict(false);
+ $('#overwriteConflict').onclick=()=>resolveSaveConflict(true);
+}
+dlg.addEventListener('cancel',event=>{if(saveConflict)event.preventDefault()});
+
 function save(){
  clearTimeout(saveTimer);pendingSave=null;
  const data=structuredClone(graph);
+ if(saveConflict)return Promise.reject(Error('请先解决保存冲突。'));
  saveChain=saveChain.catch(()=>{}).then(async()=>{
-  const saved=await cliApi('workflows/'+data.uid,'PUT',{graph:data,versionId:webState.workflow.versionId});
+  if(saveConflict)throw Error('请先解决保存冲突。');
+  let saved;
+  try{saved=await cliApi('workflows/'+data.uid,'PUT',{graph:data,versionId:webState.workflow.versionId})}
+  catch(error){if(error.status===409)showSaveConflict(structuredClone(graph));throw error}
   webState.workflow={...webState.workflow,versionId:saved.versionId,graph:data};
   const entry=webState.designs.find(entry=>entry.id===data.uid);
   if(entry){

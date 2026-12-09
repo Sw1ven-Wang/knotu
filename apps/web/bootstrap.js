@@ -22,7 +22,7 @@ async function cliApi(path,method='GET',body){
  const data=await response.json().catch(()=>null);
  if(!response.ok||data===null){
   const error=Error(data?.error||'Weave 服务返回了无效响应。');
-  error.connectionLost=[401,403].includes(response.status);throw error;
+  error.status=response.status;error.connectionLost=[401,403].includes(response.status);throw error;
  }
  return data;
 }
