@@ -1,6 +1,6 @@
 function editNode(n){
-  if(running)return;
-  if(n.type==='agent')return editCliStep(n);
+  if(n?.type==='agent')return openNodeSession(n);
+  if(running||!n)return;
   const meta=appearance(n);
   let options='';
   if(n.type==='join')options=select('joinMode','何时继续',{all:'同一任务的各路结果都到齐',any:'每收到一路就继续'},n.joinMode||'all')+select('pairMode','多条数据如何配对',{task:'按同一任务配对',arrival:'按各路到达顺序'},n.pairMode||'task');

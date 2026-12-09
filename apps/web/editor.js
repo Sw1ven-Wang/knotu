@@ -142,7 +142,10 @@ document.onpointerup=e=>{if(drag?.pointerId!==e.pointerId)return;let d=drag;clea
  else if(d.n){if(d.moved)save();else editNode(d.n)}}
 document.onpointercancel=e=>{if(drag?.pointerId===e.pointerId)clearDrag()};
 document.addEventListener('lostpointercapture',e=>{if(drag?.pointerId===e.pointerId&&drag.capture===e.target)clearDrag()});
-view.onclick=e=>{let hit=e.target.closest('[data-edge]');if(hit&&!running)editEdge(graph.edges.find(x=>x.id===hit.dataset.edge))}
+view.onclick=e=>{
+ if(running){const card=e.target.closest('.node');if(card)editNode(find(card.dataset.id));return}
+ const hit=e.target.closest('[data-edge]');if(hit)editEdge(graph.edges.find(x=>x.id===hit.dataset.edge));
+}
 view.onwheel=e=>{e.preventDefault();scaleBy(e.deltaY<0?1.08:.93)}
 const field=(name,title,value,type='text')=>'<label>'+title+'<input name="'+name+'" type="'+type+'" value="'+esc(value)+'"></label>'
 const area=(name,title,value)=>'<label>'+title+'<textarea name="'+name+'">'+esc(value)+'</textarea></label>'

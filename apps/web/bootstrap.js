@@ -35,7 +35,7 @@ function loadScript(src){
  });
 }
 async function boot(){
- [webState.status,webState.designs]=await Promise.all([cliApi('status'),cliApi('workflows')]);
+ [webState.status,webState.designs,webState.providers]=await Promise.all([cliApi('status'),cliApi('workflows'),cliApi('providers')]);
  const previous=sessionStorage.getItem(selectedWorkflowKey);
  const selected=webState.designs.find(entry=>entry.id===previous)||webState.designs[0];
  if(selected){
@@ -52,7 +52,7 @@ async function boot(){
  }
  sessionStorage.setItem(selectedWorkflowKey,graph.uid);
  for(const src of ['run.js','field-search.js','field-map.js','expressions.js','handoff.js','workspace.js','guided-editor.js',
-  'field-map-canvas.js','field-map-editor.js','agent-editor.js','cli-workspace.js','agent-connections.js','planner-graph.js','planner-chat.js',
+  'field-map-canvas.js','field-map-editor.js','agent-editor.js','providers.js','sessions.js','cli-workspace.js','agent-connections.js','planner-graph.js','planner-chat.js',
   'scheduler.js','history.js'])await loadScript(src);
  openQuestionExample();
 }

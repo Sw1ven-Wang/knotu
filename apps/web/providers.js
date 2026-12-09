@@ -1,0 +1,37 @@
+let providerProfiles=webState.providers||[];
+const providerKindFor=cli=>({codex:'openai',claude:'anthropic'})[cli];
+async function configureProviders(){
+ try{
+  providerProfiles=await cliApi('providers');
+  openDialog('提供方配置','<div class="libraryList">'+providerProfiles.map(profile=>
+   '<button data-provider="'+esc(profile.id)+'"><b>'+esc(profile.name)+'</b><small>'+esc(profile.kind)+' · '+(profile.hasSecret?'密钥已设置':'未设置密钥')+'</small></button>').join('')+
+   '</div><footer><button id="addProvider" class="dark">新增提供方</button></footer>');
+  $('#addProvider').onclick=()=>editProvider();
+  for(const button of dlg.querySelectorAll('[data-provider]'))button.onclick=()=>editProvider(providerProfiles.find(profile=>profile.id===button.dataset.provider));
+ }catch(error){report(error.message)}
+}
+function editProvider(profile){
+ openDialog(profile?'编辑提供方':'新增提供方','<form>'+field('name','名称',profile?.name||'')+
+  select('kind','接口类型',{openai:'OpenAI Responses 兼容',anthropic:'Anthropic 兼容'},profile?.kind||'openai')+
+  field('baseUrl','API 基础地址',profile?.baseUrl||'','url')+field('model','默认模型 ID',profile?.model||'')+
+  '<label>密钥<input name="secret" type="password" autocomplete="new-password" placeholder="'+(profile?.hasSecret?'留空保留已设置的密钥':'输入密钥')+'"></label>'+
+  (profile?.hasSecret?'<label><input type="checkbox" name="clearSecret">移除已保存的密钥</label>':'')+
+  '<p id="providerFeedback" role="status"></p><footer><button type=button id="backProviders">返回</button>'+
+  (profile?'<button type=button id="removeProvider">删除</button>':'')+'<span class=grow></span><button class=dark>保存</button></footer></form>');
+ const form=dlg.querySelector('form');
+ $('#backProviders').onclick=configureProviders;
+ form.onsubmit=async event=>{
+  event.preventDefault();
+  const values=Object.fromEntries(new FormData(form)),{name,kind,baseUrl,model}=values;
+  const secret=values.clearSecret?'':values.secret||undefined;
+  try{
+   await cliApi(profile?'providers/'+profile.id:'providers',profile?'PUT':'POST',{name,kind,baseUrl,model,secret});
+   await configureProviders();
+  }catch(error){$('#providerFeedback').textContent=error.message}
+ };
+ if(profile)$('#removeProvider').onclick=async()=>{
+  if(!confirm('删除此提供方配置？'))return;
+  try{await cliApi('providers/'+profile.id,'DELETE');await configureProviders()}
+  catch(error){$('#providerFeedback').textContent=error.message}
+ };
+}

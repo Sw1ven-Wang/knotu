@@ -11,6 +11,7 @@ function displayRecord(entry){
  return {...entry,output:JSON.stringify(data,null,2)};
 }
 function applyRun(run,show=false){
+ if(!show&&currentRun?.status==='running'&&currentRun.id!==run.id)return;
  if(run.workflowId!==graph.uid||currentRun?.id===run.id&&currentRun.revision>run.revision)return;
  const changed=currentRun?.id!==run.id||currentRun?.status!==run.status;
  currentRun=run;running=run.status==='running';active=new Set(run.active);
@@ -24,7 +25,7 @@ function applyRun(run,show=false){
   :run.outputs.length?(run.missing?'已收到部分交付 · '+run.missing:'已达成目标 · '+run.count+' 步')
   :run.missing?'本次输入已结束 · '+run.missing:'流程已结束 · 尚未到达目标';
  view.classList.toggle('running',running);
- if(changed||show)shell();
+ if(changed||show){shell();window.dispatchEvent(new Event('weave:session-refresh'))}
  report(label);draw();
  const steps=$('#progressSteps');if(steps)steps.innerHTML=progressView();
 }
@@ -50,6 +51,7 @@ function listenRuns(){
  socket.onmessage=event=>{
   const update=JSON.parse(event.data);
   if(update.type==='run')applyRun(update.run);
+  if(update.type==='dispatch'||update.type==='output')window.dispatchEvent(new CustomEvent('weave:turn-event',{detail:update}));
   if(update.type==='error'&&update.runId===currentRun?.id)report(update.message);
  };
  socket.onopen=async()=>{
@@ -57,6 +59,7 @@ function listenRuns(){
    const runs=await cliApi('workflows/'+graph.uid+'/runs');
    const run=runs.find(item=>item.status==='running')||runs[0];
    if(run)applyRun(await cliApi('runs/'+run.id));
+   window.dispatchEvent(new Event('weave:session-refresh'));
   }catch(error){report(error.message)}
  };
  socket.onclose=()=>{
@@ -68,7 +71,7 @@ shell();draw();
 if(webState.run)applyRun(webState.run);
 requestAnimationFrame(refitViewport);
 listenRuns();
-$('#stepList').onclick=e=>{if(running)return;const item=e.target.closest('[data-node],[data-route]');if(item?.dataset.node)editNode(find(item.dataset.node));else if(item)editEdge(graph.edges.find(route=>route.id===item.dataset.route))};
-document.addEventListener('keydown',e=>{if(running||dlg.open||!['Enter',' '].includes(e.key))return;const card=e.target.closest('.node[data-id]');if(card){e.preventDefault();editNode(find(card.dataset.id))}});
+$('#stepList').onclick=e=>{const item=e.target.closest('[data-node],[data-route]');if(item?.dataset.node)editNode(find(item.dataset.node));else if(item&&!running)editEdge(graph.edges.find(route=>route.id===item.dataset.route))};
+document.addEventListener('keydown',e=>{if(dlg.open||!['Enter',' '].includes(e.key))return;const card=e.target.closest('.node[data-id]');if(card){e.preventDefault();editNode(find(card.dataset.id))}});
 $('#quickRoles').addEventListener('click',e=>{if(e.detail===0&&!running){const chip=e.target.closest('[data-kind]');if(chip)paletteAction(chip.dataset.kind,null,chip)}});
 window.addEventListener('resize',refitViewport);

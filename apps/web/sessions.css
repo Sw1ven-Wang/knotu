@@ -1,0 +1,10 @@
+.sessionPanel{min-width:0}.sessionMeta{display:flex;align-items:center;gap:12px;justify-content:space-between}
+.sessionMeta select{width:auto;max-width:55%;padding:8px}.sessionFeedback:empty{display:none}
+.sessionRounds{max-height:48vh;overflow:auto;padding:2px 4px 8px;margin:12px 0}
+.sessionRound{background:#fff9;border:1px solid #dbe2ee;border-radius:14px;margin:6px 0;padding:10px 12px}
+.sessionRound summary,.sessionEvent summary{cursor:pointer}
+.sessionRound>summary{font-weight:600}.sessionEventRow{margin:7px 0}
+.sessionMessage{padding:7px 10px;border-left:2px solid #879ed5}.sessionMessage p{margin:2px 0;white-space:pre-wrap;overflow-wrap:anywhere}
+.sessionError{border-left-color:#b15363}.sessionEvent pre{max-height:180px;overflow:auto;margin:8px 0;padding:9px}
+.sessionControls{display:grid;gap:10px;border-top:1px solid #dbe2ee;padding-top:11px}.sessionControls>button{justify-self:start}
+.sessionResume textarea{min-height:68px;margin-top:4px}.sessionResume button{margin-top:7px}

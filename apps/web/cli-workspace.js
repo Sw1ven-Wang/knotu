@@ -15,12 +15,29 @@ function paintCliConnection(){
 }
 function editCliStep(n){
   const body='<div class="cliToolSelect"><span id="cliMark">'+roleBadge(cliBadge(n.cli))+'</span>'+select('cli','执行工具',{'':'选择 CLI',...cliChoices},n.cli)+'</div>'+
-    field('name','步骤名称',n.name)+'<label>本步任务<textarea name="task" maxlength="24000" required>'+esc(n.prompt)+'</textarea></label>'+
+    field('name','步骤名称',n.name)+
+    '<details class="settingsDetails"><summary>会话与模型</summary>'+
+    select('sessionPolicy','会话策略',policyLabels,n.sessionPolicy||'fresh')+
+    '<small id="sessionPolicyHint">每次新建会开启独立会话。运行内复用延续本次运行的上下文，跨运行复用保留该节点的会话。</small>'+
+    select('resumeFailure','续接失败时',{fail:'暂停并报告失败',fresh:'会话找不到时新建会话'},n.resumeFailure||'fail')+
+    select('providerProfile','提供方配置',{'':'使用 CLI 本机登录'},'')+field('model','模型 ID（可选）',n.model||'')+'</details>'+'<label>本步任务<textarea name="task" maxlength="24000" required>'+esc(n.prompt)+'</textarea></label>'+
     '<details class="settingsDetails" id="cliInputs"><summary>输入来源 · '+(n.inputs||[]).length+' 项</summary>'+inputPickerMarkup+'</details>'+outputFieldsMarkup+
     '<details class="settingsDetails"><summary>执行与交接</summary>'+select('delivery','输出方式',{single:'单次交付',stream:'逐项交付 · 每项完成即传给下游'},n.delivery||'single')+'</details>'+nextStepOptions(n)+'<p class="checkMessage" id="cliEditIssue" role="alert"></p>';
   form('编辑 CLI 步骤',body,values=>apply(values),()=>{graph.nodes=graph.nodes.filter(p=>p!==n);graph.edges=graph.edges.filter(e=>e.to!==n.id&&e.from!==n.id)});
   const inputs=mountInputPicker(n),outputs=mountOutputFields(n),controls=dlg.querySelector('form').elements;
+  function updateAgentCapabilities(provider=n.providerProfile){
+    const cli=controls.cli.value, caps=cliHost?.capabilities?.[cli];
+    const allow=caps?.resume===true, kind=providerKindFor(cli);
+    controls.sessionPolicy.disabled=!allow;
+    controls.resumeFailure.disabled=!allow;
+    if(!allow){controls.sessionPolicy.value='fresh';controls.resumeFailure.value='fail'}
+    controls.providerProfile.replaceChildren(new Option('使用 CLI 本机登录',''),...providerProfiles.filter(p=>p.kind===kind).map(p=>new Option(p.name,p.id)));
+    controls.providerProfile.value=[...controls.providerProfile.options].some(option=>option.value===provider)?provider:'';
+    controls.providerProfile.disabled=!caps?.providerOverride;
+  }
+  updateAgentCapabilities();
   controls.cli.onchange=()=>{
+    updateAgentCapabilities(controls.providerProfile.value);
     $('#cliMark').innerHTML=roleBadge(cliBadge(controls.cli.value));
     if(!controls.name.value||controls.name.value===cliTools[n.cli]?.title)controls.name.value=cliTools[controls.cli.value]?.title||n.name;
   };
@@ -28,7 +45,7 @@ function editCliStep(n){
     if(!cliTools[v.cli]||!v.name.trim()||!v.task.trim()){$('#cliEditIssue').textContent='请选择 CLI，并填写步骤名称和本步任务。';return false}
     const declared=inputs();if(!declared){$('#cliInputs').open=true;return false}
     const fields=outputs();if(!fields)return false;
-    return applyNodeChanges(n,{cli:v.cli,name:v.name.trim(),prompt:v.task.trim(),delivery:v.delivery,inputs:declared,fields});
+    return applyNodeChanges(n,{cli:v.cli,name:v.name.trim(),prompt:v.task.trim(),delivery:v.delivery,sessionPolicy:v.sessionPolicy||'fresh',resumeFailure:v.resumeFailure||'fail',providerProfile:v.providerProfile||'',model:v.model.trim(),inputs:declared,fields});
   }
   if($('#connectStep'))$('#connectStep').onclick=()=>{const v=Object.fromEntries(new FormData(dlg.querySelector('form')));if(apply(v)){save();connectNodes(n,find(v.connectTo))}};
 }
@@ -50,7 +67,7 @@ function cliStepLibrary(edgeId,preferred){
     if(menu.value==='detached')placeSingle(n);
     else if(['end','loop'].includes(chosen)){menu.value='detached';return}
     else if(!insertSteps(graph.edges.find(e=>e.id===menu.value),n))return;
-    editNode(n);
+    if(n.type==='agent')editCliStep(n);else editNode(n);
   };
 }
 async function inspectCliHost(){
@@ -61,12 +78,13 @@ async function inspectCliHost(){
 function cliSettings(note=''){
  if(running)return;
  const status='<div class="workspaceStatus"><div><b>本机工作区</b><button type="button" id="refreshCli">重新检测</button></div><code>'+esc(cliHost?.workspace||'')+'</code><ul>'+Object.entries(cliTools).map(([id,t])=>'<li>'+roleBadge(cliBadge(id))+'<span>'+t.title+'</span><small data-availability="'+id+'">'+esc(cliToolStatus(cliHost,id))+'</small></li>').join('')+'</ul></div>';
- form('本机工作区',status+'<p id="cliStatusMessage" class="checkMessage" role="status">'+esc(note)+'</p>'+
+ form('本机工作区',status+'<button type=button id="providerSettings">提供方配置</button>'+'<p id="cliStatusMessage" class="checkMessage" role="status">'+esc(note)+'</p>'+
   select('dispatch','步骤执行方式',{pipeline:'允许不同步骤并行执行',serial:'一次执行一个步骤'},graph.dispatch||'pipeline')+
   field('limit','每次最多执行步数（0 为不限）',graph.limit,'number'),v=>{
    const limit=Number(v.limit);if(!v.limit.trim()||!Number.isSafeInteger(limit)||limit<0){$('#cliStatusMessage').textContent='请输入有效的步数上限。';return false}
    graph.dispatch=v.dispatch;graph.limit=limit;return true;
   });
+ $('#providerSettings').onclick=configureProviders;
  $('#refreshCli').onclick=async()=>{
   const target=$('#cliStatusMessage');
   try{await inspectCliHost();if(target.isConnected)cliSettings('已刷新本机 CLI 状态。')}
