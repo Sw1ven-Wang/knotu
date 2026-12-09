@@ -151,7 +151,7 @@ function enqueue(graph: Graph, state: RunState, target: Node, token: Token): voi
   }
   const messages = parts.map(part => part.message);
   state.queue.push({ ...token, ...combine(parts), parts: messages, message: { fields: { messages } },
-    score: Math.min(...parts.map(part => Number(part.score ?? 0))) });
+    score: Math.min(...parts.map(part => Number.isFinite(part.score) ? part.score! : 0)) });
 }
 
 export function commit(graph: Graph, previous: RunState, token: Token, raw?: unknown): { state: RunState; log: RunLog[] } {
@@ -189,7 +189,7 @@ export function commit(graph: Graph, previous: RunState, token: Token, raw?: unk
     const message = envelope(graph, edge, { round, ...data }), target = getNode(graph, edge.to);
     log.push({ title: node.name + ' → ' + target.name, output: JSON.stringify(message, null, 2) });
     enqueue(graph, state, target, { uid: String(++state.nextId), taskId, id: target.id, round,
-      state: variables, version, loopCounts, message, ...(data.score !== undefined ? { score: data.score } : {}) });
+      state: variables, version, loopCounts, message, ...(typeof data.score === "number" && Number.isFinite(data.score) ? { score: data.score } : {}) });
   }
   if (cursor !== undefined) state.queue.unshift({ ...token, uid: String(++state.nextId), sequence: sequence + 1, cursor });
   if (node.type === 'end' && node.finish === 'first') {

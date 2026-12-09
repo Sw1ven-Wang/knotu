@@ -122,3 +122,15 @@ test('leaves the reserved state untouched when building an outgoing message fail
   expect(() => commit(graph, state, token, { result: '成果' })).toThrow(/缺少约定字段/);
   expect(JSON.stringify(state)).toBe(before);
 });
+
+test('join state survives JSON round trips with a nonnumeric agent score', () => {
+  const a = agent('a', { fields: [{ name: 'score', type: 'string' }] });
+  const join: Node = { id: 'join', type: 'join', name: '汇合' };
+  const graph = workflow([start, a, join, end], [edge('start', 'a'), edge('a', 'join'), edge('join', 'end')]);
+  const state = step(graph, step(graph, createRun(graph)), { score: 'high' });
+  const restored: RunState = JSON.parse(JSON.stringify(state));
+  expect(state.queue[0].score).toBe(0);
+  expect(nextDispatches(graph, state)).toEqual(nextDispatches(graph, restored));
+  expect(prepare(graph, state, state.queue[0])).toEqual(prepare(graph, restored, restored.queue[0]));
+  expect(step(graph, state)).toEqual(step(graph, restored));
+});

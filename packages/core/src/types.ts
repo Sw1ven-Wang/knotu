@@ -46,7 +46,7 @@ export type Message = { from?: string; fromName?: string; to?: string; edge?: st
 export type Token = {
   uid: string; id: string; taskId: string; round: number; state: Data;
   version: Record<string, number>; message: Message; parts?: Message[];
-  loopCounts?: Record<string, number>; score?: Json; sequence?: number; cursor?: string;
+  loopCounts?: Record<string, number>; score?: number; sequence?: number; cursor?: string;
 };
 export type RunState = {
   goal: string; material: string; queue: Token[]; running: string[];
