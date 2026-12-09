@@ -2,24 +2,23 @@
 
 Weave 用可视化工作流编排本机的 Codex、Claude Code 和 Antigravity CLI。
 
-- `apps/web`：工作流编辑器与 Python 本机连接器。
+- `apps/web`：工作流编辑器。
 - `packages/core`：工作流核心逻辑的 TypeScript 包。
-- `packages/server`：本机服务的 TypeScript 包。
+- `packages/server`：本机 HTTP、WebSocket、SQLite 与 CLI 执行服务。
 - `docs`：架构、里程碑计划与使用说明。
 
-## 运行当前 demo
+## 启动
 
-M2 前，demo 由静态网页与 Python 连接器组成。准备 Python 3.9 或更新版本，并安装、登录流程所需的 CLI。先在仓库根目录运行 `npm install` 和 `npm run build`，生成网页所需的核心模块。然后在 `apps/web` 中打开两个终端，分别运行以下命令。系统使用 `python3` 时，替换命令中的 `python`。
-
-```sh
-python -m http.server 8765 --bind 127.0.0.1
-```
+需要 Node.js 24 或更新版本。安装并登录工作流使用的 Codex、Claude Code 或 Antigravity CLI 后，在仓库根目录运行：
 
 ```sh
-python weave_cli.py --workspace "/path/to/your/project" --site http://127.0.0.1:8765
+npm install
+npm start -- --workspace "/path/to/project"
 ```
 
-打开连接器打印的本机配对地址，点击「连接并打开 Weave」。
+也可先运行 `npm run build`，再用 `npx weave start --workspace "/path/to/project"`。打开终端显示的本机链接。默认端口是 `4777`，默认同时运行两个 CLI，可通过 `--port` 和 `--max-cli` 调整。
+
+工作流、运行历史与可恢复状态按工作区保存在 SQLite 中。逐项交付后，如果两条入边的任务编号不同，汇合应选择「按各路到达顺序」。Weave 仅监听 `127.0.0.1`。服务重启后，请在运行面板确认是否重试被中断的步骤。
 
 ## 开发与测试
 

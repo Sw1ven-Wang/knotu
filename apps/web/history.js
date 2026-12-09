@@ -7,7 +7,7 @@
   const narrow=matchMedia('(max-width: 800px)');
   const reducedMotion=matchMedia('(prefers-reduced-motion: reduce)');
   const preference='weave.history.expanded.v1';
-  const pinPreference='weave.sidebar.pinned.v1',favoritesKey='weave.sidebar.pinnedWorkflows.v1';
+  const pinPreference='weave.sidebar.pinned.v1';
   const defaultExpanded=()=>matchMedia('(min-width: 1101px)').matches;
   let expanded=(localStorage.getItem(preference)??String(defaultExpanded()))==='true';
   let pinned=localStorage.getItem(pinPreference)!=='false';
@@ -31,28 +31,24 @@
   for(const item of nav.children)item.insertAdjacentHTML('afterbegin',icon(item.dataset.section));
   newButton.insertAdjacentHTML('afterbegin',I.plus);
 
-  function favorites(){
-    try{const ids=JSON.parse(localStorage.getItem(favoritesKey));return Array.isArray(ids)?ids:[]}catch{return []}
-  }
-
   function preview(id){
-    const flow=id===graph.uid?graph:readSavedDesign(id);
+    const flow=id===graph.uid?graph:readDesigns().find(entry=>entry.id===id);
     if(!flow)return '';
-    let text=flow.goal?.trim()||flow.nodes.filter(isTaskNode).slice(0,2).map(n=>n.name).join(' · ');
+    let text=flow.goal?.trim()||(flow.nodes||[]).filter(isTaskNode).slice(0,2).map(n=>n.name).join(' · ');
     if(!text){
       let chat;
       if(id===graph.uid)chat=plannerChat;
       else try{chat=JSON.parse(localStorage.getItem('weave.planner.v1.'+id))}catch{}
       text=chat?.draft?.trim()||chat?.messages?.findLast(m=>m.role==='user')?.text||'';
     }
-    return text?text.replace(/\s+/g,' ').slice(0,120):flow.nodes.length>2?flow.nodes.length+' 个节点':'空白画布';
+    return text?text.replace(/\s+/g,' ').slice(0,120):flow.nodes?.length>2?flow.nodes.length+' 个节点':'空白画布';
   }
   function render(){
     if(panel.hidden||panel.inert)return;
     const focused=list.contains(document.activeElement)?document.activeElement.dataset:null;
     const items=document.createDocumentFragment();
     rows.clear();
-    const entries=readDesigns(),pins=new Set(favorites());
+    const entries=readDesigns(),pins=new Set(entries.filter(d=>d.pinned).map(d=>d.id));
     const ordered=[...entries.filter(d=>pins.has(d.id)),...entries.filter(d=>!pins.has(d.id))];
     for(const entry of ordered){
       const group=document.createElement('div');
@@ -208,13 +204,9 @@
   list.addEventListener('click',e=>{
     const button=e.target.closest('button');if(!button||button.disabled)return;
     const {pinId,historyId,starterId}=button.dataset;
-    if(pinId){
-      const ids=favorites();
-      localStorage.setItem(favoritesKey,JSON.stringify(ids.includes(pinId)?ids.filter(id=>id!==pinId):[...ids,pinId]));
-      render();return;
-    }
+    if(pinId){toggleWorkflowPin(pinId);return}
     if(starterId&&!running){leaveOverlay();activateDesign(newPlannerWorkspace(starterId));return}
-    if(historyId&&openSavedDesign(historyId,true)){leaveOverlay();if(historyId===graph.uid)closeAndDesign()}
+    if(historyId){leaveOverlay();if(historyId===graph.uid)closeAndDesign();else openSavedDesign(historyId)}
   });
   function dismissOutside(e){
     if(slot.classList.contains('floating')&&!panel.contains(e.target)&&!opener.contains(e.target))setDesktop(false,false,null);
@@ -234,8 +226,7 @@
       pinned=localStorage.getItem(pinPreference)!=='false';
       canvasWidth=view.clientWidth;cancelDockAnimation();syncLayout();alignCanvas();return;
     }
-    if(e.key==='weave.designIndex.v2'||e.key===favoritesKey){render();return}
-    for(const prefix of ['weave.design.v2.','weave.planner.v1.']){
+    for(const prefix of ['weave.planner.v1.']){
       if(e.key.startsWith(prefix)){refreshRow(e.key.slice(prefix.length));return}
     }
   });

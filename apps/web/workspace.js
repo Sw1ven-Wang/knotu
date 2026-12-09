@@ -93,7 +93,7 @@ function renderRunner(){
   const panel=$('#runner');
   if(panelView==='chat')return renderPlannerPanel();
   panel.classList.remove('chatPanel');panel.setAttribute('aria-label','任务与结果');
-  const ready=!!lastResult;
+  const ready=!!lastResult, paused=pausedRun();
   panel.innerHTML='<div class="runnerHead"><span class="paneHeading">'+I['clipboard-list']+'运行面板</span><button class="engineLabel" onclick="cliSettings()" '+(running?'disabled':'')+'><i></i>'+esc(engineName())+'</button></div><div class="runnerTabs"><button data-pane="task" class="'+(sideTab==='task'?'on':'')+'">任务</button><button data-pane="result" class="'+(sideTab==='result'?'on':'')+'">结果'+(ready?' <i></i>':'')+'</button></div><div class="runnerBody" id="runnerBody"></div><div class="runnerFoot" id="runnerFoot"></div>';
   for(const tab of panel.querySelectorAll('[data-pane]'))tab.onclick=()=>{sideTab=tab.dataset.pane;renderRunner()};
   const head=panel.querySelector('.runnerHead .paneHeading');
@@ -105,12 +105,12 @@ function renderRunner(){
     $('#taskGoal').value=graph.goal;$('#taskMaterial').value=graph.material??'';
     const sync=()=>{
       graph.goal=$('#taskGoal').value;graph.material=$('#taskMaterial').value;
-      $('#charCount').textContent=graph.material.length+' 字';save();
+      $('#charCount').textContent=graph.material.length+' 字';queueTaskSave();
     };
     $('#taskGoal').oninput=sync;$('#taskMaterial').oninput=sync;$('#charCount').textContent=(graph.material||'').length+' 字';
   }else if(running){
     body.innerHTML='<h3>团队正在协作</h3><div id="progressSteps">'+progressView()+'</div>';
-  }else if(ready){
+  }else if(ready&&!paused){
     const outputs=lastResult.items??[lastResult.output];
     const older=lastResult.goal!==undefined&&(lastResult.goal!==graph.goal||lastResult.material!==graph.material);
     body.innerHTML='<div class="resultTop"><span class="success">'+I['circle-check']+(older?'上次任务的交付':lastResult.partial?'已收到部分交付':'已交付')+'</span><button class="quiet" id="copyOutput">'+I.copy+'复制</button></div>'+(outputs.length>1?'<label>交付结果<select id="deliverySelect">'+outputs.map((_,i)=>'<option value="'+i+'">第 '+(i+1)+' 份</option>').join('')+'</select></label>':'')+'<article class="report" id="report"></article><button class="traceLink" onclick="logs()">'+I.activity+'查看工作过程</button>';
@@ -119,7 +119,7 @@ function renderRunner(){
     paint();if($('#deliverySelect'))$('#deliverySelect').onchange=e=>{current=Number(e.target.value);paint()};
     $('#copyOutput').onclick=async()=>{try{await navigator.clipboard.writeText(String(outputs[current]));$('#copyOutput').textContent='已复制'}catch{openDialog('复制交付结果','<textarea readonly>'+esc(outputs[current])+'</textarea>')}};
   }else{
-    body.innerHTML='<div class="emptyResult">'+I[snapshot?'octagon-pause':'file-text']+'<h3>'+ (snapshot?'运行已暂停':'这里接收团队的交付')+'</h3><p>'+esc(snapshot?.state.failure||snapshot?.pauseReason||(message==='就绪'?'在任务页填入输入，运行后可在这里查看结果。':message))+'</p>'+(snapshot?'<button onclick="resumeRun()">恢复运行</button>'+(snapshot.state.failedNode?'<button onclick="editNode(find(snapshot.state.failedNode))">查看暂停的步骤</button>':''):'<button onclick="sideTab=\'task\';renderRunner()">查看任务</button>')+'</div>';
+    body.innerHTML='<div class="emptyResult">'+I[paused?'octagon-pause':'file-text']+'<h3>'+ (paused?'运行已暂停':'这里接收团队的交付')+'</h3><p>'+esc(paused?.reason||(message==='就绪'?'在任务页填入输入，运行后可在这里查看结果。':message))+'</p>'+(paused?'<button onclick="resumeRun()">'+(paused.interrupted.length?'重试中断步骤':'继续运行')+'</button>'+(find(paused.failedNode)?'<button onclick="editNode(find(paused.failedNode))">查看暂停的步骤</button>':''):'<button onclick="sideTab=\'task\';renderRunner()">查看任务</button>')+'</div>';
   }
   foot.innerHTML=running?btn('暂停运行','square','stopRun()','dark primary'):btn(ready?'再次运行':'运行工作流','play','launch()','dark primary');
   $('.engineLabel').classList.toggle('offline',!cliHost);
@@ -130,26 +130,42 @@ function projectInfo(){
 }
 function library(recent=false){
  const entries=readDesigns().map(d=>'<button data-design="'+esc(d.id)+'">'+I[recent?'history':'folder-open']+'<b>'+esc(d.name||'未命名工作流')+'</b><small>'+(d.id===graph.uid?'当前':'继续')+'</small></button>').join('');
- const footer=recent?'':'<footer>'+btn('新建工作流','plus','templates()')+'</footer>';
+ const footer=recent?'':'<footer>'+btn('新建工作流','plus','templates()')+'<button id="deleteWorkflow" '+(running?'disabled':'')+'>删除当前工作流</button></footer>';
  openDialog(recent?'最近使用':'我的工作流','<div class="libraryList">'+entries+'</div>'+footer);
- for(const b of dlg.querySelectorAll('[data-design]'))b.onclick=()=>{if(openSavedDesign(b.dataset.design,true))dlg.close()};
+ for(const b of dlg.querySelectorAll('[data-design]'))b.onclick=()=>openSavedDesign(b.dataset.design);
+ if($('#deleteWorkflow'))$('#deleteWorkflow').onclick=()=>deleteWorkflow(graph.uid);
 }
 function templates(title='新建工作流'){
  if(running)return;
  openDialog(title,'<p>从空白画布开始，或选一条示例需求交给模型。</p><div class="templateMenu">'+Object.entries(cliStarters).map(([id,t])=>'<button class="templateCard" data-template="'+id+'">'+roleBadge(t)+'<span><b>'+t.title+'</b><small>'+t.description+'</small></span>'+I['chevron-right']+'</button>').join('')+'</div>');
  for(const b of dlg.querySelectorAll('[data-template]'))b.onclick=()=>activateDesign(newPlannerWorkspace(b.dataset.template));
 }
-function presentLogs(){
- openDialog('运行记录','<div id="entries"></div>');drawLogs();
+async function presentLogs(){
+ openDialog('运行记录','<label>历史运行<select id="runHistory"><option value="">当前运行</option></select></label><div id="entries"></div>');drawLogs();
+ const select=$('#runHistory');
+ try{
+  const runs=await cliApi('workflows/'+graph.uid+'/runs');
+  if(!select.isConnected)return;
+  for(const run of runs)if(run.id!==currentRun?.id)select.add(new Option(new Date(run.started_at).toLocaleString()+' · '+({running:'运行中',paused:'已暂停',done:'已结束'})[run.status],run.id));
+  select.onchange=async()=>{
+   const id=select.value;
+   if(!id){drawLogs();return}
+   try{
+    const logs=await cliApi('runs/'+id+'/logs');
+    if(select.isConnected&&select.value===id)renderLogEntries(logs.map(displayRecord),'历史运行');
+   }catch(error){if(select.isConnected&&select.value===id)$('#entries').textContent=error.message}
+  };
+ }catch(error){if(select.isConnected)$('#entries').textContent=error.message}
 }
-function renderLogEntries(){
- const entries=$('#entries');if(!entries)return;
- const steps=records.filter(r=>!r.title.includes(' → ')).slice(-100).reverse();
- entries.innerHTML='<p class="logStatus">'+esc(message)+'</p>'+ (steps.length?steps.map(r=>{
+function renderLogEntries(history, status=message){
+ const entries=$('#entries');if(!entries||!history&&$('#runHistory')?.value)return;
+ const lines=history||records;
+ const steps=lines.filter(r=>!r.title.includes(' → ')).slice(-100).reverse();
+ entries.innerHTML='<p class="logStatus">'+esc(status)+'</p>'+ (steps.length?steps.map(r=>{
   let parsed;try{parsed=JSON.parse(r.output)}catch{}
   const details=parsed?.produced?'<h4>收到</h4><pre>'+esc(JSON.stringify(parsed.received,null,2))+'</pre><h4>交付</h4><pre>'+esc(JSON.stringify(parsed.produced,null,2))+'</pre>':'<pre>'+esc(r.output)+'</pre>';
   return '<details class="traceRow"><summary>'+esc(r.title)+'</summary>'+details+'</details>';
  }).join(''):'<p class="muted">运行一次工作流后，这里会记录每一步的输入和交付。</p>')+
- (records.some(r=>r.title.includes(' → '))?'<details class="traceRow"><summary>逐条消息</summary>'+records.filter(r=>r.title.includes(' → ')).map(r=>'<details><summary>'+esc(r.title)+'</summary><pre>'+esc(r.output)+'</pre></details>').join('')+'</details>':'');
+ (lines.some(r=>r.title.includes(' → '))?'<details class="traceRow"><summary>逐条消息</summary>'+lines.filter(r=>r.title.includes(' → ')).map(r=>'<details><summary>'+esc(r.title)+'</summary><pre>'+esc(r.output)+'</pre></details>').join('')+'</details>':'');
 }
 

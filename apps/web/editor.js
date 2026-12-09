@@ -3,15 +3,10 @@ const key=()=>crypto.randomUUID()
 const isTaskNode=n=>n?.type==='agent'
 function node(id,type,name,x,y,prompt=''){return {id,type,name,x,y,prompt}}
 function edge(from,to,op='always',value=''){return {id:key(),from,to,op,value}}
-// A history selection belongs to this tab even if a different tab saves during navigation.
-let openingDesign=null;
-try{openingDesign=JSON.parse(sessionStorage.getItem('weave.openDesign'))}catch{}
-const savedGraph=(openingDesign?.id&&localStorage.getItem('weave.design.v2.'+openingDesign.id))||localStorage.getItem('weave.activeDesign.v2');
-sessionStorage.removeItem('weave.openDesign');
-let graph
-try{const saved=JSON.parse(savedGraph);if(saved?.nodes?.length)graph=saved}catch{}
+const openingDesign={id:webState.workflow?.id,resumeView:true};
+let graph=webState.workflow?.graph;
 let zoom=1,pan={x:0,y:0},active=new Set(),running=false,records=[],message='就绪',drag=null
-const save=()=>{localStorage['weave.activeDesign.v2']=JSON.stringify(graph);if(typeof storeDesign==='function')storeDesign(graph)}, find=id=>graph.nodes.find(n=>n.id===id)
+const find=id=>graph.nodes.find(n=>n.id===id)
 const dims=n=>['start','end'].includes(n.type)?[110,48]:['loop','branch','join'].includes(n.type)?[132,60]:[170,93]
 // Saved layouts use the original grid units. Painting and pointer input share this conversion.
 const layoutScale={x:1.4,y:1.25};
@@ -156,7 +151,7 @@ function form(title,body,onSave,onDelete){
  dlg.scrollTop=0;
  dlg.innerHTML='<form><div class=flex><h2 class=grow>'+title+'</h2><button type=button class=round aria-label="关闭" onclick="dlg.close()">'+I.x+'</button></div>'+body+'<footer>'+(onDelete?'<button type=button id=del>'+I['trash-2']+'删除</button>':'')+'<span class=grow></span><button class=dark>保存</button></footer></form>';
  if(!dlg.open)dlg.showModal();
- const finish=()=>{dlg.close();save();shell();draw()};
+ const finish=async()=>{try{await save();dlg.close();shell();draw()}catch{/* Save feedback is shown in the status line. */}};
  dlg.querySelector('form').onsubmit=e=>{
   e.preventDefault();
   if(onSave(Object.fromEntries(new FormData(e.target)))!==false)finish();

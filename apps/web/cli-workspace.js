@@ -1,36 +1,5 @@
 const cliChoices=Object.fromEntries(Object.entries(cliTools).map(([id,t])=>[id,t.title+(id==='antigravity'?'（反重力）':'')]));
-const pairStorage='weave.cliPair.v1';
-let cliPair=null,cliHost=null;
-function pairing(port,secret){
-  const number=Number(port);
-  if(!Number.isInteger(number)||number<1||number>65535||!/^[-_A-Za-z0-9]{32,96}$/.test(secret||''))throw Error('请填写本机连接页显示的端口和配对码。');
-  return {port:number,secret};
-}
-function loadCliPair(){
-  const hash=new URLSearchParams(location.hash.slice(1));
-  if(hash.has('weave-key')){
-    history.replaceState(null,'',location.pathname+location.search);
-    try{const p=pairing(hash.get('weave-port'),hash.get('weave-key'));sessionStorage.setItem(pairStorage,JSON.stringify(p))}catch{}
-  }
-  try{const p=JSON.parse(sessionStorage.getItem(pairStorage));cliPair=pairing(p.port,p.secret)}catch{}
-}
-loadCliPair();
-async function cliApi(path,method='GET',body=null,pair=cliPair){
-  if(!pair)throw Error('请先连接本机工作区。');
-  let response;
-  try{
-    response=await fetch('http://127.0.0.1:'+pair.port+'/api/'+path,{
-      method,credentials:'omit',referrerPolicy:'no-referrer',cache:'no-store',signal:AbortSignal.timeout(10000),
-      headers:{Authorization:'Bearer '+pair.secret,...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined
-    });
-  }catch{const error=Error('无法连接本机。请确认连接器正在运行，并允许浏览器访问本地网络。');error.connectionLost=true;throw error}
-  const data=await response.json().catch(()=>null);
-  if(!response.ok||data===null){
-    const error=Error(data?.error||'本机连接器返回了无效响应，请核对端口和版本。');
-    error.connectionLost=response.status===401||response.status===403;throw error;
-  }
-  return data;
-}
+let cliHost=webState.status;
 function cliToolStatus(host,id){return !host?'待检测':host.tools[id]?'已安装':'未检测到'}
 function cliConnectionCard(){
   const pending=graph.nodes.filter(n=>n.type==='agent'&&!cliTools[n.cli]).length;
@@ -84,125 +53,23 @@ function cliStepLibrary(edgeId,preferred){
     editNode(n);
   };
 }
-let cliInspection=0;
-async function inspectCliHost(candidate=cliPair){
-  const request=++cliInspection;
-  const same=cliPair&&candidate?.port===cliPair.port&&candidate.secret===cliPair.secret;
-  try{
-    const found=await cliApi('status','GET',null,candidate);
-    if(request!==cliInspection)return null;
-    if(typeof found.workspace!=='string'||!found.workspace||!found.tools||typeof found.tools!=='object')throw Error('请核对本机连接器的端口和版本。');
-    if(!same&&cliPair&&(running||plannerFlight))throw Error('当前工作区正在执行任务，请在任务结束后切换配对。');
-    if(!same){cliPair=candidate;sessionStorage.setItem(pairStorage,JSON.stringify(candidate))}
-    cliHost=found;paintCliConnection();return found;
-  }catch(error){
-    if(request!==cliInspection)return null;
-    if(same){cliHost=null;paintCliConnection()}
-    throw error;
-  }
-}
-function cliPairingMarkup(expanded=false){
-  const current=cliPair?.port||48373;
-  const upgrade=cliHost&&!cliHost.plannerVersion;
-  const guide=upgrade?'下载新版连接器，在同一项目目录重新启动并配对。':'在项目电脑上用 Python 3.9 或更新版本启动连接器。';
-  const file=location.protocol==='file:',origin=file?'http://127.0.0.1:8765':location.origin;
-  const command='python weave_cli.py --workspace "." --site '+esc(origin);
-  const local=file?'<p>在解压目录启动网页服务，然后在另一个终端启动连接器。</p><pre class="cliCommand">python -m http.server 8765 --bind 127.0.0.1</pre>':'';
-  const manual=file?'':'<details class="manualPair"><summary>输入配对码</summary>'+field('port','本机端口',current,'number')+'<label>配对码<input name="pairCode" type="password" autocomplete="off"></label><button type="button" id="pairNow">连接工作区</button></details>';
-  return '<details class="settingsDetails" id="pairPanel" '+(expanded?'open':'')+'><summary>连接本机工作区</summary><p>'+guide+'</p><a class="fileLink" href="weave_cli.py" download="weave_cli.py">下载本机连接器</a>'+local+'<pre class="cliCommand">'+command+'</pre>'+
-    '<a class="fileLink" id="pairPage" href="http://127.0.0.1:'+current+'/" target="_blank" rel="noreferrer">打开本机配对页</a>'+manual+'</details>';
-}
-function bindCliPairing(root,connect,showError){
-  const port=root.querySelector('[name=port]'),code=root.querySelector('[name=pairCode]');
-  if(!port)return;
-  port.oninput=()=>{const n=Number(port.value);if(Number.isInteger(n)&&n>0&&n<=65535)root.querySelector('#pairPage').href='http://127.0.0.1:'+n+'/'};
-  root.querySelector('#pairNow').onclick=()=>{
-    try{connect(pairing(port.value,code.value.trim()))}catch(error){showError(error.message)}
-  };
+async function inspectCliHost(){
+ try{cliHost=await cliApi('status');return cliHost}
+ catch(error){cliHost=null;throw error}
+ finally{paintCliConnection()}
 }
 function cliSettings(note=''){
-  if(running)return;
-  const status='<div class="workspaceStatus"><div><b id="workspaceName">本机工作区</b><button type="button" id="refreshCli">重新检测</button></div><code id="workspacePath"></code><ul>'+Object.entries(cliTools).map(([id,t])=>'<li>'+roleBadge(cliBadge(id))+'<span>'+t.title+'</span><small data-availability="'+id+'"></small></li>').join('')+'</ul></div>';
-  const pair=cliPairingMarkup(!cliHost||!cliHost.plannerVersion);
-  form('本机工作区',status+pair+'<p id="cliStatusMessage" class="checkMessage" role="status">'+esc(note)+'</p><details class="settingsDetails"><summary>工作流运行选项</summary>'+
-    select('dispatch','步骤执行方式',{pipeline:'允许不同步骤并行执行',serial:'一次执行一个步骤'},graph.dispatch||'pipeline')+field('limit','每次最多执行步数（0 为不限）',graph.limit,'number')+'</details>',v=>{
-      const limit=Number(v.limit);if(!v.limit.trim()||!Number.isSafeInteger(limit)||limit<0){$('#cliStatusMessage').textContent='请输入有效的步数上限。';return false}
-      graph.dispatch=v.dispatch;graph.limit=limit;return true;
-    });
-  const formEl=dlg.querySelector('form'),elements=formEl.elements;
-  function paint(){
-    $('#workspaceName').textContent=cliHost?'已连接本机工作区':'工作区未连接';
-    $('#workspacePath').textContent=cliHost?.workspace||'连接后可检测这台电脑上的 CLI';
-    for(const item of dlg.querySelectorAll('[data-availability]')){
-      const id=item.dataset.availability;item.textContent=cliToolStatus(cliHost,id);item.className=cliHost?.tools[id]?'available':'';
-      if(cliHost&&!cliHost.tools[id]){const a=document.createElement('a');a.href=cliTools[id].docs;a.textContent='安装说明';a.target='_blank';a.rel='noreferrer';item.append(' · ',a)}
-    }
-    $('#refreshCli').disabled=!cliPair;
-  }
-  async function refresh(candidate){
-    const target=$('#cliStatusMessage');target.textContent='正在检测本机 CLI…';
-    try{
-      const found=await inspectCliHost(candidate);
-      if(found&&formEl.isConnected){if(elements.pairCode)elements.pairCode.value='';$('#pairPanel').open=false;target.textContent='已连接本机工作区。'}
-    }catch(error){target.textContent=error.message}
-    if(formEl.isConnected)paint();
-  }
-  bindCliPairing(formEl,refresh,message=>{$('#cliStatusMessage').textContent=message});
-  $('#refreshCli').onclick=()=>refresh(cliPair);
-  paint();
+ if(running)return;
+ const status='<div class="workspaceStatus"><div><b>本机工作区</b><button type="button" id="refreshCli">重新检测</button></div><code>'+esc(cliHost?.workspace||'')+'</code><ul>'+Object.entries(cliTools).map(([id,t])=>'<li>'+roleBadge(cliBadge(id))+'<span>'+t.title+'</span><small data-availability="'+id+'">'+esc(cliToolStatus(cliHost,id))+'</small></li>').join('')+'</ul></div>';
+ form('本机工作区',status+'<p id="cliStatusMessage" class="checkMessage" role="status">'+esc(note)+'</p>'+
+  select('dispatch','步骤执行方式',{pipeline:'允许不同步骤并行执行',serial:'一次执行一个步骤'},graph.dispatch||'pipeline')+
+  field('limit','每次最多执行步数（0 为不限）',graph.limit,'number'),v=>{
+   const limit=Number(v.limit);if(!v.limit.trim()||!Number.isSafeInteger(limit)||limit<0){$('#cliStatusMessage').textContent='请输入有效的步数上限。';return false}
+   graph.dispatch=v.dispatch;graph.limit=limit;return true;
+  });
+ $('#refreshCli').onclick=async()=>{
+  const target=$('#cliStatusMessage');
+  try{await inspectCliHost();if(target.isConnected)cliSettings('已刷新本机 CLI 状态。')}
+  catch(error){if(target.isConnected)target.textContent=error.message}
+ };
 }
-let checkingCli=false;
-async function cliReady(resume=false){
-  if(checkingCli)return false;
-  checkingCli=true;
-  try{
-    const missing=graph.nodes.find(n=>n.type==='agent'&&!cliTools[n.cli]);
-    if(missing){report('请为「'+missing.name+'」选择执行工具');editCliStep(missing);return false}
-    if(!cliPair){cliSettings('运行前请先连接项目电脑。');return false}
-    try{cliHost=await cliApi('status');paintCliConnection()}catch(error){cliHost=null;paintCliConnection();cliSettings(error.message);return false}
-    if(resume&&snapshot.workspace&&snapshot.workspace!==cliHost.workspace){cliSettings('此断点来自 '+snapshot.workspace+'，请连接同一工作区后恢复。');return false}
-    return true;
-  }finally{checkingCli=false}
-}
-async function invokeCli(n,request,signal,attempt){
-  signal.throwIfAborted();
-  if(attempt.cliPausePending){
-    const oldPath='jobs/'+(attempt.cliAttempt||attempt.uid);
-    let stopped=await cliApi(oldPath,'DELETE');
-    while(stopped.status==='running'){
-      signal.throwIfAborted();await new Promise(resolve=>setTimeout(resolve,300));stopped=await cliApi(oldPath);
-    }
-    if(stopped.status!=='done')attempt.cliAttempt=key();
-    delete attempt.cliPausePending;persist();
-  }
-  const id=attempt.cliAttempt||attempt.uid;
-  const body={id,cli:n.cli,task:n.prompt,inputs:request.inputs,fields:schema(n).map(f=>({name:f.name,type:f.type,note:f.note||''})),
-    round:request.round,stream:n.delivery==='stream',sequence:request.sequence||1,cursor:request.cursor||''};
-  const path='jobs/'+id;
-  let submitted=false,cancelling=null;
-  const cancel=()=>{if(submitted&&!cancelling){attempt.cliPausePending=true;cancelling=cliApi(path,'DELETE').catch(()=>{})}};
-  signal.addEventListener('abort',cancel,{once:true});
-  try{
-    let job=await cliApi('jobs','POST',body);submitted=true;
-    if(signal.aborted)cancel();
-    while(job.status==='running'){
-      if(signal.aborted){cancel();await cancelling;break}
-      await new Promise(resolve=>setTimeout(resolve,350));
-      job=await cliApi(path);
-    }
-    if(signal.aborted){
-      // Reattach on resume if the local job had already finished when pause arrived.
-      if(cancelling)await cancelling;
-      if(submitted){
-        const last=await cliApi(path);
-        if(last.status!=='running'){delete attempt.cliPausePending;if(last.status!=='done')attempt.cliAttempt=key()}
-      }
-      signal.throwIfAborted();
-    }
-    if(job.status!=='done'){attempt.cliAttempt=key();throw Error(job.error||'CLI 执行已中断。')}
-    try{WeaveCore.agentOutput(n,request,job.output)}
-    catch(error){attempt.cliAttempt=key();throw error}
-    return job.output;
-  }finally{signal.removeEventListener('abort',cancel)}
-}
-if(cliPair)inspectCliHost().catch(()=>{});

@@ -51,49 +51,69 @@ function arrange(workflow) {
     n.y=Math.max(55,...ordinary.map(p=>p.y+dims(p)[1]))+65+i*85;
   });
 }
-function designKey(id){return 'weave.design.v2.'+id}
-function readDesigns(){
-  try{
-    const entries=JSON.parse(localStorage.getItem('weave.designIndex.v2')||'[]');
-    return Array.isArray(entries)?entries.filter(d=>typeof d?.id==='string'&&d.id):[];
-  }catch{return []}
+function readDesigns(){return webState.designs}
+async function refreshDesigns(){
+ webState.designs=await cliApi('workflows');
+ window.dispatchEvent(new CustomEvent('weave:history-change',{detail:{indexChanged:true}}));
 }
-function readSavedDesign(id){
-  try{
-    const flow=JSON.parse(localStorage.getItem(designKey(id)));
-    if(flow?.uid===id&&Array.isArray(flow.nodes)&&flow.nodes.length&&Array.isArray(flow.edges))return flow;
-  }catch{}
-  return null;
-}
-function openSavedDesign(id,resumeView=false){
-  if(id===graph.uid)return true;
-  if(running){alert('请先暂停当前运行，再切换工作流。');return false}
-  const flow=readSavedDesign(id);
-  if(!flow){alert('无法读取这条工作流的本地记录。');return false}
-  navigateToDesign(flow,resumeView);return true;
-}
-function storeDesign(flow){
-  if(!flow.uid)return;
-  localStorage.setItem(designKey(flow.uid),JSON.stringify(flow));
-  const designs=readDesigns();
-  const indexChanged=designs[0]?.id!==flow.uid||designs[0]?.name!==flow.name||designs[0]?.starterId!==flow.starterId;
-  if(indexChanged){
-    const entry={id:flow.uid,name:flow.name};
-    if(flow.starterId)entry.starterId=flow.starterId;
-    const entries=[entry,...designs.filter(d=>d.id!==flow.uid)];
-    localStorage.setItem('weave.designIndex.v2',JSON.stringify(entries));
+let saveChain=Promise.resolve(), pendingSave, saveTimer;
+function save(){
+ clearTimeout(saveTimer);pendingSave=null;
+ const data=structuredClone(graph);
+ saveChain=saveChain.catch(()=>{}).then(async()=>{
+  const saved=await cliApi('workflows/'+data.uid,'PUT',{graph:data,versionId:webState.workflow.versionId});
+  webState.workflow={...webState.workflow,versionId:saved.versionId,graph:data};
+  const entry=webState.designs.find(entry=>entry.id===data.uid);
+  if(entry){
+   const changed=entry.name!==data.name;
+   entry.name=data.name;entry.goal=data.goal;
+   window.dispatchEvent(new CustomEvent('weave:history-change',{detail:{id:data.uid,indexChanged:changed}}));
   }
-  window.dispatchEvent(new CustomEvent('weave:history-change',{detail:{id:flow.uid,indexChanged}}));
+ });
+ saveChain.catch(error=>report(error.message));
+ return saveChain;
 }
-function navigateToDesign(flow,resumeView=false){
-  localStorage.setItem('weave.activeDesign.v2',JSON.stringify(flow));
-  sessionStorage.setItem('weave.openDesign',JSON.stringify({id:flow.uid,resumeView}));
+function queueTaskSave(){
+ pendingSave=true;clearTimeout(saveTimer);
+ saveTimer=setTimeout(()=>save(),300);
+}
+function flushWorkflow(){return pendingSave?save():saveChain}
+async function openSavedDesign(id){
+ if(id===graph.uid){dlg.close();return true}
+ if(running){alert('请先暂停当前运行，再切换工作流。');return false}
+ try{
+  await flushWorkflow();
+  sessionStorage.setItem(selectedWorkflowKey,id);
+  location.reload();return true;
+ }catch(error){report(error.message);return false}
+}
+async function activateDesign(flow){
+ if(running)return;
+ try{
+  await flushWorkflow();
+  const created=await cliApi('workflows','POST',{graph:flow});
+  if(flow.starterId){
+   const starter=cliStarters[flow.starterId];
+   if(starter?.request)localStorage.setItem('weave.planner.v1.'+created.id,JSON.stringify({draft:starter.request}));
+  }
+  sessionStorage.setItem(selectedWorkflowKey,created.id);
   location.reload();
+ }catch(error){report(error.message)}
 }
-function activateDesign(flow){
-  if(running)return;
-  storeDesign(flow);navigateToDesign(flow);
+async function toggleWorkflowPin(id){
+ try{
+  const entry=readDesigns().find(item=>item.id===id);
+  if(!entry)return;
+  await cliApi('workflows/'+id,'PATCH',{pinned:!entry.pinned});
+  await refreshDesigns();
+ }catch(error){report(error.message)}
 }
-graph??=createCliDesign();
-graph.uid??=key();
-save();
+async function deleteWorkflow(id){
+ if(!confirm('删除工作流及其运行记录？'))return;
+ try{
+  await flushWorkflow();
+  await cliApi('workflows/'+id,'DELETE');
+  if(id===graph.uid){sessionStorage.removeItem(selectedWorkflowKey);location.reload();return}
+  await refreshDesigns();library();
+ }catch(error){report(error.message)}
+}

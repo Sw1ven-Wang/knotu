@@ -111,10 +111,7 @@ async function revisionId(text){
   const buf=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text));
   return Array.from(new Uint8Array(buf),n=>n.toString(16).padStart(2,'0')).join('');
 }
-function currentCanvasMatches(text){
-  if(revisionText(graph)!==text||running)return false;
-  try{const saved=JSON.parse(localStorage.getItem(designKey(graph.uid)));return !saved||revisionText(saved)===text}catch{return false}
-}
+const currentCanvasMatches=text=>revisionText(graph)===text&&!running;
 async function commitChatReply(result,pending){
   planObject(result,'编排回复');
   const reply=planText(result.reply,'编排回复',10000),change=planObject(result.change,'变更');
@@ -135,7 +132,7 @@ async function commitChatReply(result,pending){
   if(!currentCanvasMatches(baseText))throw new CanvasChanged();
   const label=next.nodes.filter(n=>n.type==='agent').length+' 个 CLI 步骤 · '+next.edges.length+' 条连线';
   rememberDesign();graph=next;
-  try{save()}catch(error){graph=before;previousDesigns.pop();save();throw error}
+  try{await save()}catch(error){graph=before;previousDesigns.pop();throw error}
   lastResult=null;badgesDone.clear();
   const msg=chatMessage('assistant',reply,{...author,changes:label});
   plannerChat.undo={message:msg.id,before,after:nextStamp};
@@ -183,11 +180,10 @@ async function processPlanner(p,restore=false){
       try{cliHost=await cliApi('status')}catch(error){cliHost=null;throw error}finally{paintCliConnection()}
       if(plannerChat.pending!==p)return;
       p.tool=plannerDriver();
-      if(!p.tool)throw Error(!cliHost?.plannerVersion?'请在本机工作区下载新版连接器并重新配对。':'当前工作区没有可用的所选 CLI。请连接已安装该模型 CLI 的工作区。');
+      if(!p.tool)throw Error('当前工作区没有可用的所选 CLI。');
       p.label=cliTools[p.tool].title;
     }
     if(plannerChat.pending!==p)return;
-    if(!cliPair)throw Error('请先连接生成此方案的本机工作区。');
     if(!restore)p.job=key();persistChat();repaintChat();
     let result=await collectPlannerJob(p,!restore);
     if(plannerChat.pending!==p)return;
@@ -200,10 +196,10 @@ async function processPlanner(p,restore=false){
     }
   }catch(error){
     if(plannerChat.pending!==p)return;
-    if(p.job&&/无法连接本机|配对已失效|先连接生成/.test(error.message)){
+    if(p.job&&/无法连接本机|终端提供/.test(error.message)){
       p.suspended=true;chatMessage('system',error.message);return;
     }
-    chatMessage('system',error.message,{retry:true,connect:/连接|配对|找不到.*CLI/.test(error.message)});
+    chatMessage('system',error.message,{retry:true,connect:/连接|找不到.*CLI/.test(error.message)});
   }finally{
     if(plannerChat.pending===p&&!p.suspended)plannerChat.pending=null;
     if(plannerFlight===p)plannerFlight=null;
@@ -212,9 +208,6 @@ async function processPlanner(p,restore=false){
 }
 async function sendPlannerMessage(raw,retry=false){
   const text=String(raw).trim();if(!text||text.length>6000||plannerChat.pending||plannerFlight||running)return;
-  if(!cliPair){
-    plannerChat.draft=text;persistChat();repaintChat();cliSettings('需求已保存为草稿。连接本机模型后，回到对话即可发送。');return;
-  }
   let user;
   if(retry)user=plannerChat.messages.slice().reverse().find(m=>m.role==='user');
   else{user=chatMessage('user',text);plannerChat.draft=''}
@@ -225,39 +218,31 @@ async function sendPlannerMessage(raw,retry=false){
 }
 function cancelPlanner(){
   const p=plannerChat.pending;if(!p)return;
-  if(p.job&&cliPair)cliApi('jobs/'+p.job,'DELETE').catch(()=>{});
+  if(p.job)cliApi('jobs/'+p.job,'DELETE').catch(()=>{});
   plannerChat.pending=null;plannerFlight=null;
   chatMessage('system','已停止编排。');persistChat();repaintChat();
 }
 function resumePlanner(){
   const p=plannerChat.pending;if(!p||plannerFlight)return;
-  if(!cliPair){cliSettings('连接后可继续接收编排结果。');return}
   processPlanner(p,true);
 }
 if(plannerChat.pending){
-  if(plannerChat.pending.job){plannerChat.pending.suspended=true;if(cliPair)setTimeout(resumePlanner,0)}
+  if(plannerChat.pending.job){plannerChat.pending.suspended=true;setTimeout(resumePlanner,0)}
   else{plannerChat.pending=null;chatMessage('system','上一条请求在发送前中断，可以重试。',{retry:true});persistChat()}
 }
 function newPlannerWorkspace(id){
   const flow=createCliDesign(),starter=cliStarters[id];
-  if(starter?.workflowName){flow.name=starter.workflowName;flow.starterId=id}
-  if(starter?.request)localStorage.setItem('weave.planner.v1.'+flow.uid,JSON.stringify({draft:starter.request}));
+  if(starter?.request)flow.starterId=id;
+  if(starter?.workflowName)flow.name=starter.workflowName;
   sessionStorage.setItem('weave.panel.'+flow.uid,'chat');
   return flow;
 }
-// A shared suggestion opens an editable prompt. Only sending it starts a model job.
-function openQuestionExample(){
+async function openQuestionExample(){
   const url=new URL(location.href);
   if(url.searchParams.get('example')!=='question-review')return;
-  url.searchParams.delete('example');history.replaceState(null,'',url.pathname+url.search+url.hash);
-  const ref='weave.modelExample.question-review',id=localStorage.getItem(ref)||readDesigns().find(d=>d.starterId==='question-review')?.id;
-  let example=graph.uid===id?graph:null;
-  if(id&&!example){
-    try{const saved=JSON.parse(localStorage.getItem(designKey(id)));if(saved?.uid===id)example=saved}catch{}
-  }
-  if(!example)example=newPlannerWorkspace('question-review');
-  localStorage.setItem(ref,example.uid);sessionStorage.setItem('weave.panel.'+example.uid,'chat');
-  if(example.uid!==graph.uid){activateDesign(example);return}
-  panelView='chat';renderRunner();updateMobile();
+  url.searchParams.delete('example');history.replaceState(null,'',url.pathname+url.search);
+  const id=readDesigns().find(entry=>entry.starterId==='question-review')?.id;
+  if(id&&id!==graph.uid)return openSavedDesign(id);
+  if(!id)return activateDesign(newPlannerWorkspace('question-review'));
+  openPanel('chat');
 }
-window.addEventListener('DOMContentLoaded',openQuestionExample,{once:true});

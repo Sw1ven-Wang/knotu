@@ -1,0 +1,62 @@
+const hashToken=new URLSearchParams(location.hash.slice(1)).get('token');
+if(hashToken){
+ sessionStorage.setItem('weave.serverToken',hashToken);
+ history.replaceState(null,'',location.pathname+location.search);
+}
+const serverToken=sessionStorage.getItem('weave.serverToken');
+const selectedWorkflowKey='weave.selectedWorkflow';
+const webState={designs:[],workflow:null,run:null,status:null};
+
+async function cliApi(path,method='GET',body){
+ if(!serverToken)throw Error('请打开终端提供的 Weave 地址。');
+ let response;
+ try{
+  response=await fetch('/api/'+path,{
+   method,credentials:'omit',cache:'no-store',signal:AbortSignal.timeout(15000),
+   headers:{Authorization:'Bearer '+serverToken,...(body==null?{}:{'Content-Type':'application/json'})},
+   body:body==null?undefined:JSON.stringify(body)
+  });
+ }catch{
+  const error=Error('无法连接本机 Weave 服务。');error.connectionLost=true;throw error;
+ }
+ const data=await response.json().catch(()=>null);
+ if(!response.ok||data===null){
+  const error=Error(data?.error||'Weave 服务返回了无效响应。');
+  error.connectionLost=[401,403].includes(response.status);throw error;
+ }
+ return data;
+}
+function loadScript(src){
+ return new Promise((resolve,reject)=>{
+  const script=document.createElement('script');script.src=src;
+  script.onload=resolve;
+  script.onerror=()=>reject(Error(src.startsWith('vendor/')?'请先运行 npm run build。':'无法加载 '+src));
+  document.body.append(script);
+ });
+}
+async function boot(){
+ [webState.status,webState.designs]=await Promise.all([cliApi('status'),cliApi('workflows')]);
+ const previous=sessionStorage.getItem(selectedWorkflowKey);
+ const selected=webState.designs.find(entry=>entry.id===previous)||webState.designs[0];
+ if(selected){
+  const [workflow,runs]=await Promise.all([cliApi('workflows/'+selected.id),cliApi('workflows/'+selected.id+'/runs')]);
+  webState.workflow=workflow;
+  const run=runs.find(item=>item.status==='running')||runs[0];
+  if(run)webState.run=await cliApi('runs/'+run.id);
+ }
+ for(const src of ['vendor/weave-core.js','icons.js','editor.js','protocol.js','contracts.js','agents.js','cli-design.js','blueprints.js'])await loadScript(src);
+ if(!webState.workflow){
+  webState.workflow=await cliApi('workflows','POST',{graph:createCliDesign()});
+  webState.designs=await cliApi('workflows');
+  graph=webState.workflow.graph;
+ }
+ sessionStorage.setItem(selectedWorkflowKey,graph.uid);
+ for(const src of ['run.js','field-search.js','field-map.js','expressions.js','handoff.js','workspace.js','guided-editor.js',
+  'field-map-canvas.js','field-map-editor.js','agent-editor.js','cli-workspace.js','agent-connections.js','planner-graph.js','planner-chat.js',
+  'scheduler.js','history.js'])await loadScript(src);
+ openQuestionExample();
+}
+boot().catch(error=>{
+ const main=document.querySelector('main'),text=document.createElement('p');
+ text.setAttribute('role','alert');text.textContent=error.message;main.replaceChildren(text);
+});
