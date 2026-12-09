@@ -26,3 +26,20 @@ test('turn capabilities are private and cannot outlive the TTL or grant other to
     rmSync(dir,{recursive:true,force:true});
   }
 });
+
+test.skipIf(process.platform==='win32')('fallback launcher ignores inherited Node preloads',async()=>{
+  const {spawnSync}=await import('node:child_process');
+  const {existsSync,writeFileSync}=await import('node:fs');
+  const {fallbackCommand}=await import('../src/agent-tools.js');
+  const dir=mkdtempSync(join(tmpdir(),'weave-clean-env-'));
+  try{
+    const preload=join(dir,'preload.cjs'), marker=join(dir,'marker');
+    writeFileSync(preload,"require('node:fs').writeFileSync("+JSON.stringify(marker)+",'loaded')");
+    const helper=fallbackCommand(join(dir,'no-credential'),['weave_submit'])!;
+    const child=spawnSync(helper.executable,['weave_submit','--json','{}'],{
+      env:{...process.env,NODE_OPTIONS:'--require='+preload},encoding:'utf8',
+    });
+    expect(child.stderr).toContain('no-credential');
+    expect(existsSync(marker)).toBe(false);
+  }finally{rmSync(dir,{recursive:true,force:true});}
+});
