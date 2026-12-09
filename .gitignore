@@ -2,3 +2,7 @@ node_modules/
 dist/
 coverage/
 __pycache__/
+*.tsbuildinfo
+.vite/
+*.log
+.DS_Store
