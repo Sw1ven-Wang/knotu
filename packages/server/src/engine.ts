@@ -53,7 +53,7 @@ export class Engine {
     const row = this.store.run(id), state = this.store.state(row);
     const dispatches = this.store.dispatches(id);
     return { id, workflowId: row.workflow_id, versionId: row.workflow_version_id, status: row.status,
-      revision: row.revision, reason: row.reason, failedNode: state.failedNode, count: state.count, goal: state.goal, material: state.material,
+      revision: row.revision, reason: dispatches.find(dispatch=>dispatch.cleanup_error)?.cleanup_error ?? row.reason, failedNode: state.failedNode, count: state.count, goal: state.goal, material: state.material,
       outputs: state.outputs, missing: summarize(this.store.version(row.workflow_version_id), state).missing,
       active: dispatches.filter(dispatch => dispatch.status === 'running' && dispatch.turn_kind === 'workflow').map(dispatch => dispatch.node_key),
       interrupted: dispatches.filter(dispatch => dispatch.status === 'interrupted' && dispatch.turn_kind === 'workflow'), records: this.store.logs(id) };

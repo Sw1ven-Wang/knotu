@@ -141,7 +141,7 @@ export class Store {
     this.transaction(() => {
       this.workflow(id);
       if (this.db.prepare("SELECT id FROM runs WHERE workflow_id=? AND status='running'").get(id) ||
-        this.db.prepare("SELECT 1 FROM dispatches d JOIN runs r ON d.run_id=r.id WHERE r.workflow_id=? AND (d.status='running' OR d.process_clean=0)").get(id)) throw new HttpError(409, '请先暂停运行。');
+        this.db.prepare("SELECT 1 FROM dispatches d JOIN runs r ON d.run_id=r.id WHERE r.workflow_id=? AND (d.status='running' OR d.process_clean=0 OR d.cleanup_error IS NOT NULL)").get(id)) throw new HttpError(409, '请先暂停运行。');
       this.db.prepare('DELETE FROM workflows WHERE id=?').run(id);
     });
   }

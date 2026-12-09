@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { identifyProcess } from '../src/process-tree.js';
 import { once } from 'node:events';
-import { mkdtemp, realpath, rm, stat } from 'node:fs/promises';
+import { mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -436,4 +436,28 @@ test('bounds normalized event history and emits an explicit truncation event', a
   expect(events.some(({event}:{event:{kind:string}})=>event.kind==='truncated')).toBe(true);
   expect(events.some(({event}:{event:{kind:string}})=>event.kind==='raw')).toBe(true);
   expect(Buffer.byteLength(JSON.stringify(events))).toBeLessThan(600*1024);
+});
+
+
+test('observes the combined workflow and planner subprocess budget', async ()=>{
+  await connect();
+  const probe=join(directory,'processes.ndjson');
+  const slow=agent('slow','codex',{prompt:'[node=slow] [delay=520] [probe='+probe+']'});
+  const fast=agent('fast','codex',{prompt:'[node=fast] [delay=120] [probe='+probe+']'});
+  const fixture=graph('共享进程预算',[start,slow,fast,end],[link('start','slow'),link('start','fast'),link('slow','end'),link('fast','end')]);
+  const {id}=await api('workflows','POST',{graph:fixture},201);
+  const run=await api('workflows/'+id+'/runs','POST',undefined,201);
+  await event(item=>item.type==='dispatch'&&item.dispatch.node_key==='fast');
+  const job=randomUUID();
+  await api('plans','POST',{id:job,cli:'codex',task:'[delay=100] [probe='+probe+']',round:1,inputs:{code:'p'},fields:[{name:'reply',type:'string'}]},202);
+  await event(item=>item.type==='run'&&item.run.id===run.id&&item.run.status==='done');
+  await vi.waitFor(async()=>expect(await api('jobs/'+job)).toMatchObject({status:'done'}));
+  const active=new Map<number,boolean>();let peak=0,overlap=false;
+  for(const line of (await readFile(probe,'utf8')).trim().split('\n')){
+    const mark=JSON.parse(line) as {action:string;pid:number;planning:boolean};
+    if(mark.action==='start')active.set(mark.pid,mark.planning);else active.delete(mark.pid);
+    peak=Math.max(peak,active.size);
+    const types=[...active.values()];overlap ||= types.includes(true)&&types.includes(false);
+  }
+  expect([peak,overlap,active.size]).toEqual([2,true,0]);
 });
