@@ -92,7 +92,14 @@ export function providerLaunch(cli: Cli, profile: ProviderConfig | undefined, mo
   if (profile?.kind === 'anthropic') {
     requireProviderSecret(profile.kind, profile.secret);
     if (!secretPath) throw new HttpError(422,'无法准备 Anthropic 提供方密钥助手。');
-    args.push('--bare','--settings',JSON.stringify({apiKeyHelper:helperCommand(secretPath)}));
+    const settingsEnv = {
+      ANTHROPIC_BASE_URL: profile.baseUrl,
+      ANTHROPIC_MODEL: model || profile.model,
+      ANTHROPIC_API_KEY: '',
+      ANTHROPIC_AUTH_TOKEN: '',
+      CLAUDE_CODE_OAUTH_TOKEN: '',
+    };
+    args.push('--settings',JSON.stringify({apiKeyHelper:helperCommand(secretPath),env:settingsEnv}));
     env.CLAUDE_CODE_OAUTH_TOKEN = undefined;
     env.CLAUDE_CODE_USE_BEDROCK = undefined;
     env.CLAUDE_CODE_USE_VERTEX = undefined;

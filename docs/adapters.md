@@ -14,9 +14,9 @@ M3 在 Linux 上按本机帮助和命令验证。CLI 子进程通过参数数组
 
 Codex 使用本次进程的 `-c model_provider`、`base_url`、`wire_api="responses"` 与 `env_key` 覆盖。密钥经子进程环境变量传入，并从 Codex 启动的 shell 环境排除。配置项可参照官方示例。[OpenAI Codex provider configuration](https://developers.openai.com/siwc/token-sharing-open-source/codex-app-server)
 
-本机模拟端点确认 Codex 访问 `/v1/responses`，配置了密钥时只发送配置值，未配置时不发送认证头。Claude Code 访问 `/v1/messages`，通过 `--bare` 和本回合的 `apiKeyHelper` 读取 0600 临时文件。模拟端点确认收到的认证值都来自该 helper，且没有 OAuth beta。模拟任务中的 Bash 环境探针未发现密钥。构建后可运行 `node packages/server/test/fixtures/provider-header-smoke.mjs` 复测，所有模型答复由本机 HTTP 模拟端点生成。
+本机模拟端点确认 Codex 访问 `/v1/responses`，配置了密钥时只发送配置值，未配置时不发送认证头。Claude Code 访问 `/v1/messages`，通过本回合的 `apiKeyHelper` 读取 0600 临时文件。模拟端点确认收到的认证值都来自该 helper，且没有 OAuth beta。模拟任务中的 Bash 环境探针未发现密钥。构建后可运行 `node packages/server/test/fixtures/provider-header-smoke.mjs` 复测，所有模型答复由本机 HTTP 模拟端点生成。
 
-Claude 自定义提供方必须填写密钥。端点与模型使用 `ANTHROPIC_BASE_URL` 和 `ANTHROPIC_MODEL`，认证使用 helper。启动时移除环境中的 OAuth 值、其他 Anthropic 认证源及云端路由覆盖。Weave 保持项目工作目录和 Claude 的会话目录一致，以便同一会话可 headless 或在终端续接。已验证 `--bare` 的 helper 方式在临时和本机配置目录都可以续接，因此没有为生产回合另设 `CLAUDE_CONFIG_DIR`。
+Claude 自定义提供方必须填写密钥。端点与模型使用 `ANTHROPIC_BASE_URL` 和 `ANTHROPIC_MODEL`，认证使用 helper。启动时移除环境中的 OAuth 值、其他 Anthropic 认证源及云端路由覆盖。Weave 保持项目工作目录和 Claude 的会话目录一致，以便同一会话可 headless 或在终端续接。命令行 settings 同时覆盖端点与模型，并清空其它认证变量。不使用 `--bare`，项目 CLAUDE.md、hooks 和原生工具继续生效。
 
 子进程默认继承工具链、SSH、桌面及云配置环境。Runner 剔除父 Orca、Claude、Codex 的会话或通信变量与 Weave 令牌。密钥存储使用 Linux 0600 文件和 Windows 用户目录 ACL。状态 API 只返回是否设置密钥。Claude 的密钥文件由临时目录管理，回合结束后清除。输出与日志替换已知密钥。helper 只把密钥移出环境，同一操作系统用户权限下的文件访问仍由 CLI 自身权限和沙箱控制。
 
