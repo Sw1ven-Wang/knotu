@@ -51,21 +51,44 @@ export class Engine {
 
   view(id: string) {
     const row = this.store.run(id), state = this.store.state(row);
-    const dispatches = this.store.dispatches(id);
+    const dispatches = this.store.dispatches(id), cleanup = this.blockedProcesses(row.workflow_id);
     return { id, workflowId: row.workflow_id, versionId: row.workflow_version_id, status: row.status,
-      revision: row.revision, reason: dispatches.find(dispatch=>dispatch.cleanup_error)?.cleanup_error ?? row.reason, failedNode: state.failedNode, count: state.count, goal: state.goal, material: state.material,
+      revision: row.revision, cleanup, reason: cleanup[0]?.reason ?? row.reason, failedNode: state.failedNode, count: state.count, goal: state.goal, material: state.material,
       outputs: state.outputs, missing: summarize(this.store.version(row.workflow_version_id), state).missing,
       active: dispatches.filter(dispatch => dispatch.status === 'running' && dispatch.turn_kind === 'workflow').map(dispatch => dispatch.node_key),
       interrupted: dispatches.filter(dispatch => dispatch.status === 'interrupted' && dispatch.turn_kind === 'workflow'), records: this.store.logs(id) };
   }
 
-  private assertProcessSafety() {
-    const blocked = this.store.db.prepare('SELECT cleanup_error FROM dispatches WHERE cleanup_error IS NOT NULL LIMIT 1').get();
-    if (blocked) throw new HttpError(409,String(blocked.cleanup_error));
+  private blockedProcesses(workflowId: string) {
+    return this.store.db.prepare('SELECT d.id,d.node_key AS node,d.cleanup_error AS reason FROM dispatches d '+
+      'JOIN runs r ON r.id=d.run_id WHERE r.workflow_id=? AND d.cleanup_error IS NOT NULL ORDER BY d.rowid')
+      .all(workflowId) as {id:string; node:string; reason:string}[];
+  }
+
+  private assertProcessSafety(workflowId: string) {
+    const blocked = this.blockedProcesses(workflowId)[0];
+    if (blocked) throw new HttpError(409,blocked.reason);
+  }
+
+  confirmCleanup(id: string) {
+    const row = this.store.transaction(() => {
+      const dispatch = this.store.dispatch(id);
+      if (!dispatch) throw new HttpError(404,'找不到派发。');
+      if (!dispatch.cleanup_error || dispatch.status==='running' || this.active.has(id)) throw new HttpError(409,'此派发不等待人工确认。');
+      const run=this.store.run(dispatch.run_id);
+      this.store.recordCleanup(id,true);
+      this.sessions.idle(dispatch.session_id);
+      this.store.log(run.id,[{title:'人工确认残留进程已结束',output:JSON.stringify({dispatchId:id,node:dispatch.node_key,reason:dispatch.cleanup_error})}]);
+      this.store.writeRun(run.id,this.store.state(run),run.status,run.reason===dispatch.cleanup_error?'已确认进程清理，可以重试。':run.reason);
+      return run;
+    });
+    this.changed(row.id);
+    this.schedule();
+    return this.view(row.id);
   }
 
   start(workflowId: string) {
-    this.assertProcessSafety();
+    this.assertProcessSafety(workflowId);
     const id = randomUUID();
     this.store.transaction(() => {
       const version = this.store.workflow(workflowId), graph = this.store.version(version.version_id);
@@ -103,7 +126,7 @@ export class Engine {
   }
 
   continue(id: string, retryId?: string, limit?: number) {
-    this.assertProcessSafety();
+    this.assertProcessSafety(this.store.run(id).workflow_id);
     this.store.transaction(() => {
       const row = this.store.run(id);
       if (row.status !== 'paused') throw new HttpError(409, '只有暂停的运行可以继续。');
@@ -166,6 +189,14 @@ export class Engine {
     const row = this.store.run(id);
     if (row.status !== 'running') return false;
     const graph = this.runGraph(row), state = this.store.state(row);
+    const cleanup = this.blockedProcesses(row.workflow_id)[0];
+    if (cleanup) {
+      if (!state.running.length) {
+        this.store.writeRun(id,state,'paused',cleanup.reason);
+        this.changed(id);
+      }
+      return false;
+    }
     const blocked = new Set(this.store.dispatches(id).filter(dispatch => dispatch.status === 'interrupted' && dispatch.turn_kind === 'workflow').map(dispatch => dispatch.token_id));
     // Apply core's queue ordering and reservations, then take the first eligible slot.
     const eligible = { ...state, queue: state.queue.filter(token => !blocked.has(token.uid)) };
@@ -333,7 +364,7 @@ export class Engine {
   }
 
   async takeover(id: string, prompt: string) {
-    this.assertProcessSafety();
+    this.assertProcessSafety(this.sessions.get(id).workflow_id);
     if (!prompt.trim() || prompt.length > 24000) throw new HttpError(400,'请输入有效的对话内容。');
     if (this.active.size >= this.maxCli) throw new HttpError(409,'本机 CLI 并发槽位已满，请稍后继续。');
     const { dispatch, node } = this.store.transaction(() => {

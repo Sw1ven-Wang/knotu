@@ -67,7 +67,7 @@ export async function stopRecordedProcess(identity: ProcessIdentity, rootExited 
     }
     if (process.platform === 'win32') {
       const birth = windowsBirth(identity.pid);
-      if (!birth || birth !== identity.birth) return false; // No safe tree identity remains after PID reuse.
+      if (!birth || birth !== identity.birth) return false; // The UI requests operator confirmation when the root cannot be identified.
       execFileSync(windowsExe('taskkill.exe'), ['/PID', String(identity.pid), '/T', '/F'], { windowsHide: true, timeout: 6000 });
       return windowsBirth(identity.pid) !== identity.birth;
     }

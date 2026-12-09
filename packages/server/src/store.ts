@@ -185,7 +185,7 @@ export class Store {
   }
   recordCleanup(id: string, clean: boolean) {
     this.db.prepare('UPDATE dispatches SET process_clean=?,cleanup_error=? WHERE id=?')
-      .run(Number(clean), clean ? null : '无法确认上一次 CLI 进程树已停止，已禁止重试。', id);
+      .run(Number(clean), clean ? null : '需要人工确认上一派发的残留进程已结束。确认前此工作流无法重试。', id);
   }
   recover(reset: (state: RunState) => RunState) {
     this.transaction(() => {

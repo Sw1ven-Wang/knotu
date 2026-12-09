@@ -113,6 +113,11 @@ export async function startServer(options: ServerOptions) {
         return send(response,202,await engine.takeover(id,data.prompt));
       }
     }
+    if (resource === 'dispatches' && id && action === 'confirm-cleanup' && !child && method === 'POST') {
+      const data=await body(request);
+      if(data.confirmed!==true)throw new HttpError(400,'请明确确认残留进程已停止。');
+      return send(response,200,engine.confirmCleanup(id));
+    }
     if (resource === 'dispatches' && id && action === 'events' && !child && method === 'GET') {
       if (!store.dispatch(id)) throw new HttpError(404,'找不到派发。');
       const after=Number(new URL(request.url!,'http://127.0.0.1').searchParams.get('after')||0);

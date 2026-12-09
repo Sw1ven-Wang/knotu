@@ -2,6 +2,10 @@ let currentRun=null,runSocket=null,runAction=false;
 const pausedRun=()=>currentRun?.status==='paused'?currentRun:null;
 function refreshRecovery(){
  $('#recovery')?.remove();
+ if(currentRun?.cleanup?.length&&!running){
+  $('#toolbar').insertAdjacentHTML('beforeend','<button id="recovery" onclick="confirmRunCleanup()">我已确认残留进程已结束</button>');
+  return;
+ }
  if(pausedRun()&&!running)$('#toolbar').insertAdjacentHTML('beforeend','<button id=recovery onclick="resumeRun()">'+(pausedRun().interrupted.some(item=>item.cleanup_error)?'进程未停止':pausedRun().interrupted.length?'重试中断步骤':'继续运行')+'</button>');
 }
 function displayRecord(entry){
@@ -13,7 +17,7 @@ function displayRecord(entry){
 function applyRun(run,show=false){
  if(!show&&currentRun?.status==='running'&&currentRun.id!==run.id)return;
  if(run.workflowId!==graph.uid||currentRun?.id===run.id&&currentRun.revision>run.revision)return;
- const changed=currentRun?.id!==run.id||currentRun?.status!==run.status;
+ const changed=currentRun?.id!==run.id||currentRun?.status!==run.status||currentRun?.cleanup?.length!==run.cleanup?.length;
  currentRun=run;running=run.status==='running';active=new Set(run.active);
  records=run.records.map(displayRecord);
  badgesDone.clear();
@@ -37,8 +41,17 @@ async function changeRun(path,payload){
  finally{runAction=false}
 }
 function stopRun(){if(running)changeRun('runs/'+currentRun.id+'/pause')}
+async function confirmRunCleanup(){
+ const run=currentRun,item=run?.cleanup?.[0];if(!item)return;
+ if(!confirm('请先检查并终止节点「'+item.node+'」的残留进程。确认进程已经结束？'))return;
+ try{
+  await cliApi('dispatches/'+item.id+'/confirm-cleanup','POST',{confirmed:true});
+  applyRun(await cliApi('runs/'+run.id),true);
+ }catch(error){report(error.message)}
+}
 function resumeRun(){
  const run=pausedRun();if(!run)return;
+ if(run.cleanup?.length){confirmRunCleanup();return}
  const interrupted=run.interrupted.find(item=>!item.cleanup_error)||run.interrupted[0];
  if(interrupted?.cleanup_error){report(interrupted.cleanup_error);return}
  if(interrupted&&!confirm('重试中断的 CLI 步骤会重新执行该任务。继续吗？'))return;

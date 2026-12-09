@@ -316,7 +316,17 @@ test('prohibits retry if the previous process identity cannot be verified', asyn
     .run('unknown',run.id,'999','a',1,new Date().toISOString(),JSON.stringify({pid:1,platform:'other'}));
   store.db.close();
   app=await startServer({workspace:directory,database,port:0});
-  expect((await api('runs/'+run.id+'/retry/unknown','POST',{},409)).error).toContain('无法确认');
+  expect((await api('runs/'+run.id+'/retry/unknown','POST',{},409)).error).toContain('人工确认');
+  const other=await api('workflows','POST',{graph:linear('另一个流程',agent('a','codex'))},201);
+  const allowed=await api('workflows/'+other.id+'/runs','POST',undefined,201);
+  expect(allowed.status).toBe('running');
+  await api('dispatches/unknown/confirm-cleanup','POST',{confirmed:false},400);
+  const confirmed=await api('dispatches/unknown/confirm-cleanup','POST',{confirmed:true});
+  expect(confirmed.cleanup).toEqual([]);
+  expect(confirmed.records.at(-1).title).toBe('人工确认残留进程已结束');
+  await api('dispatches/unknown/confirm-cleanup','POST',{confirmed:true},409);
+  await api('runs/'+run.id+'/retry/unknown','POST',{},200);
+
 });
 
 
