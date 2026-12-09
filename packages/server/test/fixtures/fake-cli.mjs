@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { execSync, spawn } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 
@@ -56,7 +56,9 @@ if(prompt.includes('[env]')){
  if(names.some(name=>name in process.env))throw Error('inherited parent session environment');
 }
 if(prompt.includes('[leak]')){
- const key=process.env.WEAVE_PROVIDER_API_KEY||process.env.ANTHROPIC_API_KEY;
+ const helper=format==='claude'&&JSON.parse(value('--settings')).apiKeyHelper;
+ if(helper && (process.env.ANTHROPIC_API_KEY||process.env.ANTHROPIC_AUTH_TOKEN))throw Error('Claude credential leaked into inherited environment');
+ const key=helper ? execSync(helper,{encoding:'utf8'}).trim() : process.env.WEAVE_PROVIDER_API_KEY;
  if(!key||args.some(arg=>arg.includes(key)))throw Error('provider secret placement incorrect');
  const base=format==='codex'?JSON.parse(args.find(arg=>arg.startsWith('model_providers.weave.base_url=')).split('=').slice(1).join('=')):process.env.ANTHROPIC_BASE_URL;
  if(format==='claude'&&(!args.includes('--bare')||process.env.CLAUDE_CODE_OAUTH_TOKEN))throw Error('OAuth isolation missing');

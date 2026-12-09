@@ -1,6 +1,6 @@
 import { spawn, execFile } from 'node:child_process';
 import { accessSync, constants, statSync } from 'node:fs';
-import { mkdtemp, mkdir, readFile, rm, stat } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { delimiter, isAbsolute, join, resolve } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -177,10 +177,17 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
         const cwd = planning ? join(temp, 'planning') : options.cwd;
         if (planning) await mkdir(cwd);
         signal.throwIfAborted();
-        const launch = providerLaunch(id, options.profile, options.model);
+        const secret = options.profile?.secret;
+        let secretPath: string | undefined;
+        if (id==='claude' && options.profile?.kind==='anthropic' && secret?.trim()) {
+          secretPath = join(temp,'api-key');
+          await writeFile(secretPath,secret,{mode:0o600,flag:'wx'});
+        }
+        const launch = providerLaunch(id, options.profile, options.model, secretPath);
         const environment = cliEnvironment(process.env, { ...options.env, ...launch.env });
         const secrets = Object.entries(environment).flatMap(([key, value]) =>
           value && /(?:API_KEY|AUTH_TOKEN|OAUTH_TOKEN)$/i.test(key) ? [value] : []);
+        if (secret) secrets.push(secret);
         const redact = <T>(value:T) => redactSecrets(value,secrets);
         const { args, input } = invocation(id, options.prompt, output, planning, options.sessionId, launch.args);
         const gate = fileURLToPath(new URL('./process-gate.js', import.meta.url));

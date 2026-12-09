@@ -74,19 +74,33 @@ function requireProviderSecret(kind: ProviderKind, secret: string | undefined) {
   if (kind === 'anthropic' && !secret?.trim()) throw new HttpError(422, 'Anthropic 提供方未设置密钥，请先在设置中填写。');
 }
 
-export function providerLaunch(cli: Cli, profile: ProviderConfig | undefined, model?: string) {
+function helperCommand(path: string): string {
+  const code = "process.stdout.write(require('node:fs').readFileSync(Buffer.from(process.argv[1],'base64url').toString('utf8')))";
+  const encoded = Buffer.from(path).toString('base64url');
+  if (process.platform === 'win32') {
+    if (/[%"!\r\n]/.test(process.execPath)) throw new HttpError(422, '当前 Node 路径无法安全启动 Claude 密钥助手。');
+    return '"' + process.execPath + '" -e "' + code + '" ' + encoded;
+  }
+  const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
+  return quote(process.execPath) + ' -e ' + quote(code) + ' ' + encoded;
+}
+
+export function providerLaunch(cli: Cli, profile: ProviderConfig | undefined, model?: string, secretPath?: string) {
   const args: string[] = [], env: NodeJS.ProcessEnv = {};
   if (profile && profile.kind !== providerForCli(cli)) throw Error('所选 CLI 不支持此提供方。');
   if (profile?.kind === 'anthropic') {
     requireProviderSecret(profile.kind, profile.secret);
-    args.push('--bare');
+    if (!secretPath) throw new HttpError(422,'无法准备 Anthropic 提供方密钥助手。');
+    args.push('--bare','--settings',JSON.stringify({apiKeyHelper:helperCommand(secretPath)}));
     env.CLAUDE_CODE_OAUTH_TOKEN = undefined;
     env.CLAUDE_CODE_USE_BEDROCK = undefined;
     env.CLAUDE_CODE_USE_VERTEX = undefined;
     env.CLAUDE_CODE_USE_FOUNDRY = undefined;
     env.ANTHROPIC_CUSTOM_HEADERS = undefined;
     env.ANTHROPIC_BASE_URL = profile.baseUrl;
-    env.ANTHROPIC_API_KEY = profile.secret;
+    env.ANTHROPIC_API_KEY = undefined;
+    env.ANTHROPIC_API_KEY_FD = undefined;
+    env.ANTHROPIC_AUTH_TOKEN_FD = undefined;
     env.ANTHROPIC_AUTH_TOKEN = undefined;
     if (model || profile.model) env.ANTHROPIC_MODEL = model || profile.model;
   } else if (profile?.kind === 'openai') {
