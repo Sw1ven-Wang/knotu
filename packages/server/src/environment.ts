@@ -51,10 +51,26 @@ export function checkPermission(cli:Cli,permission:Permission):Answer {
 type CommandResult={stdout:string;stderr:string;code:number|string};
 function command(argv:string[],args:string[],cwd:string,env:NodeJS.ProcessEnv,signal:AbortSignal):Promise<CommandResult>{
   return new Promise((resolve,reject)=>{
-    execFile(argv[0],[...argv.slice(1),...args],{cwd,env,signal,windowsHide:true,maxBuffer:96*1024},(error,stdout,stderr)=>{
+    signal.throwIfAborted();
+    let killTimer:ReturnType<typeof setTimeout>|undefined;
+    const child=execFile(argv[0],[...argv.slice(1),...args],{cwd,env,windowsHide:true,maxBuffer:96*1024},(error,stdout,stderr)=>{
+      clearTimeout(killTimer);
+      signal.removeEventListener('abort',stop);
       if(signal.aborted)return reject(signal.reason);
       resolve({stdout,stderr,code:error?.code??(error?'unknown':0)});
     });
+    function stop(){
+      killTimer=setTimeout(()=>{
+        child.kill('SIGKILL');
+        // A descendant may still hold the pipes. Release the probe slot after escalation.
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        child.stdin?.destroy();
+        reject(signal.reason);
+      },200);
+      child.kill('SIGTERM');
+    }
+    signal.addEventListener('abort',stop,{once:true});
   });
 }
 const invocation=(args:string[],result:CommandResult)=>args.join(' ')+' → 退出码 '+result.code;

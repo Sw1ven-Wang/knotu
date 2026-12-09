@@ -1,10 +1,10 @@
 import { isLoopbackHost } from '../src/providers.js';
 import { runInNewContext } from 'node:vm';
-import { readFile } from 'node:fs/promises';
+import { readFile, unlink } from 'node:fs/promises';
 import { git, head } from '../src/worktrees.js';
 import { writeFile } from 'node:fs/promises';
 import { createServer, request } from 'node:http';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { expect, test, vi } from 'vitest';
@@ -192,6 +192,46 @@ test.skipIf(process.platform==='win32')('cannot turn an unconfirmed HEAD or queu
     expect.objectContaining({id:'a.host.head',status:'warn',summary:'检测未完成，可重试。'}),
     expect.objectContaining({id:'a.codex.login',status:'warn'}),
   ]));
+},10000);
+
+test.skipIf(process.platform==='win32')('force stops timed-out probes that ignore SIGTERM and releases both slots',async()=>{
+  const path=process.env.PATH;
+  const fixture=join(directory,'stubborn-git.cjs'), marker=join(directory,'probe-starts');
+  await writeFile(fixture,`
+    const {appendFileSync}=require('node:fs');
+    process.on('SIGTERM',()=>appendFileSync(${JSON.stringify(marker)},'TERM '+process.pid+'\\n'));
+    appendFileSync(${JSON.stringify(marker)},process.pid+'\\n');
+    setInterval(()=>{},1000);
+  `);
+  const executable=join(directory,'git');
+  await writeFile(executable,'#!/bin/sh\nexec "'+process.execPath+'" "'+fixture+'"\n',{mode:0o700});
+  vi.stubEnv('PATH',[directory,path].join(delimiter));
+  await app.close();
+  replaceApp(await startServer({workspace:directory,database:join(directory,'weave.sqlite'),port:0,environmentTimeout:900}));
+  const starts=async()=>(await readFile(marker,'utf8').catch(()=>'')).trim().split('\n');
+  const pids=async()=>(await starts()).filter(line=>/^\d+$/.test(line)).map(Number);
+  try{
+    const checks=checkMap(await api('environment?refresh=1'));
+    expect(checks['host.git']).toMatchObject({status:'warn',summary:'检测未完成，可重试。'});
+    const started=await pids();
+    expect(started).toHaveLength(2);
+    await vi.waitFor(async()=>{
+      const lines=await starts();
+      for(const pid of started){
+        expect(lines).toContain('TERM '+pid);
+        expect(()=>process.kill(pid,0)).toThrow(/ESRCH/);
+      }
+    },{timeout:2500});
+    await unlink(executable);
+    vi.stubEnv('PATH',path);
+    const fresh=checkMap(await api('environment?refresh=1'));
+    expect(fresh['host.git'].status).toBe('ok');
+    expect(fresh['codex.login'].status).toBe('ok');
+  }finally{
+    for(const pid of await pids()){
+      try{process.kill(pid,'SIGKILL');}catch{ /* Probe already exited. */ }
+    }
+  }
 },10000);
 
 test('checks an Anthropic model list under its configured base path using both auth headers',async()=>{

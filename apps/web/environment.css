@@ -27,4 +27,4 @@
 .envStages li{font-size:12px;display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:3px 0}
 @media(max-width:540px){.envCard{padding:10px}.envCheck summary>span:not(.envBadge){flex-basis:100%;padding-left:14px}}
 
-.envCheck>p{font-size:13px}
+.envCheck>p,.envEvidence>summary{font-size:13px}
