@@ -119,6 +119,11 @@ export class Worktrees {
     ).get(row.workflow_id,row.id,this.pathFor(row,node),node.id);
     if(owner)throw new HttpError(409,node.name+' 的跨运行隔离工作区正在使用，请先完成运行 '+owner.id+'。');
   }
+
+  private createRef(name:string,base:string) {
+    try{git(this.workspace,['update-ref',name,base,'0'.repeat(base.length)]);}
+    catch{throw new HttpError(409,'无法新建隔离引用（同名引用可能已存在）：'+name);}
+  }
   use(row: RunRow, node: Pick<AgentNode,'id'|'name'|'sessionPolicy'>, base: string) {
     this.assertPersistentAvailable(row,node);
     const path=this.pathFor(row,node), persistent=node.sessionPolicy==='persistent';
@@ -126,18 +131,29 @@ export class Worktrees {
     const rel=relative(repo,path);
     if(!rel || (!rel.startsWith('..'+sep) && rel!=='..' && !isAbsolute(rel)))
       throw new HttpError(422,'Weave 状态目录必须在 Git 工作区之外。');
-    const branch='weave/'+shortRun(row.id)+'/'+(/^[a-zA-Z0-9_-]{1,70}$/.test(node.id)?node.id:hash(node.id));
+    const branch='refs/weave/runs/'+row.id+'/'+(/^[a-zA-Z0-9_-]{1,70}$/.test(node.id)?node.id:hash(node.id));
     const previous=this.tree(path);
     if(previous?.run_id===row.id && previous.base===base && existsSync(path)) {checkedWorktree(path);return path;}
     if(previous && existsSync(path)) {
       if(!clean(path))throw new HttpError(409,'隔离工作区有未提交改动，请先处理：'+path);
-      git(path,['switch','-C',branch,base]);
+      const create=previous.branch!==branch;
+      if(create)this.createRef(branch,base);
+      try{git(path,['checkout','--detach',base]);}
+      catch(error){
+        if(create)git(this.workspace,['update-ref','-d',branch,base]);
+        throw error;
+      }
     }else{
       mkdirSync(this.root,{recursive:true,mode:0o700});
       if(existsSync(path))throw new HttpError(409,'隔离工作区路径已被占用。');
       // Record ownership before invoking Git so recovery can remove an incomplete worktree.
+      this.createRef(branch,base);
       this.store.db.prepare('INSERT OR REPLACE INTO worktrees(path,run_id,base,persistent,branch) VALUES(?,?,?,?,?)').run(path,row.id,base,Number(persistent),branch);
-      git(this.workspace,['worktree','add','-B',branch,path,base]);
+      try{git(this.workspace,['worktree','add','--detach',path,base]);}
+      catch(error){
+        git(this.workspace,['update-ref','-d',branch,base]);
+        throw error;
+      }
       this.register(path);
     }
     this.store.db.prepare('UPDATE worktrees SET run_id=?,base=?,branch=? WHERE path=?').run(row.id,base,branch,path);

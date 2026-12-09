@@ -134,10 +134,30 @@ function projectInfo(){
 function library(recent=false){
  const entries=readDesigns().map(d=>'<button data-design="'+esc(d.id)+'">'+I[recent?'history':'folder-open']+'<b>'+esc(d.name||'未命名工作流')+'</b><small>'+(d.id===graph.uid?'当前':'继续')+'</small></button>').join('');
  const footer=recent?'':'<footer>'+btn('新建工作流','plus','templates()')+'<button id="deleteWorkflow" '+(running?'disabled':'')+'>删除当前工作流</button></footer>';
- openDialog(recent?'最近使用':'我的工作流','<div class="libraryList">'+entries+'</div>'+footer);
+ const collect=!recent&&cliHost?.gitWorkspace&&!running?'<button type="button" id="collectHistory">清理本工作流的历史运行引用</button>':'';
+ openDialog(recent?'最近使用':'我的工作流','<div class="libraryList">'+entries+'</div>'+collect+footer);
  for(const b of dlg.querySelectorAll('[data-design]'))b.onclick=()=>openSavedDesign(b.dataset.design);
  if($('#deleteWorkflow'))$('#deleteWorkflow').onclick=()=>deleteWorkflow(graph.uid);
+ if($('#collectHistory'))$('#collectHistory').onclick=()=>{
+   openDialog('清理本工作流的历史运行引用',
+     '<p>清理已结束运行的内部 Git 引用。运行记录和文件产物会保留。</p>'+
+     '<label><input type="checkbox" id="includeResultRefs"> 同时删除结果分支</label>'+
+     '<footer><button type="button" class="dark" id="confirmCollectRefs">清理引用</button></footer>');
+   $('#confirmCollectRefs').onclick=async()=>{
+     const id=graph.uid, run=currentRun;
+     const button=$('#confirmCollectRefs'), includeResults=$('#includeResultRefs').checked;
+     button.disabled=true;
+     try{
+       const result=await cliApi('workflows/'+id+'/collect-history','POST',{includeResults});
+       dlg.close();
+       if(includeResults&&run?.workflowId===id)applyRun(await cliApi('runs/'+run.id));
+       report('已清理 '+result.removed.length+' 项 Git 引用，跳过 '+result.skipped.length+' 项。');
+     }catch(error){report(error.message)}
+     finally{button.disabled=false}
+   };
+ };
 }
+
 function templates(title='新建工作流'){
  if(running)return;
  openDialog(title,'<p>从空白画布开始，或选一条示例需求交给模型。</p><div class="templateMenu">'+Object.entries(cliStarters).map(([id,t])=>'<button class="templateCard" data-template="'+id+'">'+roleBadge(t)+'<span><b>'+t.title+'</b><small>'+t.description+'</small></span>'+I['chevron-right']+'</button>').join('')+'</div>');

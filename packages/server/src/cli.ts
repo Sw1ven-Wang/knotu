@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { realpath } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { startServer } from './server.js';
 
@@ -17,7 +18,21 @@ async function main() {
     if(result.error)process.exitCode=1;
     return;
   }
-  if (command !== 'start') throw Error('用法：weave start --workspace <目录> [--port 4777] [--max-cli 2]');
+  if(command==='gc'){
+    const {values}=parseArgs({args,options:{workspace:{type:'string'},workflow:{type:'string'},'include-results':{type:'boolean',default:false}}});
+    if(!values.workspace)throw Error('请通过 --workspace 指定项目目录。');
+    const workspace=await realpath(values.workspace);
+    const {databasePath,lockWorkspace,Store}=await import('./store.js');
+    const {collectHistory}=await import('./git-history.js');
+    const db=databasePath(workspace), unlock=lockWorkspace(db);
+    try {
+      const store=new Store(db);
+      try{console.log(JSON.stringify(collectHistory(store,workspace,values.workflow,values['include-results']),null,2));}
+      finally{store.db.close();}
+    }finally{unlock();}
+    return;
+  }
+  if (command !== 'start') throw Error('用法：weave start --workspace <目录> [--port 4777] [--max-cli 2]，或 weave gc --workspace <目录> [--workflow ID] [--include-results]');
   const { values } = parseArgs({ args, options: {
     workspace: { type: 'string' }, port: { type: 'string', default: '4777' }, 'max-cli': { type: 'string', default: '2' },
   } });

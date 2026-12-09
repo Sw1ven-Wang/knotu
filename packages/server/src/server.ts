@@ -1,3 +1,4 @@
+import { collectHistory } from './git-history.js';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { realpath, stat } from 'node:fs/promises';
@@ -150,6 +151,12 @@ export async function startServer(options: ServerOptions) {
           return send(response, 200, store.saveWorkflow(graph, id, false, version(data.versionId)));
         }
         if (method === 'DELETE') { store.remove(id); engine.worktrees.cleanup(); return send(response, 200, { id }); }
+      }
+      if(id&&action==='collect-history'&&!child&&method==='POST'){
+        const data=await body(request);
+        if(typeof data.includeResults!=='boolean')throw new HttpError(400,'请指定是否删除结果分支。');
+        if(!engine.worktrees.baseline())throw new HttpError(409,'历史 Git 引用清理需要 Git 项目。');
+        return send(response,200,collectHistory(store,workspace,id,data.includeResults));
       }
       if (id && action === 'runs' && !child) {
         if (method === 'GET') return send(response, 200, store.listRuns(id));

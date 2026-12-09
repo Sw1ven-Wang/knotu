@@ -896,6 +896,8 @@ test('discussion waits for a persistent participant session used by another Run'
 
 async function initArtifactRepo() {
   git(directory,['init','-b','main']);
+  git(directory,['config','user.name','Test']);
+  git(directory,['config','user.email','test@localhost']);
   await writeFile(join(directory,'.gitignore'),'weave.sqlite*\n.fake-sessions/\nbwrap\nsocat\n');
   await writeFile(join(directory,'common.txt'),'base\n');
   git(directory,['add','.']);
@@ -1077,4 +1079,40 @@ test('rejects a competing persistent-worktree run before dispatch and while paus
   expect((await api('workflows/'+flow.id+'/runs','POST',{},409)).error).toContain('正在使用');
   await api('runs/'+first.id+'/pause','POST',{});
   expect((await api('workflows/'+flow.id+'/runs','POST',{},409)).error).toContain(first.id);
+},15000);
+
+test('isolated runs use internal refs and history collection preserves published and unrelated branches by default',async()=>{
+  const base=await initArtifactRepo();
+  git(directory,['branch','personal',base]);
+  const run=await launch(artifactGraph());
+  const finished=await runStatus(run.id,'done');
+  expect(git(directory,['for-each-ref','--format=%(refname)','refs/heads/weave/']).trim())
+    .toBe('refs/heads/'+finished.release.branch);
+  expect(git(directory,['for-each-ref','--format=%(refname)','refs/weave/runs/'+run.id+'/']).trim().split('\n')).toHaveLength(3);
+  expect((await api('workflows/'+run.workflowId+'/collect-history','POST',{includeResults:false})).removed).toHaveLength(6);
+  expect(git(directory,['rev-parse',finished.release.branch]).trim()).toBe(finished.release.sha);
+  expect(git(directory,['rev-parse','personal']).trim()).toBe(base);
+  expect((await api('workflows/'+run.workflowId+'/collect-history','POST',{includeResults:true})).removed)
+    .toEqual(['refs/heads/'+finished.release.branch]);
+  expect((await api('runs/'+run.id)).release).toBeUndefined();
+},15000);
+
+test('a deliberate merge commit records the configured author',async()=>{
+  await initArtifactRepo();
+  const run=await launch(artifactGraph());
+  await runStatus(run.id,'done');
+  git(directory,['config','user.name','Project Author']);
+  git(directory,['config','user.email','project-author@example.invalid']);
+  const result=await api('runs/'+run.id+'/merge-result','POST',{mode:'merge'});
+  expect(git(directory,['show','-s','--format=%an <%ae>',result.sha]).trim()).toBe('Project Author <project-author@example.invalid>');
+},15000);
+
+test('does not reset an existing internal checkout ref',async()=>{
+  const base=await initArtifactRepo();
+  const run=await launch(linear('Collision',agent('a','codex')));
+  await runStatus(run.id,'done');
+  const ref='refs/weave/runs/'+run.id+'/a';
+  git(directory,['update-ref',ref,base]);
+  expect(()=>app.engine.worktrees.use(app.store.run(run.id),agent('a','codex'),base)).toThrow(/无法新建隔离引用/);
+  expect(git(directory,['rev-parse',ref]).trim()).toBe(base);
 },15000);

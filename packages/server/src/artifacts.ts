@@ -45,6 +45,10 @@ export class Artifacts {
     const tree=git(cwd,['rev-parse','HEAD^{tree}']).trim();
     const artifact=this.record(row.id,node,dispatch,{kind:'git-commit',sha,tree,parent});
     git(this.trees.workspace,['update-ref','refs/weave/artifacts/'+artifact.id,sha,'0'.repeat(sha.length)]);
+    const checkout=git(cwd,['rev-parse','--show-toplevel']).trim();
+    const ref=this.store.db.prepare('SELECT branch FROM worktrees WHERE path=?').get(checkout)?.branch;
+    if(typeof ref==='string'&&ref.startsWith('refs/weave/runs/'+row.id+'/'))
+      git(this.trees.workspace,['update-ref',ref,sha]);
     return artifact;
   }
   private file(row:RunRow,dispatch:DispatchRow,cwd:string,path:string):Artifact {
@@ -159,7 +163,14 @@ export class Artifacts {
       try{git(cwd,['rev-parse','--verify',marker]);}catch{inProgress=false;}
       if(inProgress)throw new HttpError(409,'当前分支有未完成的 Git 操作。');
     }
-    try{git(cwd,[...identity('发布'),'merge',mode==='ff'?'--ff-only':'--no-ff','--no-edit',release.sha]);}
+    if(mode==='merge'){
+      for(const key of ['user.name','user.email']){
+        try{
+          if(!git(cwd,['config','--get',key]).trim())throw Error('empty');
+        }catch{throw new HttpError(409,'请先配置 Git '+key+'，以便使用你的身份创建合并提交。');}
+      }
+    }
+    try{git(cwd,['merge',mode==='ff'?'--ff-only':'--no-ff','--no-edit',release.sha]);}
     catch(error){
       let merging=true;
       try{git(cwd,['rev-parse','--verify','MERGE_HEAD']);}catch{merging=false;}
