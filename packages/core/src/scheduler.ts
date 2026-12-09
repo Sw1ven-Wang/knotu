@@ -154,8 +154,16 @@ function enqueue(graph: Graph, state: RunState, target: Node, token: Token): voi
     score: Math.min(...parts.map(part => Number.isFinite(part.score) ? part.score! : 0)) });
 }
 
-export function commit(graph: Graph, previous: RunState, token: Token, raw?: unknown): { state: RunState; log: RunLog[] } {
-  if (previous.goalReached || !previous.running.includes(token.uid)) return { state: previous, log: [] };
+export type Transition = { state: RunState; log: RunLog[]; applied: boolean };
+
+function reservedToken(state: RunState, uid: string): Token | undefined {
+  if (!state.goalReached && state.running.includes(uid)) return state.queue.find(token => token.uid === uid);
+}
+
+/** Persist a reservation before I/O and serialize completions against the latest state. */
+export function commit(graph: Graph, previous: RunState, uid: string, raw?: unknown): Transition {
+  const token = reservedToken(previous, uid);
+  if (!token) return { state: previous, log: [], applied: false };
   const prepared = prepare(graph, previous, token), node = prepared.node;
   const { round, incoming, loopCounts, variables } = tokenContext(token, node);
   const result = prepared.kind === 'agent' ? agentOutput(prepared.node, prepared.request, raw) : { data: prepared.data };
@@ -198,17 +206,19 @@ export function commit(graph: Graph, previous: RunState, token: Token, raw?: unk
     state.waiting = {};
     state.running = [];
   }
-  return { state, log };
+  return { state, log, applied: true };
 }
 
-export function fail(graph: Graph, state: RunState, token: Token, reason: string): { state: RunState; log: RunLog } {
+export function fail(graph: Graph, state: RunState, uid: string, reason: string): Transition {
+  const token = reservedToken(state, uid);
+  if (!token) return { state, log: [], applied: false };
   const name = getNode(graph, token.id).name, message = name + ' · ' + reason;
   return {
     state: { ...state, running: state.running.filter(uid => uid !== token.uid),
       failure: state.failure ?? message, failedNode: state.failedNode ?? token.id },
-    log: { title: '失败节点 · ' + name, output: JSON.stringify({
+    applied: true, log: [{ title: '失败节点 · ' + name, output: JSON.stringify({
       reason: message, round: token.round, message: token.message, state: token.state, cursor: token.cursor,
-    }, null, 2) },
+    }, null, 2) }],
   };
 }
 

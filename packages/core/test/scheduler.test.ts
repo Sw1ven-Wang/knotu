@@ -11,7 +11,7 @@ function next(graph: Graph, state: RunState): [RunState, Token] {
 
 function step(graph: Graph, state: RunState, output?: unknown): RunState {
   const [reserved, token] = next(graph, state);
-  return commit(graph, reserved, token, output).state;
+  return commit(graph, reserved, token.uid, output).state;
 }
 
 test('dispatches in order, respects serial/limit and locks one token per node', () => {
@@ -37,10 +37,10 @@ test('freezes task inputs in the run and resumes pending tokens after a failure'
   expect(prepare(graph, beginning, startToken)).toMatchObject({ data: { output: '冻结材料' } });
   const [reserved, token] = next(graph, step(graph, fresh));
   expect(prepare(graph, reserved, token)).toMatchObject({ request: { inputs: { goal: '冻结目标' } } });
-  const broken = fail(graph, reserved, token, '暂时错误');
+  const broken = fail(graph, reserved, token.uid, '暂时错误');
   expect(broken.state.failure).toBe('a · 暂时错误');
   expect(broken.state.running).toEqual([]);
-  expect(broken.log.title).toBe('失败节点 · a');
+  expect(broken.log[0].title).toBe('失败节点 · a');
   expect(nextDispatches(graph, broken.state)).toEqual([]);
   const restored: RunState = JSON.parse(JSON.stringify(broken.state));
   expect(nextDispatches(graph, resume(restored))).toEqual([token]);
@@ -59,9 +59,9 @@ test.each([
   const state = step(graph, createRun(graph));
   if (spec.differentTasks) state.queue = state.queue.map((token, index) => ({ ...token, taskId: String(index) }));
   const batch = reserveDispatches(graph, state), [a, b] = batch.tokens;
-  const afterB = commit(graph, batch.state, b, { result: 'B' }).state;
+  const afterB = commit(graph, batch.state, b.uid, { result: 'B' }).state;
   if (spec.mode === 'all') expect(summarize(graph, afterB).missing).toContain('等待 a');
-  const afterA = commit(graph, afterB, a, { result: 'A' }).state;
+  const afterA = commit(graph, afterB, a.uid, { result: 'A' }).state;
   expect(afterA.queue).toHaveLength(spec.joins);
   expect(Boolean(summarize(graph, afterA).missing)).toBe(spec.waiting);
   if (spec.joins === 1) {
@@ -84,17 +84,17 @@ test('stream enqueues next cursor first, uses a fresh token, and retains each it
   const graph = workflow([start, agent('a', { delivery: 'stream' }), end], [edge('start', 'a'), edge('a', 'end')], { dispatch: 'serial' });
   const [state, token] = next(graph, step(graph, createRun(graph)));
   expect(prepare(graph, state, token)).toMatchObject({ request: { sequence: 1, cursor: '' } });
-  const first = commit(graph, state, token, { item: { result: '第一项' }, done: false, cursor: 'c1' }).state;
+  const first = commit(graph, state, token.uid, { item: { result: '第一项' }, done: false, cursor: 'c1' }).state;
   expect(first.queue.map(next => next.id)).toEqual(['a', 'end']);
   const [reserved, following] = next(graph, first);
   expect(following).toMatchObject({ sequence: 2, cursor: 'c1' });
   expect(following.uid).not.toBe(token.uid);
   expect(first.queue[1].taskId).toBe('root.a.1');
   for (const packet of [{ done: false }, { done: false, cursor: '' }, { done: false, cursor: 'c1' }, { done: true, cursor: null }]) {
-    expect(() => commit(graph, reserved, following, { item: { result: 'bad' }, ...packet })).toThrow(/续传标记/);
+    expect(() => commit(graph, reserved, following.uid, { item: { result: 'bad' }, ...packet })).toThrow(/续传标记/);
   }
-  expect(() => commit(graph, reserved, following, { item: { result: 3 }, done: true, cursor: '' })).toThrow(/result/);
-  const second = commit(graph, reserved, following, { item: { result: '第二项' }, done: true, cursor: '' }).state;
+  expect(() => commit(graph, reserved, following.uid, { item: { result: 3 }, done: true, cursor: '' })).toThrow(/result/);
+  const second = commit(graph, reserved, following.uid, { item: { result: '第二项' }, done: true, cursor: '' }).state;
   expect(second.queue.map(next => next.taskId)).toEqual(['root.a.1', 'root.a.2']);
   expect(step(graph, step(graph, second)).outputs).toEqual(['第一项', '第二项']);
 });
@@ -104,10 +104,10 @@ test('end uses explicit output or JSON for multiple auto outputs and drops paral
   const b = agent('b'), finish: Node = { type: 'end', id: 'end', name: '交付', finish: 'first', deliver: 'a.result' };
   const graph = workflow([start, a, b, finish], [edge('start', 'a'), edge('start', 'b'), edge('a', 'end')]);
   const source = step(graph, createRun(graph)), batch = reserveDispatches(graph, source), [first, stillRunning] = batch.tokens;
-  const after = commit(graph, batch.state, first, { result: '选中的成果', score: 4 }).state;
+  const after = commit(graph, batch.state, first.uid, { result: '选中的成果', score: 4 }).state;
   const last = step(graph, { ...after, waiting: { 'join@1@root': { wait: [stillRunning] } } });
   expect(last).toMatchObject({ outputs: ['选中的成果'], queue: [], running: [], waiting: {}, goalReached: true });
-  expect(commit(graph, last, stillRunning, { result: '过期' }).state).toBe(last);
+  expect(commit(graph, last, stillRunning.uid, { result: '过期' }).state).toBe(last);
   const automatic = { ...graph, nodes: graph.nodes.map(node => node.id === 'end' ? end : node) };
   const delivered = step(automatic, after);
   expect(JSON.parse(delivered.outputs[0])).toEqual({ result: '选中的成果', score: 4 });
@@ -119,7 +119,7 @@ test('leaves the reserved state untouched when building an outgoing message fail
   })]);
   const [state, token] = next(graph, step(graph, createRun(graph)));
   const before = JSON.stringify(state);
-  expect(() => commit(graph, state, token, { result: '成果' })).toThrow(/缺少约定字段/);
+  expect(() => commit(graph, state, token.uid, { result: '成果' })).toThrow(/缺少约定字段/);
   expect(JSON.stringify(state)).toBe(before);
 });
 
@@ -133,4 +133,15 @@ test('join state survives JSON round trips with a nonnumeric agent score', () =>
   expect(nextDispatches(graph, state)).toEqual(nextDispatches(graph, restored));
   expect(prepare(graph, state, state.queue[0])).toEqual(prepare(graph, restored, restored.queue[0]));
   expect(step(graph, state)).toEqual(step(graph, restored));
+});
+
+test('rejects unknown, unreserved and completed token IDs for both callbacks', () => {
+  const graph = workflow([start, end], [edge('start', 'end')]);
+  const fresh = createRun(graph);
+  const [state, token] = next(graph, fresh);
+  expect(fail(graph, fresh, token.uid, 'stale').applied).toBe(false);
+  expect(commit(graph, state, 'missing').applied).toBe(false);
+  const result = commit(graph, state, token.uid);
+  expect(result.applied).toBe(true);
+  expect(fail(graph, result.state, token.uid, 'late')).toEqual({ applied: false, state: result.state, log: [] });
 });

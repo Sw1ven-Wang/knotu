@@ -142,7 +142,7 @@ async function current(graph: Graph): Promise<{ logs: RunLog[]; outputs: string[
     if (!inflight.size) break;
     const { token, raw } = await Promise.race(inflight.values());
     inflight.delete(token.uid);
-    const update = commit(graph, state, token, raw);
+    const update = commit(graph, state, token.uid, raw);
     state = JSON.parse(JSON.stringify(update.state));
     for (const entry of update.log) {
       if (!entry.nodeId) { logs.push(entry); continue; }

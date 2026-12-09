@@ -83,7 +83,7 @@ async function run(resume=false){
    }catch(failure){
     if(!signal.aborted){
      const update=WeaveCore.fail(graph,snapshot.state,token,failure.message);
-     snapshot.state=update.state;appendRunLog(update.log);
+     snapshot.state=update.state;update.log.forEach(appendRunLog);
     }
    }
    persist();
