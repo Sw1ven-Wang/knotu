@@ -1,0 +1,167 @@
+const compactScreen=()=>matchMedia('(max-width: 800px)').matches;
+const viewKey='relay.workspaceView.'+graph.uid+(compactScreen()?'.mobile':'.desktop');
+let savedView={};
+if(openingDesign?.resumeView&&openingDesign.id===graph.uid){
+  try{savedView=JSON.parse(sessionStorage.getItem(viewKey))||{}}catch{}
+}
+let canvasMode=['map','list'].includes(savedView.canvasMode)?savedView.canvasMode:compactScreen()?'list':'map';
+let mobilePane=['design','task'].includes(savedView.mobilePane)?savedView.mobilePane:graph.engine==='cli'&&!graph.nodes.some(isTaskNode)?'task':'design';
+let sideTab=savedView.sideTab==='result'?'result':'task',lastResult=null;
+window.addEventListener('pagehide',()=>sessionStorage.setItem(viewKey,JSON.stringify({canvasMode,mobilePane,sideTab})));
+const badgesDone=new Map();
+const previousDesigns=[];
+function rememberDesign(){previousDesigns.push(structuredClone(graph));if(previousDesigns.length>16)previousDesigns.shift()}
+function undoDesign(){
+  if(!previousDesigns.length||running)return;
+  graph=previousDesigns.pop();save();shell();draw();refitViewport();
+}
+function openDialog(title,body){
+  dlg.innerHTML='<div class="dialogTitle"><h2>'+esc(title)+'</h2><button type="button" class="round" aria-label="关闭" onclick="dlg.close()">'+I.x+'</button></div>'+body;
+  if(!dlg.open)dlg.showModal();dlg.scrollTop=0;
+}
+function engineName(){
+  if(graph.engine==='cli')return cliHost?'本机 CLI':'待连接 CLI';
+  return graph.connection?.shared===false?'节点模型':graph.connection?.provider||'外接模型';
+}
+function nodeSub(n){
+  if(active.has(n.id))return '正在处理';
+  const meta=appearance(n);
+  if(badgesDone.has(n.id))return '已完成 '+badgesDone.get(n.id)+' 次';
+  if(n.type==='join')return n.joinMode==='any'?'收到一路即继续':'等各路结果到齐';
+  if(n.type==='end')return n.finish==='first'?'收到合格结果即停止':'收集本次交付';
+  return meta.action;
+}
+function friendlyRule(e){
+  if(e.phases){
+    const {first,rework}=e.phases;
+    if(describe(first)!==describe(rework))return '分轮判断';
+    if(first.op==='always')return '交接';
+    if(first.op==='custom')return '自定义条件';
+    if(first.field==='approved'&&first.op==='equals')return first.value==='true'?'通过':'需修改';
+    return describe(first);
+  }
+  if(e.field==='approved'&&e.op==='equals')return e.value==='true'?'通过':'需修改';
+  if(find(e.from)?.type==='loop')return '再做一轮';
+  return e.op==='always'?'交接':rule(e);
+}
+function renderWorkspace(){
+  $('.logo').innerHTML='<span class="appMark">'+I.layers+'</span><span>Relay</span>';
+  $('#tabs').innerHTML='<button class="navTab current" onclick="closeAndDesign()">'+I.workflow+'工作台</button><button class="navTab" onclick="logs()">'+I.history+'运行记录</button>';
+  $('#headerTools').innerHTML='<button class="quiet" aria-label="我的工作流" onclick="library()">'+I['folder-open']+'<span>我的工作流</span></button><button class="quiet" aria-label="设置" onclick="settings()" '+(running?'disabled':'')+'>'+I['sliders-horizontal']+'<span>设置</span></button>';
+  const team=graph.nodes.filter(isTaskNode),cli=graph.engine==='cli';
+  $('#toolbar').innerHTML='<div class="crumb">工作空间 <span>/</span> '+(cli?'CLI 编排':'流程编辑')+'</div><div class="teamStrip">'+team.slice(0,4).map(n=>roleBadge(appearance(n))).join('')+'<span>'+team.length+(cli?' 个 CLI 步骤':' 位助手')+'</span></div><button id="newFlow" class="outline" onclick="templates()" '+(running?'disabled':'')+'>'+I.plus+'新建工作流</button>';
+  const toggle='<div class="segmented"><button aria-label="流程画布" class="'+(canvasMode==='map'?'on':'')+'" onclick="switchCanvas(\'map\')">'+I.workflow+'</button><button aria-label="步骤清单" class="'+(canvasMode==='list'?'on':'')+'" onclick="switchCanvas(\'list\')">'+I['layout-list']+'</button></div>';
+  const name=esc(graph.name||'未命名工作流');
+  const title='<h1 class="workflowTitle" aria-labelledby="workflowName"><button type="button" class="titleBtn" onclick="projectInfo()" title="'+name+'" aria-label="重命名工作流，'+name+'" '+(running?'disabled':'')+'><span id="workflowName" dir="auto">'+name+'</span>'+I['pencil-line']+'</button></h1>';
+  palette.innerHTML='<div class="canvasHeading"><div class="paneHeading">'+I.workflow+'协作流程</div>'+title+'</div><div class="canvasActions">'+toggle+'<button class="addStep" onclick="stepLibrary()" '+(running?'disabled':'')+'>'+I.plus+'添加步骤</button></div>';
+  bottom.innerHTML='<button class="undo" title="撤销最近一次结构修改" aria-label="撤销最近一次结构修改" onclick="undoDesign()" '+(!previousDesigns.length||running?'disabled':'')+'>'+I['undo-2']+'</button><span class="footHint">'+(canvasMode==='map'?'拖空白处平移，点节点或连线编辑':'按步骤查看输入、交付和走向')+'</span><span class=grow></span><div class="zoomTools">'+btn('缩小','minus','scaleBy(.85)','round')+'<span id=percent></span>'+btn('放大','plus','scaleBy(1.18)','round')+'<button class="fitView" aria-label="适应画布" title="显示完整工作流" onclick="fit()">'+I.maximize+'<span>全图</span></button>'+'</div>';
+  view.hidden=canvasMode!=='map';$('#stepList').hidden=canvasMode!=='list';$('.zoomTools').hidden=canvasMode!=='map';
+  if(cli)$('#quickRoles').innerHTML='<small>执行工具</small>'+Object.entries(cliTools).map(([id,t])=>'<button class="paletteRole cliChip" data-kind="cli:'+id+'" title="拖动或添加 '+t.title+'" '+(running?'disabled':'')+'>'+roleBadge(cliBadge(id))+'<span>'+t.title+'</span></button>').join('');
+  else{
+    const saved=savedAgents(),chips=saved.length?saved.map(n=>['saved:'+n.definitionId,n]):team.map(n=>['node:'+n.id,n]);
+    $('#quickRoles').innerHTML='<button id="createAgent" onclick="createAgent()" '+(running?'disabled':'')+'>'+I.plus+'创建 Agent</button><small>'+(saved.length?'我的 Agent':'流程中的 Agent')+'</small>'+chips.map(([id,n])=>'<button class="paletteRole" data-kind="'+esc(id)+'" title="'+esc(n.name)+'" '+(running?'disabled':'')+'>'+roleBadge(appearance(n))+'<span>'+esc(n.name)+'</span></button>').join('');
+  }
+  $('#statusLine').innerHTML='<button id=status onclick="logs()">'+I['circle-dot']+esc(message)+'</button>';
+  if(typeof refreshRecovery==='function')refreshRecovery();
+  transform();renderRunner();updateMobile();
+  window.dispatchEvent(new Event('relay:workspace-render'));
+}
+function closeAndDesign(){if(dlg.open)dlg.close();mobilePane='design';updateMobile()}
+function switchCanvas(next){canvasMode=next;renderWorkspace();draw();requestAnimationFrame(refitViewport)}
+function updateMobile(){
+  document.body.dataset.pane=mobilePane;
+  const right=graph.engine==='cli'?(panelView==='chat'?'编排对话':'试运行'):'任务与结果';
+  $('#mobileTabs').innerHTML='<button class="'+(mobilePane==='design'?'on':'')+'" onclick="mobilePane=\'design\';updateMobile();requestAnimationFrame(refitViewport)">协作流程</button><button class="'+(mobilePane==='task'?'on':'')+'" onclick="mobilePane=\'task\';updateMobile()">'+right+'</button>';
+}
+function renderStepList(){
+  if(canvasMode!=='list')return;
+  const sorted=[...graph.nodes].sort((a,b)=>a.x-b.x||a.y-b.y);
+  $('#stepList').innerHTML=sorted.map(n=>{
+    const targets=graph.edges.filter(e=>e.from===n.id);
+    return '<div class="listStep"><button class="listNode" data-node="'+n.id+'">'+roleBadge(appearance(n))+'<span><b>'+esc(n.name)+'</b><small>'+esc(nodeSub(n))+'</small></span>'+I['chevron-right']+'</button><div class="listLinks">'+targets.map(e=>'<button data-route="'+e.id+'">'+esc(friendlyRule(e))+' · '+esc(find(e.to).name)+'</button>').join('')+'</div></div>';
+  }).join('');
+}
+function progressView(){
+  const list=graph.nodes.filter(isTaskNode);
+  return '<div class="progressList">'+list.map(n=>'<div class="'+(active.has(n.id)?'working':badgesDone.has(n.id)?'finished':'')+'">'+roleBadge(appearance(n))+'<b>'+esc(n.name)+'</b><small>'+ (active.has(n.id)?'处理中':badgesDone.has(n.id)?'已完成':'等待交接')+'</small></div>').join('')+'</div>';
+}
+function reportMarkup(value){
+  const text=typeof value==='string'?value:JSON.stringify(value,null,2);
+  return text.split(/\r?\n/).map(line=>{
+    if(line.startsWith('## '))return '<h4>'+esc(line.slice(3))+'</h4>';
+    if(line.startsWith('# '))return '<h3>'+esc(line.slice(2))+'</h3>';
+    if(line.startsWith('- '))return '<div class="bulletLine"><i></i><span>'+esc(line.slice(2))+'</span></div>';
+    return line.trim()?'<p>'+esc(line)+'</p>':'';
+  }).join('');
+}
+function renderRunner(){
+  const panel=$('#runner');
+  if(graph.engine==='cli'&&panelView==='chat')return renderPlannerPanel();
+  panel.classList.remove('chatPanel');panel.setAttribute('aria-label','任务与结果');
+  const ready=!!lastResult;
+  panel.innerHTML='<div class="runnerHead"><span class="paneHeading">'+I['clipboard-list']+'运行面板</span><button class="engineLabel" onclick="settings()" '+(running?'disabled':'')+'><i></i>'+esc(engineName())+'</button></div><div class="runnerTabs"><button data-pane="task" class="'+(sideTab==='task'?'on':'')+'">任务</button><button data-pane="result" class="'+(sideTab==='result'?'on':'')+'">结果'+(ready?' <i></i>':'')+'</button></div><div class="runnerBody" id="runnerBody"></div><div class="runnerFoot" id="runnerFoot"></div>';
+  for(const tab of panel.querySelectorAll('[data-pane]'))tab.onclick=()=>{sideTab=tab.dataset.pane;renderRunner()};
+  if(graph.engine==='cli'){
+    const head=panel.querySelector('.runnerHead .paneHeading');
+    head.innerHTML='<button id="returnChat" class="tryFlow">'+I['chevron-right']+'编排对话</button><span class="runCrumb">/</span>试运行';
+    $('#returnChat').onclick=()=>openPanel('chat');
+  }
+  const body=$('#runnerBody'),foot=$('#runnerFoot');
+  if(sideTab==='task'){
+    body.innerHTML=(mode==='cli'?cliConnectionCard():'')+'<label for="taskGoal">希望完成什么？</label><textarea id="taskGoal" maxlength="3000" '+(running?'readonly':'')+'></textarea><div class="materialLabel"><label for="taskMaterial">任务输入</label><small id="charCount"></small></div><textarea id="taskMaterial" maxlength="24000" placeholder="填入这次要处理的任务内容" '+(running?'readonly':'')+'></textarea><div class="privacy">'+I['arrow-right']+(mode==='cli'?'使用项目电脑上各 CLI 的登录与权限。运行时请保持此页打开。':'运行将向所选模型发送任务与输入。')+'</div>';
+    $('#taskGoal').value=graph.goal;$('#taskMaterial').value=graph.material??'';
+    const sync=()=>{
+      graph.goal=$('#taskGoal').value;graph.material=$('#taskMaterial').value;
+      $('#charCount').textContent=graph.material.length+' 字';save();
+    };
+    $('#taskGoal').oninput=sync;$('#taskMaterial').oninput=sync;$('#charCount').textContent=(graph.material||'').length+' 字';
+  }else if(running){
+    body.innerHTML='<h3>团队正在协作</h3><div id="progressSteps">'+progressView()+'</div>';
+  }else if(ready){
+    const outputs=lastResult.items??[lastResult.output];
+    const older=lastResult.goal!==undefined&&(lastResult.goal!==graph.goal||lastResult.material!==graph.material);
+    body.innerHTML='<div class="resultTop"><span class="success">'+I['circle-check']+(older?'上次任务的交付':lastResult.partial?'已收到部分交付':'已交付')+'</span><button class="quiet" id="copyOutput">'+I.copy+'复制</button></div>'+(outputs.length>1?'<label>交付结果<select id="deliverySelect">'+outputs.map((_,i)=>'<option value="'+i+'">第 '+(i+1)+' 份</option>').join('')+'</select></label>':'')+'<article class="report" id="report"></article><button class="traceLink" onclick="logs()">'+I.activity+'查看工作过程</button>';
+    let current=0;
+    function paint(){ $('#report').innerHTML=reportMarkup(outputs[current]) }
+    paint();if($('#deliverySelect'))$('#deliverySelect').onchange=e=>{current=Number(e.target.value);paint()};
+    $('#copyOutput').onclick=async()=>{try{await navigator.clipboard.writeText(String(outputs[current]));$('#copyOutput').textContent='已复制'}catch{openDialog('复制交付结果','<textarea readonly>'+esc(outputs[current])+'</textarea>')}};
+  }else{
+    if(snapshot&&!modelCheckpoint()){
+      body.innerHTML='<div class="emptyResult">'+I.history+'<h3>旧版运行记录</h3><p>可查看已完成的步骤，或用模型从头运行此流程。</p><button onclick="logs()">查看工作过程</button></div>';
+    }else{
+    body.innerHTML='<div class="emptyResult">'+I[snapshot?'octagon-pause':'file-text']+'<h3>'+ (snapshot?'运行已暂停':'这里接收团队的交付')+'</h3><p>'+esc(snapshot?.failure||(message==='就绪'?'在任务页填入输入，运行后可在这里查看结果。':message))+'</p>'+(snapshot?'<button onclick="resumeRun()">恢复运行</button>'+(snapshot.failedNode?'<button onclick="editNode(find(snapshot.failedNode))">查看暂停的步骤</button>':''):'<button onclick="sideTab=\'task\';renderRunner()">查看任务</button>')+'</div>';
+    }
+  }
+  foot.innerHTML=running?btn('暂停运行','square','stopRun()','dark primary'):btn(ready?'再次运行':'运行工作流','play','launch()','dark primary');
+  if(mode==='cli')$('.engineLabel').classList.toggle('offline',!cliHost);
+}
+function projectInfo(){
+ if(running)return;
+ form('工作流名称',field('name','名称',graph.name),v=>{if(!v.name.trim())return false;graph.name=v.name.trim()});
+}
+function library(recent=false){
+ const entries=readDesigns().map(d=>'<button data-design="'+esc(d.id)+'">'+I[recent?'history':'folder-open']+'<b>'+esc(d.name||'未命名工作流')+'</b><small>'+(d.id===graph.uid?'当前':'继续')+'</small></button>').join('');
+ const footer=recent?'':'<footer>'+btn('新建工作流','plus','templates()')+'</footer>';
+ openDialog(recent?'最近使用':'我的工作流','<div class="libraryList">'+entries+'</div>'+footer);
+ if(!recent&&graph.engine!=='cli'&&!running){const link=document.createElement('button');link.textContent='转为 CLI 工作流副本';link.onclick=()=>activateDesign(cliCopy(graph));dlg.querySelector('footer').prepend(link)}
+ for(const b of dlg.querySelectorAll('[data-design]'))b.onclick=()=>{if(openSavedDesign(b.dataset.design,true))dlg.close()};
+}
+function templates(title='新建工作流'){
+ if(running)return;
+ openDialog(title,'<p>从空白画布开始，或选一条示例需求交给模型。</p><div class="templateMenu">'+Object.entries(cliStarters).map(([id,t])=>'<button class="templateCard" data-template="'+id+'">'+roleBadge(t)+'<span><b>'+t.title+'</b><small>'+t.description+'</small></span>'+I['chevron-right']+'</button>').join('')+'</div>');
+ for(const b of dlg.querySelectorAll('[data-template]'))b.onclick=()=>activateDesign(newPlannerWorkspace(b.dataset.template));
+}
+function presentLogs(){
+ openDialog('运行记录','<div id="entries"></div>');drawLogs();
+}
+function renderLogEntries(){
+ const entries=$('#entries');if(!entries)return;
+ const steps=records.filter(r=>!r.title.includes(' → ')).slice(-100).reverse();
+ entries.innerHTML='<p class="logStatus">'+esc(message)+'</p>'+ (steps.length?steps.map(r=>{
+  let parsed;try{parsed=JSON.parse(r.output)}catch{}
+  const details=parsed?.produced?'<h4>收到</h4><pre>'+esc(JSON.stringify(parsed.received,null,2))+'</pre><h4>交付</h4><pre>'+esc(JSON.stringify(parsed.produced,null,2))+'</pre>':'<pre>'+esc(r.output)+'</pre>';
+  return '<details class="traceRow"><summary>'+esc(r.title)+'</summary>'+details+'</details>';
+ }).join(''):'<p class="muted">运行一次工作流后，这里会记录每一步的输入和交付。</p>')+
+ (records.some(r=>r.title.includes(' → '))?'<details class="traceRow"><summary>逐条消息</summary>'+records.filter(r=>r.title.includes(' → ')).map(r=>'<details><summary>'+esc(r.title)+'</summary><pre>'+esc(r.output)+'</pre></details>').join('')+'</details>':'');
+}
+

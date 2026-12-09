@@ -1,0 +1,68 @@
+.workspaceHeading{display:flex;align-items:center;gap:14px}
+.workspaceHeading #toolbar{flex:1;min-width:0}
+.workspaceFrame{--history-width:clamp(192px,15vw,228px);--history-gap:clamp(10px,1.2vw,18px);display:flex;flex:1;min-height:0}
+.workspaceFrame main{min-width:0}
+#historySlot{position:relative;flex:none;width:0;min-height:0}
+#historySlot.expanded{width:calc(var(--history-width) + var(--history-gap))}
+#historySlot.moving:not(.floating){overflow:clip}
+#historySlot > #workflowHistory{position:absolute;inset:0 auto 0 0;width:var(--history-width)}
+#historySlot:is(.floating,.leaving){z-index:6}
+#historySlot:is(.floating,.leaving) > #workflowHistory{box-shadow:0 12px 32px rgb(46 51 68 / 15%),var(--panel-shadow)}
+#historySlot.leaving{pointer-events:none}
+.historyToggle{height:34px;padding:0 12px;gap:7px;flex:none;font-size:13px}
+#workflowHistory{display:flex;flex-direction:column;min-height:0;min-width:0;overflow:hidden;border:1px solid var(--rim);border-radius:20px;color:var(--ink)}
+.historyHead,.sidebarControls{display:flex;align-items:center}
+.historyHead{justify-content:space-between;gap:6px;flex:none;padding:9px 10px 5px 17px}
+.historyHead h2,.myWorkflows h3{margin:0;font-size:12px;line-height:18px;font-weight:600;color:var(--sub)}
+.sidebarControls{gap:2px}
+.sidebarControls button,.rowPin{width:27px;height:27px;padding:0;border-radius:7px;background:transparent;color:var(--sub)}
+.sidebarControls svg,.rowPin svg{width:15px;height:15px}
+.sidebarControls button[aria-pressed=true]{background:var(--quiet-fill);color:var(--quiet-ink)}
+#workflowHistory button:hover{transform:none;box-shadow:none}
+.sidebarControls button:hover,.rowPin:hover{background:var(--chip);color:var(--ink)}
+#workflowHistory button:focus-visible{outline:2px solid var(--focus-edge);outline-offset:-2px}
+#sidebarNav{display:grid;gap:3px;flex:none;margin:0;padding:3px 7px 10px}
+#sidebarNav button,.historyEntry,.starterEntry,#sidebarNew{width:100%;height:38px;min-width:0;justify-content:flex-start;gap:13px;padding:0 13px;border:0;border-radius:9px;background:transparent;color:var(--ink);text-align:start;font-size:14px;line-height:1.35;font-weight:500}
+#sidebarNav button{font-weight:570}
+#sidebarNav svg,.historyEntry svg,.starterEntry svg,#sidebarNew svg{flex:none;width:18px;height:18px;stroke-width:1.85;color:var(--sub)}
+#sidebarNav button:hover,.historyEntry:hover,.starterEntry:hover,#sidebarNew:hover{background:var(--chip)}
+#sidebarNav button[aria-current=location],.historyEntry[aria-current=page]{background:var(--selection);color:var(--ink);font-weight:620}
+#sidebarNav button[aria-current=location] svg,.historyEntry[aria-current=page] svg{color:var(--quiet-ink)}
+.myWorkflows{position:relative;display:flex;flex:1;min-height:0;flex-direction:column}
+.myWorkflows::before{content:"";height:1px;flex:none;margin:0 15px;background:var(--line)}
+.myWorkflows h3{padding:14px 17px 7px}
+.workflowScroll{display:flex;flex-direction:column;min-height:0;padding:0 7px 10px}
+#historyList{display:grid;grid-auto-rows:max-content;gap:2px;min-height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}
+.workflowRow{position:relative;min-width:0}
+.starterEntry span,.historyEntry span{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.workflowRow:hover .historyEntry,.workflowRow:focus-within .historyEntry,.workflowRow:has(.rowPin[aria-pressed=true]) .historyEntry{padding-right:34px}
+.rowPin{position:absolute;top:6px;right:4px;width:25px;height:26px;opacity:0;pointer-events:none}
+.rowPin svg{width:14px;height:14px}
+.workflowRow:hover .rowPin,.workflowRow:focus-within .rowPin,.rowPin[aria-pressed=true]{opacity:1;pointer-events:auto}
+.rowPin[aria-pressed=true]{color:var(--quiet-ink)}
+#sidebarNew{flex:none;margin-top:2px;color:var(--quiet-ink);font-weight:500}
+@media(hover:none){
+  .workflowRow .historyEntry{padding-right:34px}
+  .workflowRow .rowPin{opacity:1;pointer-events:auto}
+}
+#historyDrawer{position:fixed;inset:0 auto 0 0;margin:0;padding:0;border:0;border-radius:0 22px 22px 0;width:min(300px,calc(100vw - 44px));max-width:none;height:100dvh;max-height:none;color:var(--ink)}
+#historyDrawer{transform:translateX(-100%)}
+#historyDrawer.revealed{transform:translateX(0)}
+#historyDrawer::backdrop{backdrop-filter:blur(2px);opacity:0}
+#historyDrawer.revealed::backdrop{opacity:1}
+#historyDrawer #workflowHistory{height:100%;border:0;border-radius:inherit;box-shadow:none}
+#historyDrawer .historyHead{padding-top:14px}
+@media(prefers-reduced-motion:no-preference){
+  #historyDrawer{transition:transform 220ms cubic-bezier(.22,.72,.25,1)}
+  #historyDrawer::backdrop{transition:opacity 180ms ease-out}
+  main.historyArrival{animation:workflowArrival 240ms cubic-bezier(.22,.72,.25,1)}
+}
+@keyframes workflowArrival{
+  from{opacity:.35;transform:translateY(8px)}
+  to{opacity:1;transform:none}
+}
+@media(max-width:800px){
+  .workspaceHeading{gap:8px}
+  .historyToggle{width:36px;padding:0}
+  .historyToggle span{display:none}
+}

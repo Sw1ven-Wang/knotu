@@ -1,0 +1,140 @@
+:root {
+  color-scheme: light;
+  --ink: #141519;
+  --sub: #535762;
+  --paper: #f1f2f5;
+  --wash: #e5e8ee;
+  --line: rgb(44 49 62 / 11%);
+  --blue: #506594;
+  --wire: #889fd3;
+  --return-wire: #df777d;
+  --return-ink: #913e49;
+  --action: #09090b;
+  --panel: linear-gradient(157deg, #eeeff2 0%, #e9ecf2 65%, #e1e6ef 100%);
+  --card: linear-gradient(150deg, #f4f4f6 0%, #eff0f5 57%, #eaeef4 100%);
+  --rim: rgb(255 255 255 / 46%);
+  --chip: rgb(249 249 251 / 70%);
+  --selection: #dce3f1;
+  --quiet-fill: #e2e6ee;
+  --quiet-ink: #394862;
+  --focus-edge: #8899bb;
+  --panel-shadow: 0 3px 14px rgb(46 51 68 / 4%);
+}
+
+body {
+  background: linear-gradient(172deg, #dedede 0%, #dcdddf 26%, #d5d9e3 62%, #cad3e6 100%);
+}
+header { border-color: var(--line); }
+.appMark { background: transparent; color: var(--ink); width: 27px; }
+.logo .appMark svg { width: 25px; height: 25px; stroke-width: 2.2; }
+.navTab, .quiet, .outline, .historyToggle, .addStep, .primary, .tryFlow { border-radius: 999px; }
+.navTab.current, .navTab.current:hover, #newFlow, .addStep, .primary, .chatSend, dialog .dark {
+  background: var(--action); color: #fff; border-color: transparent;
+}
+#newFlow:hover, .addStep:hover, .primary:hover, .chatSend:hover, dialog .dark:hover { background: #27282c; color: #fff; }
+.crumb, .footHint, #status, .runCrumb, .materialLabel small { color: var(--sub); }
+.historyToggle, .tryFlow {
+  background: var(--chip); color: var(--ink); border: 1px solid var(--line);
+}
+.teamStrip .roleIcon { border-color: #dddfe3; }
+.paneHeading svg, .chatPanel .paneHeading > svg { color: #525761; }
+.canvasHeading .paneHeading::after { background: #c5c7cf; }
+.titleBtn svg { color: #666b75; }
+.titleBtn:hover { color: var(--ink); }
+
+/* Continuous gray-to-periwinkle canvas, with the dotted grid on its own moving layer. */
+.canvasCard, #runner, #workflowHistory {
+  border-color: var(--rim); box-shadow: var(--panel-shadow);
+}
+.canvasCard { background: linear-gradient(164deg, #e4e5e9 0%, #dadde6 48%, #cdd6e8 100%); }
+#runner, #workflowHistory, #historyDrawer { background: var(--panel); }
+#historyDrawer::backdrop, dialog::backdrop { background: rgb(49 50 59 / 26%); }
+#palette, #quickRoles, .runnerHead, .historyHead, .canvasCard > footer, .runnerFoot { border-color: var(--line); }
+#palette, #quickRoles, .canvasCard > footer { background: rgb(246 246 248 / 31%); }
+#view {
+  background-color: transparent;
+  background-image: radial-gradient(circle, rgb(90 104 139 / 22%) var(--dot-radius), transparent var(--dot-radius));
+  background-attachment: local;
+}
+.segmented, .runnerTabs, #mobileTabs { background: #d4d7df; border-radius: 999px; }
+.segmented button, .runnerTabs button, #mobileTabs button { border-radius: 999px; }
+.segmented button.on, .runnerTabs button.on, #mobileTabs button.on {
+  color: #fff; background: var(--action); box-shadow: none;
+}
+.paletteRole, .chatExamples button { background: var(--chip); color: var(--ink); border-color: var(--line); }
+.paletteRole:hover, .chatExamples button:hover { background: #f8f8fa; }
+.canvasCard .zoomTools .fitView {
+  width: auto; padding: 0 9px; margin-inline-start: 4px; gap: 5px;
+  border: 1px solid var(--line); background: var(--chip); color: var(--ink); font-size: 12px;
+}
+.chatWelcome h2, .chatBubble, .workspaceLink b { color: var(--ink); }
+.chatWelcome p, .chatMessage > small, .composeTools select { color: var(--sub); }
+
+/* World-space boxes come from canvasBox so ports, labels and drag handles share their geometry. */
+.node {
+  display: flex; flex-direction: column; justify-content: center;
+  padding: 16px 19px; border-radius: 25px; background: var(--card); color: var(--ink);
+  border: 1px solid rgb(255 255 255 / 56%); box-shadow: 0 3px 10px rgb(55 61 78 / 5%);
+}
+.nodehead { min-width: 0; gap: 11px; }
+.node .roleIcon { width: 35px; height: 35px; border-radius: 50%; }
+.roleIcon:has(.providerLogo) { background: rgb(255 255 255 / 72%); }
+.paletteRole .roleIcon:has(.providerLogo) { background: transparent; }
+.node .providerLogo { width: 21px; height: 21px; }
+.node .nodehead b {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+  min-width: 0; overflow: hidden; white-space: normal; overflow-wrap: anywhere; text-wrap: balance;
+  font-size: 14px; line-height: 1.35; font-weight: 580; letter-spacing: -.012em;
+}
+.node .meta {
+  margin-top: 12px; padding-top: 9px; border-color: var(--line);
+  color: var(--sub); font-size: 12px; line-height: 1.4;
+}
+.node.terminal, .node.mini { align-items: center; padding: 8px 14px; }
+.node.terminal { border-radius: 999px; }
+.node.mini { border-radius: 22px; }
+.terminal .nodehead, .mini .nodehead { max-width: 100%; gap: 8px; }
+.node.terminal .roleIcon, .node.mini .roleIcon { width: 29px; height: 29px; }
+.node.terminal .nodehead b, .node.mini .nodehead b { font-size: 13px; font-weight: 550; }
+.node:hover { outline: 1px solid #9aa7c2; }
+.node:focus-visible, .node.active { outline: 2px solid #647eae; }
+.node.active { box-shadow: 0 0 0 5px rgb(136 159 211 / 22%); }
+.node.done { border-color: #98b6a2; }
+.port::after { background: var(--wire); border-color: var(--paper); box-shadow: 0 0 0 2px rgb(136 159 211 / 24%); }
+.port:hover::after { background: var(--action); }
+.wire, #draft { stroke: var(--wire); stroke-width: 1.8px; }
+.wire.returnWire { stroke: var(--return-wire); }
+.tag {
+  background: #edf0f7; color: #425578; border: 1px solid #c7d1e4;
+  border-radius: 999px; min-height: 23px; padding: 2px 8px; font-size: 11.5px;
+}
+.tag.loop { background: #f5e9ed; color: var(--return-ink); border-color: #e6c9cf; }
+.tag:hover, .tag:focus-visible { transform: translate(-50%,-50%); }
+
+.chatMark { background: var(--card); border-color: var(--line); color: var(--ink); border-radius: 50%; }
+.chatExamples button > svg, .chatSetup { color: #4d566a; }
+.chatCompose { background: #f6f6f8; border-color: #c7cbd5; box-shadow: var(--panel-shadow); }
+.chatCompose:focus-within { border-color: var(--focus-edge); }
+.chatCompose textarea::placeholder { color: #626874; }
+.chatSend, .chatConnect { border-radius: 50%; }
+.userMessage .chatBubble { background: var(--selection); color: var(--ink); }
+.chatConnect, .chatActions button, .planReceipt button, .chatWorking button { background: var(--quiet-fill); color: var(--quiet-ink); }
+.chatConnect.connected { background: #deebe2; color: #385d46; }
+.chatWorking, .planReceipt { color: var(--sub); }
+.listStep, .pickCard, .templateCard, .libraryList button, .workspaceStatus, .roleLead, .edgePair {
+  background: var(--card); border-color: var(--line);
+}
+.listNode { color: var(--ink); }
+.listNode b { font-size: 14px; font-weight: 580; overflow-wrap: anywhere; }
+.listLinks button { background: #e0e5ef; color: #3d4b65; }
+#recovery { background: #f4e8b2; color: #53441e; border-radius: 999px; }
+
+#dlg { background: linear-gradient(155deg,#edeef1,#e6eaf1); border: 1px solid var(--rim); }
+#dlg label, #dlg .roleLead, #dlg .edgePair, .workspaceLink { color: #474c55; }
+#dlg input:not([type=checkbox]):not([type=radio]), #dlg select, #dlg textarea, .runnerBody textarea {
+  background: #f8f8fa; border-color: #cdd0d8; color: var(--ink);
+}
+.settingsDetails, .handoffSummary, .roundRules > div, .workspaceLink, .switcher { background: #dde1e9; border-color: var(--line); }
+.phaseRule, .handoffRow, .deliveryField, .inputRow { background: var(--card); border-color: var(--line); }
+.pickCard.selected { background: var(--selection); border-color: #a5b5d4; }
+.workspaceLink.connected { background: #e0e9e3; }

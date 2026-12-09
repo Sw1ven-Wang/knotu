@@ -1,0 +1,174 @@
+const $=s=>document.querySelector(s), esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
+const titles={branch:'条件分支',join:'合并',loop:'循环',start:'开始',end:'达成目标'},providers=['OpenAI','Anthropic','Gemini','DeepSeek']
+const key=()=>crypto.randomUUID()
+const isTaskNode=n=>n?.type==='cli'||providers.includes(n?.type)
+function node(id,type,name,x,y,prompt=''){return {id,type,name,x,y,prompt,model:''}}
+function edge(from,to,op='always',value=''){return {id:key(),from,to,op,value}}
+const sample={name:'研究简报工作流',goal:'撰写一份团队可执行的研究简报，包含结论、依据和下一步。',limit:60,nodes:[
+ node('s','start','开始',0,185),node('a','Gemini','资料研究员',180,45,'分析任务，整理已知依据与待核实信息。'),node('b','Anthropic','策略分析师',180,290,'提出不同角度与可行建议。'),node('j','join','汇合观点',420,165),node('w','OpenAI','简报撰写员',655,165,'整合输入并撰写简报，收到评审反馈时修订全文。'),node('r','DeepSeek','质量评审员',905,165,'根据目标检查简报。output 中保留完整简报与反馈，score 为 0 到 100 的质量分。'),node('l','loop','返工循环',825,400),node('e','end','达成目标',1170,185)],edges:[edge('s','a'),edge('s','b'),edge('a','j'),edge('b','j'),edge('j','w'),edge('w','r'),edge('r','e','gte','85'),edge('r','l','lt','85'),edge('l','w')]}
+// A history selection belongs to this tab even if a different tab saves during navigation.
+let openingDesign=null;
+try{openingDesign=JSON.parse(sessionStorage.getItem('relay.openDesign'))}catch{}
+const savedGraph=(openingDesign?.id&&localStorage.getItem('relay.design.'+openingDesign.id))||localStorage.getItem('relayGraph');
+sessionStorage.removeItem('relay.openDesign');
+const hadSavedWorkflow=Boolean(savedGraph);
+let graph=structuredClone(sample)
+try{const saved=JSON.parse(savedGraph);if(saved?.nodes?.length)graph=saved}catch{}
+let zoom=1,pan={x:0,y:0},active=new Set(),running=false,records=[],message='就绪',drag=null
+const save=()=>{localStorage.relayGraph=JSON.stringify(graph);if(typeof storeDesign==='function')storeDesign(graph)}, find=id=>graph.nodes.find(n=>n.id===id)
+const dims=n=>['start','end'].includes(n.type)?[110,48]:['loop','branch','join'].includes(n.type)?[132,60]:[170,93]
+// Saved layouts use the original grid units. Painting and pointer input share this conversion.
+const layoutScale={x:1.4,y:1.25};
+function canvasBox(n){
+ const [width,height]=dims(n);
+ return {type:n.type,x:n.x*layoutScale.x,y:n.y*layoutScale.y,width:width*layoutScale.x,height:height*layoutScale.y};
+}
+const btn=(label,icon,fn,cls='')=>'<button class="'+cls+'" onclick="'+fn+'" title="'+label+'">'+I[icon]+(cls==='round'?'':label)+'</button>'
+function shell(){renderWorkspace()}
+function transform(){
+ view.style.setProperty('--view-x',pan.x+'px');
+ view.style.setProperty('--view-y',pan.y+'px');
+ view.style.setProperty('--view-zoom',zoom);
+ $('#percent').textContent=Math.round(zoom*100)+'%';
+}
+// Start direct manipulation at the visible origin, including any scroll caused by keyboard focus.
+function absorbCanvasScroll(){
+ const {scrollLeft,scrollTop}=view;
+ if(!scrollLeft&&!scrollTop)return;
+ pan.x-=scrollLeft;pan.y-=scrollTop;
+ view.scrollTo(0,0);transform();
+}
+view.addEventListener('focusin',event=>{
+ if(!event.target.matches('.node:focus-visible,.tag:focus-visible'))return;
+ const frame=view.getBoundingClientRect(),rect=event.target.getBoundingClientRect();
+ // Native scrolling reveals positive coordinates. A manually panned node may also lie to the left or above.
+ const dx=rect.left<frame.left-1||rect.right>frame.right+1?(frame.left+frame.right-rect.left-rect.right)/2:0;
+ const dy=rect.top<frame.top-1||rect.bottom>frame.bottom+1?(frame.top+frame.bottom-rect.top-rect.bottom)/2:0;
+ if(dx||dy){absorbCanvasScroll();pan.x+=dx;pan.y+=dy;transform()}
+});
+let fittedView=null;
+function canvasBounds(){
+ const boxes=new Map(graph.nodes.map(n=>[n.id,canvasBox(n)])),rects=[...boxes.values()];
+ let lo=Math.min(...rects.map(r=>r.x)),hi=Math.max(...rects.map(r=>r.x+r.width));
+ const top=Math.min(...rects.map(r=>r.y));
+ let bt=Math.max(...rects.map(r=>r.y+r.height));
+ for(const edge of graph.edges){
+   const a=boxes.get(edge.from),b=boxes.get(edge.to);
+   if(a&&b&&a.type!=='loop'&&b.type!=='loop'&&b.x<a.x+a.width){
+     lo=Math.min(lo,b.x-48);hi=Math.max(hi,a.x+a.width+68);bt=Math.max(bt,a.y+a.height/2+85);
+   }
+ }
+ return {lo,hi,top,bt,entry:rects.find(r=>r.type==='start')||rects[0]};
+}
+function fitCanvas(bounds,overview){
+ const {lo,hi,top,bt,entry}=bounds,width=view.clientWidth,height=view.clientHeight;
+ view.scrollTo(0,0);
+ const whole=Math.min((width-48)/(hi-lo),(height-48)/(bt-top));
+ zoom=overview?Math.min(1.15,whole):Math.max(.90,Math.min(1,whole));
+ pan={x:(width-(hi+lo)*zoom)/2,y:(height-(bt+top)*zoom)/2};
+ if(!overview&&(hi-lo)*zoom>width-48){
+   pan.x=Math.max(width-24-hi*zoom,Math.min(24-lo*zoom,24-entry.x*zoom));
+ }
+ if(!overview&&(bt-top)*zoom>height-48){
+   pan.y=Math.max(height-24-bt*zoom,Math.min(24-top*zoom,height/2-(entry.y+entry.height/2)*zoom));
+ }
+ fittedView={...pan,zoom,bounds,overview};transform();
+}
+function fit(){if(view.clientWidth&&view.clientHeight)fitCanvas(canvasBounds(),true)}
+function refitViewport(){if(view.clientWidth&&view.clientHeight)fitCanvas(canvasBounds(),fittedView?.overview===true)}
+function scaleBy(by){absorbCanvasScroll();let old=zoom;zoom=Math.max(.18,Math.min(2.6,zoom*by));for(let [k,v] of [['x',view.clientWidth/2],['y',view.clientHeight/2]])pan[k]=v+(pan[k]-v)*zoom/old;transform()}
+const rule=e=>e.phases?(describe(e.phases.first)===describe(e.phases.rework)?describe(e.phases.first):'首 · '+describe(e.phases.first)+' / 返 · '+describe(e.phases.rework)):({always:'传递',equals:(e.field||'字段')+' = '+e.value,gte:(e.field||'评分')+' ≥ '+e.value,lt:(e.field||'评分')+' < '+e.value,contains:(e.field||'输出')+' 包含 '+e.value,round:'轮次 ≥ '+e.value})[e.op]
+function draw(){
+ renderStepList()
+ const boxes=new Map(graph.nodes.map(n=>[n.id,canvasBox(n)]));
+ nodes.innerHTML=graph.nodes.map(n=>{
+   const terminal=['start','end'].includes(n.type),meta=appearance(n);
+   const box=boxes.get(n.id),name=esc(n.name);
+   const classes=['node',terminal?'terminal':!isTaskNode(n)?'mini':'',active.has(n.id)?'active':badgesDone.has(n.id)?'done':''].join(' ');
+   return '<div role="button" tabindex="0" aria-label="'+name+'" class="'+classes+'" data-id="'+esc(n.id)+'" style="left:'+box.x+'px;top:'+box.y+'px;width:'+box.width+'px;height:'+box.height+'px"><div class=nodehead>'+roleBadge(meta)+'<b dir="auto" title="'+name+'">'+name+'</b></div><div class=meta>'+esc(nodeSub(n))+'</div>'+(n.type==='start'?'':'<i class=port></i>')+(n.type==='end'?'':'<i class="port out"></i>')+'</div>'
+ }).join('')
+ wires.innerHTML='';tags.innerHTML=''
+ for(let e of graph.edges){const a=boxes.get(e.from),b=boxes.get(e.to);
+ if(!a||!b)continue;
+ const x=a.x+a.width,y=a.y+a.height/2,X=b.x,Y=b.y+b.height/2,reverse=X<x;
+ let path=reverse?'M '+x+' '+y+' C '+(x+68)+' '+y+' '+(x+68)+' '+(y+85)+' '+x+' '+(y+85)+' L '+(X-20)+' '+(y+85)+' Q '+(X-48)+' '+(y+85)+' '+(X-48)+' '+(y+53)+' L '+(X-48)+' '+(Y+25)+' Q '+(X-48)+' '+Y+' '+X+' '+Y:'M '+x+' '+y+' C '+(x+(X-x)*.6)+' '+y+' '+(X-(X-x)*.6)+' '+Y+' '+X+' '+Y
+ let labelX=(x+X)/2,labelY=reverse?y+85:(y+Y)/2
+ if(b.type==='loop'&&a.type!=='loop'){
+   const sourceX=a.x+a.width/2,sourceY=a.y+a.height,targetX=b.x+b.width,targetY=b.y+b.height/2
+   const sign=targetX<sourceX?-1:1,radius=Math.min(16,Math.abs(targetX-sourceX)/2,Math.abs(targetY-sourceY)/2)
+   const down=targetY>=sourceY?1:-1
+   path='M '+sourceX+' '+sourceY+' V '+(targetY-down*radius)+' Q '+sourceX+' '+targetY+' '+(sourceX+sign*radius)+' '+targetY+' H '+targetX
+   labelX=sourceX;labelY=(sourceY+targetY)/2
+ }else if(a.type==='loop'){
+   const sourceX=a.x,sourceY=a.y+a.height/2,targetX=b.x+b.width/2,targetY=b.y+b.height
+   const sign=targetX<sourceX?-1:1,down=targetY>=sourceY?1:-1,radius=Math.min(16,Math.abs(targetX-sourceX)/2,Math.abs(targetY-sourceY)/2)
+   path='M '+sourceX+' '+sourceY+' H '+(targetX-sign*radius)+' Q '+targetX+' '+sourceY+' '+targetX+' '+(sourceY+down*radius)+' V '+targetY
+   labelX=targetX;labelY=(sourceY+targetY)/2
+ }
+ const returning=a.type==='loop'||b.type==='loop';
+ wires.insertAdjacentHTML('beforeend','<path class="wire'+(returning?' returnWire':'')+'" d="'+path+'" fill="none"/><path class=hit data-edge="'+esc(e.id)+'" d="'+path+'" fill="none" stroke="transparent" stroke-width="16"/>')
+ tags.insertAdjacentHTML('beforeend','<button class="tag '+(returning?'loop':'')+'" data-edge="'+esc(e.id)+'" style="height:auto;left:' +labelX+'px;top:'+labelY+'px">'+esc(friendlyRule(e))+'</button>')}
+}
+function point(e){let r=view.getBoundingClientRect();return {x:(e.clientX-r.x+view.scrollLeft-pan.x)/(zoom*layoutScale.x),y:(e.clientY-r.y+view.scrollTop-pan.y)/(zoom*layoutScale.y)}}
+function add(type,p){let n=node(key(),type,titles[type]||type+' Agent',p.x,p.y);graph.nodes.push(n);save();draw();editNode(n)}
+document.onpointerdown=e=>{
+ if(drag||!e.isPrimary||dlg.open||(e.target.closest('button,[data-edge]')&&!e.target.closest('[data-kind]')))return
+ let chip=e.target.closest('[data-kind]'),card=e.target.closest('.node')
+ if(!chip&&!view.contains(e.target))return
+ if(running&&(chip||card))return
+ const capture=chip||view;
+ drag={pointerId:e.pointerId,capture,chip:chip?.dataset.kind,n:card&&find(card.dataset.id),wire:e.target.closest('.out'),sx:e.clientX,sy:e.clientY}
+ if(drag.n)drag.origin={x:drag.n.x,y:drag.n.y}
+ if(!chip&&!card)view.classList.add('panning');
+ capture.setPointerCapture(e.pointerId);
+ e.preventDefault()
+}
+document.onpointermove=e=>{
+ if(drag?.pointerId!==e.pointerId)return
+ let dx=e.clientX-drag.sx,dy=e.clientY-drag.sy,p=point(e)
+ if(!drag.moved){
+   if(Math.hypot(dx,dy)<4)return;
+   absorbCanvasScroll();drag.pan={...pan};drag.moved=true;
+ }
+ if(drag.chip){
+   let floating=$('#float');
+   if(!floating){
+     const chip=drag.capture;
+     floating=document.createElement('div');floating.id='float';floating.className='chip';
+     floating.setAttribute('aria-hidden','true');
+     for(const part of chip.children)floating.append(part.cloneNode(true));
+     document.body.append(floating);
+   }
+   Object.assign(floating.style,{left:e.clientX+4+'px',top:e.clientY+4+'px'});
+ }
+ else if(drag.wire){$('#draft')?.remove();const box=canvasBox(drag.n);wires.insertAdjacentHTML('beforeend','<path id=draft fill="none" stroke-dasharray="4 4" d="M '+(box.x+box.width)+' '+(box.y+box.height/2)+' L '+p.x*layoutScale.x+' '+p.y*layoutScale.y+'"/>')}
+ else if(drag.n){drag.n.x=drag.origin.x+dx/(zoom*layoutScale.x);drag.n.y=drag.origin.y+dy/(zoom*layoutScale.y);draw()}
+ else{pan={x:drag.pan.x+dx,y:drag.pan.y+dy};transform()}
+}
+function clearDrag(){drag=null;view.classList.remove('panning');$('#draft')?.remove();$('#float')?.remove()}
+document.onpointerup=e=>{if(drag?.pointerId!==e.pointerId)return;let d=drag;clearDrag()
+ if(d.chip){const hit=document.elementFromPoint(e.clientX,e.clientY);if(!d.moved||view.contains(hit)||$('#stepList').contains(hit))paletteAction(d.chip,point(e),hit)}
+ else if(d.wire){let target=document.elementFromPoint(e.clientX,e.clientY)?.closest('.node');if(target)connectNodes(d.n,find(target.dataset.id))}
+ else if(d.n){if(d.moved)save();else editNode(d.n)}}
+document.onpointercancel=e=>{if(drag?.pointerId===e.pointerId)clearDrag()};
+document.addEventListener('lostpointercapture',e=>{if(drag?.pointerId===e.pointerId&&drag.capture===e.target)clearDrag()});
+view.onclick=e=>{let hit=e.target.closest('[data-edge]');if(hit&&!running)editEdge(graph.edges.find(x=>x.id===hit.dataset.edge))}
+view.onwheel=e=>{e.preventDefault();scaleBy(e.deltaY<0?1.08:.93)}
+const field=(name,title,value,type='text')=>'<label>'+title+'<input name="'+name+'" type="'+type+'" value="'+esc(value)+'"></label>'
+const area=(name,title,value)=>'<label>'+title+'<textarea name="'+name+'">'+esc(value)+'</textarea></label>'
+const select=(name,title,choices,value)=>'<label>'+title+'<select name="'+name+'">'+Object.entries(choices).map(([k,v])=>'<option value="'+k+'" '+(k===value?'selected':'')+'>'+esc(v)+'</option>').join('')+'</select></label>'
+function form(title,body,onSave,onDelete){
+ dlg.scrollTop=0;
+ dlg.innerHTML='<form><div class=flex><h2 class=grow>'+title+'</h2><button type=button class=round aria-label="关闭" onclick="dlg.close()">'+I.x+'</button></div>'+body+'<footer>'+(onDelete?'<button type=button id=del>'+I['trash-2']+'删除</button>':'')+'<span class=grow></span><button class=dark>保存</button></footer></form>';
+ if(!dlg.open)dlg.showModal();
+ const finish=()=>{dlg.close();save();shell();draw()};
+ dlg.querySelector('form').onsubmit=e=>{
+  e.preventDefault();
+  if(onSave(Object.fromEntries(new FormData(e.target)))!==false)finish();
+ };
+ if(onDelete)$('#del').onclick=()=>{
+  const undo=structuredClone(graph),previous={nodes:[...graph.nodes],edges:[...graph.edges]};
+  if(!guardedEdit(onDelete,()=>Object.assign(graph,previous)))return;
+  previousDesigns.push(undo);finish();
+ };
+}
