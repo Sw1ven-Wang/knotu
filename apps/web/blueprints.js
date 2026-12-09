@@ -95,4 +95,5 @@ function activateDesign(flow){
   storeDesign(flow);navigateToDesign(flow);
 }
 graph??=createCliDesign();
+graph.uid??=key();
 save();
