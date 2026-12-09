@@ -80,19 +80,6 @@ export class Engine {
 
   capabilities() { return Object.fromEntries(cliIds.map(id=>[id,cliCapabilities(id)])); }
 
-  async environmentSlot<T>(fn:()=>Promise<T>,signal:AbortSignal):Promise<T>{
-    while(this.active.size>=this.maxCli){
-      signal.throwIfAborted();
-      if(this.closed)throw Error('服务正在关闭。');
-      await new Promise(resolve=>setTimeout(resolve,20));
-    }
-    signal.throwIfAborted();
-    if(this.closed)throw Error('服务正在关闭。');
-    return new Promise<T>((resolve,reject)=>{
-      this.track('check:'+randomUUID(),async()=>resolve(await fn()),reject);
-    });
-  }
-
   deepResults(){
     return Object.fromEntries(this.store.db.prepare('SELECT cli,result FROM environment_deep').all()
       .map(row=>[String(row.cli),JSON.parse(String(row.result)) as DeepResult]));

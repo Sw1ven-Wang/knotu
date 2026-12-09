@@ -1,0 +1,110 @@
+import { git, head } from '../src/worktrees.js';
+import { once } from 'node:events';
+import { writeFile, mkdtemp, rm } from 'node:fs/promises';
+import { request } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, beforeEach, expect, vi } from 'vitest';
+import { WebSocket } from 'ws';
+import type { AgentNode, Cli, Edge, Graph, Node } from '@weave/core';
+import { startServer } from '../src/server.js';
+
+export let app: Awaited<ReturnType<typeof startServer>>;
+export let directory: string;
+export let socket: WebSocket | undefined;
+export let messages: Record<string, any>[];
+
+beforeEach(async () => {
+  directory = await mkdtemp(join(tmpdir(), 'weave-test-'));
+  const fake = fileURLToPath(new URL('./fixtures/fake-cli.mjs', import.meta.url));
+  if(process.platform==='linux'){
+    vi.stubEnv('PATH', directory+':'+process.env.PATH);
+    for(const binary of ['bwrap','socat'])await writeFile(join(directory,binary),'#!/bin/sh\nexit 0\n',{mode:0o700});
+  }
+  vi.stubEnv('WEAVE_TEST_CLI_CODEX', fake);
+  vi.stubEnv('WEAVE_TEST_CLI_CLAUDE', fake);
+  vi.stubEnv('WEAVE_TEST_CLI_ANTIGRAVITY', fake);
+  app = await startServer({ workspace: directory, database: join(directory, 'weave.sqlite'), port: 0 });
+  messages = [];
+});
+afterEach(async () => {
+  socket?.terminate();socket=undefined;
+  const worktreeRoot=app?.engine.worktrees.root;
+  await app?.close();
+  if(worktreeRoot)await rm(worktreeRoot,{recursive:true,force:true});
+  vi.unstubAllEnvs();
+  await rm(directory, { recursive: true, force: true });
+});
+
+export async function api(path: string, method = 'GET', data?: unknown, expected = 200) {
+  const response = await fetch(app.url + 'api/' + path, {
+    method, headers: { Origin: new URL(app.url).origin, Authorization: 'Bearer ' + app.token,
+      ...(data === undefined ? {} : { 'Content-Type': 'application/json' }) },
+    body: data === undefined ? undefined : JSON.stringify(data),
+  });
+  const result = await response.json();
+  expect(response.status, JSON.stringify(result)).toBe(expected);
+  return result;
+}
+export async function connect() {
+  socket = new WebSocket(app.url.replace('http', 'ws') + 'api/events', ['weave', 'token.' + app.token], { origin: new URL(app.url).origin });
+  socket.on('message', packet => messages.push(JSON.parse(packet.toString())));
+  await once(socket, 'open');
+}
+export function event(predicate: (event: Record<string, any>) => boolean) {
+  return vi.waitFor(() => {
+    const item = messages.find(predicate);
+    expect(item).toBeDefined();
+    return item!;
+  }, { timeout: 8000, interval: 20 });
+}
+export function rawStatus(headers: Record<string, string>) {
+  return new Promise<number>((resolve, reject) => {
+    const req = request(app.url + 'api/status', { headers }, response => { response.resume(); resolve(response.statusCode!); });
+    req.on('error', reject);req.end();
+  });
+}
+
+export const start: Node = { id: 'start', name: '开始', type: 'start' };
+export const end: Node = { id: 'end', name: '交付', type: 'end' };
+export const link = (from: string, to: string, options: Partial<Edge> = {}): Edge => ({ id: from + '-' + to, from, to, op: 'always', ...options });
+export const agent = (id: string, cli: Cli, options: Partial<AgentNode> = {}): AgentNode =>
+  ({ id, name: id, type: 'agent', cli, prompt: '[node=' + id + ']', fields: [{ name: 'result', type: 'string' }], ...options });
+export function graph(name: string, nodes: Node[], edges: Edge[]): Graph {
+  return { name, goal: '完成目标', nodes, edges, material: '', limit: 40, dispatch: 'pipeline' };
+}
+export function linear(name: string, ...agents: AgentNode[]) {
+  const nodes = [{...start}, ...agents, {...end}];
+  return graph(name, nodes, nodes.slice(1).map((node, index) => link(nodes[index].id, node.id)));
+}
+export function tool(name:string, args:Record<string,unknown>) {
+  return '[tool='+Buffer.from(JSON.stringify({name,...args})).toString('base64url')+']';
+}
+export const channel=(from:string,to:string,kinds:('delegate'|'message')[]=['delegate'],maxCalls=3)=>
+  ({id:from+'-'+to,from,to,kinds,maxCalls});
+export async function launch(design:Graph) {
+  const saved=await api('workflows','POST',{graph:design},201);
+  return api('workflows/'+saved.id+'/runs','POST',undefined,201);
+}
+export async function runStatus(id:string,status:string) {
+  return vi.waitFor(async()=>{
+    const run=await api('runs/'+id);
+    expect(run.status,JSON.stringify(run.records)).toBe(status);
+    return run;
+  },{timeout:11000,interval:40});
+}
+
+export async function initArtifactRepo() {
+  git(directory,['init','-b','main']);
+  git(directory,['config','user.name','Test']);
+  git(directory,['config','user.email','test@localhost']);
+  await writeFile(join(directory,'.gitignore'),'weave.sqlite*\n.fake-sessions/\nbwrap\nsocat\n');
+  await writeFile(join(directory,'common.txt'),'base\n');
+  git(directory,['add','.']);
+  git(directory,['-c','user.name=Test','-c','user.email=test@localhost','commit','-m','base']);
+  vi.stubEnv('FAKE_CLI_SESSION_ROOT',directory);
+  return head(directory);
+}
+
+export function replaceApp(server:typeof app){app=server;}

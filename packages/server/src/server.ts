@@ -98,7 +98,7 @@ export async function startServer(options: ServerOptions) {
     }
   }, providers, turnFiles, options.timeoutOverride, databasePath(workspace)+'.work');
   const environment=new Environment(workspace,dirname(database===':memory:'?databasePath(workspace):resolve(database)),providers,maxCli,
-    options.environmentTimeout,(fn,signal)=>engine.environmentSlot(fn,signal));
+    options.environmentTimeout);
   let port = options.port ?? 4777, closing = false, ready = false;
 
   async function api(request: IncomingMessage, response: ServerResponse, pathname: string) {

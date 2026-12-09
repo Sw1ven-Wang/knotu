@@ -11,7 +11,7 @@ import { claudeSandbox, cliIds, commands, resolveCommand } from './runner.js';
 import { providerForCli, Providers } from './providers.js';
 
 export type CheckStatus='ok'|'warn'|'fail'|'skip';
-export type Check={id:string;label:string;status:CheckStatus;summary:string;detail?:string;fix?:{text:string;command?:string};durationMs:number};
+export type Check={id:string;label:string;status:CheckStatus;summary:string;detail?:string;condition?:'head-missing';fix?:{text:string;command?:string};durationMs:number};
 type Answer=Omit<Check,'id'|'label'|'durationMs'>;
 type Probe={id:string;label:string;run:(signal:AbortSignal)=>Promise<Answer>|Answer};
 export type CheckEvent={type:'begin';checks:Pick<Check,'id'|'label'>[]}|{type:'check';check:Check}|{type:'end';checkedAt:string};
@@ -85,13 +85,12 @@ export class Environment {
   private epoch=0;
   private slots=0;
   private waiting:(()=>void)[]=[];
-  constructor(private workspace:string,private state:string,private providers:Providers,private maxCli:number,private timeoutMs=8000,
-    private reserve?:<T>(fn:()=>Promise<T>,signal:AbortSignal)=>Promise<T>){}
+  constructor(private workspace:string,private state:string,private providers:Providers,private maxCli:number,private timeoutMs=8000){}
   invalidate(){this.cached=undefined;this.epoch++;}
   private async child<T>(fn:()=>Promise<T>,signal:AbortSignal){
-    if(this.slots>=Math.min(2,this.maxCli))await new Promise<void>(resolve=>this.waiting.push(resolve));
+    if(this.slots>=2)await new Promise<void>(resolve=>this.waiting.push(resolve));
     else this.slots++;
-    try{signal.throwIfAborted();return await (this.reserve?this.reserve(fn,signal):fn());}
+    try{signal.throwIfAborted();return await fn();}
     finally{const next=this.waiting.shift();if(next)next();else this.slots--;}
   }
 
@@ -140,7 +139,7 @@ export class Environment {
         const args=['rev-parse','--verify','HEAD^{commit}'],result=await git(args,signal);
         const hash=result.stdout.trim();
         return result.code===0&&/^[0-9a-f]{40,64}$/.test(hash)?ok('HEAD '+hash.slice(0,12),invocation(['git',...args],result)+'\n'+hash):
-          warn('没有可用的 HEAD，隔离运行需要一个基准提交。',{text:'确认项目是 Git 仓库且已有提交。'},invocation(['git',...args],result));
+          ({...warn('没有可用的 HEAD，隔离运行需要一个基准提交。',{text:'确认项目是 Git 仓库且已有提交。'},invocation(['git',...args],result)),condition:'head-missing'});
       }},
       {id:'host.clean',label:'工作树状态',run:async signal=>{
         const args=['status','--porcelain=v1','--untracked-files=normal','--ignore-submodules=all'],result=await git(args,signal);
@@ -223,9 +222,9 @@ export class Environment {
           const started=performance.now(), controller=new AbortController();
           let timer:ReturnType<typeof setTimeout>|undefined;
           const answer=await Promise.race([
-            Promise.resolve().then(()=>run(controller.signal)).catch(()=>fail('本机检查未能完成。')),
+            Promise.resolve().then(()=>run(controller.signal)).catch(()=>warn('检测未完成，可重试。')),
             new Promise<Answer>(resolve=>{timer=setTimeout(()=>{
-              resolve(fail('检测超时。',{text:'检查项目电脑是否繁忙，稍后重新检测。'}));
+              resolve(warn('检测未完成，可重试。',{text:'检查项目电脑是否繁忙，稍后重新检测。'},'检测命令或排队超过时限。'));
               controller.abort();
             },this.timeoutMs);}),
           ]);
@@ -271,7 +270,9 @@ export class Environment {
         else for(const key of ['key','reach','auth'])add(byId.get('provider.'+profile.id+'.'+key),node.id,node.name);
       }else add(byId.get(node.cli+'.login'),node.id,node.name);
       if(node.workspace==='worktree'){
-        if(byId.get('host.head')?.status!=='ok')push('worktree','隔离工作区',fail('需要有 HEAD 的 Git 项目。'));
+        const head=byId.get('host.head');
+        if(head?.condition==='head-missing')push('worktree','隔离工作区',fail('需要有 HEAD 的 Git 项目。'));
+        else add(head,node.id,node.name);
         add(byId.get('host.tmp'),node.id,node.name);
       }
     }
