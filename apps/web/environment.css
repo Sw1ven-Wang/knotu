@@ -11,9 +11,9 @@
 .envIdentity code{display:block;overflow-wrap:anywhere;color:var(--sub);font-size:11px;white-space:pre-wrap}
 .envBadge{display:inline-flex;align-items:center;white-space:nowrap;gap:5px;font-size:12px;font-weight:650;border-radius:999px;
  padding:3px 8px;background:var(--chip);color:var(--sub);border:1px solid var(--line)}
-.envBadge b{font-size:14px;line-height:1}.envBadge[data-state=ok]{color:light-dark(#235e43,#a4dfb7)}
-.envBadge[data-state=warn]{color:light-dark(#75490a,#f0cb84)}
-.envBadge[data-state=fail]{color:light-dark(#952d43,#ffadc3)}
+.envBadge b{font-size:14px;line-height:1}.envBadge[data-state=ok]{color:#235e43}
+.envBadge[data-state=warn]{color:#75490a}
+.envBadge[data-state=fail]{color:#952d43}
 .envCheck{border-top:1px solid var(--line);padding:6px 0}
 .envCheck summary{cursor:pointer;list-style:none;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .envCheck summary::-webkit-details-marker{display:none}.envCheck summary::before{content:'▸';flex:none;color:var(--sub)}
@@ -26,12 +26,5 @@
 .envDeepActions span{font-size:12px}.envStages{padding:0;list-style:none;margin:4px 0}
 .envStages li{font-size:12px;display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:3px 0}
 @media(max-width:540px){.envCard{padding:10px}.envCheck summary>span:not(.envBadge){flex-basis:100%;padding-left:14px}}
-@media(prefers-color-scheme:dark){
- #dlg:has(.envView){
-  color-scheme:dark;--ink:#eef0f6;--sub:#b4bdd0;--paper:#202532;--quiet-fill:#292f3e;--card:#252a38;
-  --chip:#333a4c;--line:rgb(219 229 255 / 17%);--blue:#9bb4ea;--focus-edge:#abc5ff;
-  color:var(--ink);background:var(--paper);border-color:var(--line);
- }
- #dlg:has(.envView) button{background:var(--chip);color:var(--ink);border-color:var(--line)}
- #dlg:has(.envView) a{color:var(--blue)}
-}
+
+.envCheck>p{font-size:13px}

@@ -24,11 +24,12 @@ export function claudeSandbox(env:NodeJS.ProcessEnv=process.env, platform=proces
   if(platform==='linux'){
     const folders=(env.PATH??'').split(delimiter).filter(path=>isAbsolute(path));
     const missing=['bwrap','socat'].filter(name=>!folders.some(folder=>executable(join(folder,name))));
-    return {available:missing.length===0,missing,reason:missing.length?
-      'Claude 沙箱缺少 '+missing.join('、')+'。Debian/Ubuntu 可运行 apt install bubblewrap socat。也可显式选择无终端沙箱的工作区权限。':null};
+    const installCommand=missing.length?'sudo apt install '+missing.map(name=>name==='bwrap'?'bubblewrap':name).join(' '):undefined;
+    return {available:missing.length===0,missing,installCommand,reason:installCommand?
+      'Claude 沙箱缺少 '+missing.join('、')+'。Debian/Ubuntu 可运行 '+installCommand+'。也可显式选择无终端沙箱的工作区权限。':null};
   }
   const available=platform==='darwin'&&executable('/usr/bin/sandbox-exec');
-  return {available,missing:[],reason:available?null:'当前系统没有可用的 Claude 终端沙箱。可显式选择无终端沙箱的工作区权限。'};
+  return {available,missing:[],installCommand:undefined,reason:available?null:'当前系统没有可用的 Claude 终端沙箱。可显式选择无终端沙箱的工作区权限。'};
 }
 export const cliCapabilities = (cli: Cli) => ({ resume: true, mcp: cli !== 'antigravity', streamJson: true, providerOverride: cli !== 'antigravity', ...(cli==='claude'?{sandbox:claudeSandbox()}:{}) });
 const labels = { codex: 'Codex CLI', claude: 'Claude Code', antigravity: 'Antigravity' };

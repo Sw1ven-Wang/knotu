@@ -1,3 +1,5 @@
+import { runInNewContext } from 'node:vm';
+import { readFile } from 'node:fs/promises';
 import { git, head } from '../src/worktrees.js';
 import { writeFile } from 'node:fs/promises';
 import { createServer, request } from 'node:http';
@@ -22,7 +24,10 @@ test('free environment probes report known versions, sanitized login, missing sa
   expect(checks['codex.version'].status).toBe('ok');
   expect(checks['claude.version'].status).toBe('warn');
   expect(checks['codex.login'].summary).toContain('ChatGPT');
-  expect(checks['claude.login'].status).toBe('ok');
+  expect(checks['claude.login']).toMatchObject({status:'ok',summary:'已登录（Claude 账号 · Pro 订阅）。'});
+  expect(checks['codex.permission.workspace-write-no-shell'].status).toBe('na');
+  expect(checks['antigravity.provider'].status).toBe('na');
+  expect(JSON.stringify(initial)).not.toContain('fixture-private');
   expect(checks['antigravity.login'].status).toBe('skip');
   expect(checks['claude.permission.workspace-write'].status).toBe('fail');
   expect(checks['claude.permission.workspace-write-no-shell'].status).toBe('ok');
@@ -149,7 +154,7 @@ test('preflight ties missing Git and incompatible provider to the configured nod
   const result=await api('workflows/'+flow.id+'/preflight','POST');
   expect(result.blocked).toBe(true);
   expect(result.issues).toEqual(expect.arrayContaining([
-    expect.objectContaining({id:'a.worktree',nodeId:'a',status:'fail'}),
+    expect.objectContaining({id:'a.worktree',nodeId:'a',status:'fail',fix:{text:expect.stringContaining('共享项目目录')}}),
     expect.objectContaining({id:'b.profile',nodeId:'b',status:'fail'}),
   ]));
 },15000);
@@ -240,3 +245,26 @@ test.skipIf(proxyNodeMajor===24&&proxyNodeMinor<5)('uses a scoped HTTP proxy and
     }
   }
 },15000);
+
+test.skipIf(process.platform!=='linux')('names just the missing Claude dependency in summary and suggested command',async()=>{
+  // Use only the bwrap test shim and the fake CLI entry points.
+  const path=join(directory,'sandbox-path');
+  const {mkdir}=await import('node:fs/promises');
+  await mkdir(path);
+  await writeFile(join(path,'bwrap'),'#!/bin/sh\nexit 0\n',{mode:0o700});
+  vi.stubEnv('PATH',path);
+  const check=checkMap(await api('environment'))['claude.permission.workspace-write'];
+  expect(check).toMatchObject({status:'fail',summary:'Claude 终端沙箱缺少 socat。',fix:{command:'sudo apt install socat'}});
+});
+
+test('summarizes only operational checks and explains alternative provider login',async()=>{
+  const code=await readFile(new URL('../../../apps/web/agent-connections.js',import.meta.url),'utf8');
+  const status=runInNewContext(code+'\nenvironmentCardStatus') as (checks:{id:string;status:string}[])=>{status:string;label:string};
+  const checklist=[{id:'codex.install',status:'ok'},{id:'codex.login',status:'ok'},
+    {id:'codex.version',status:'warn'},{id:'codex.permission.read-only',status:'ok'},
+    {id:'codex.permission.workspace-write-no-shell',status:'na'},{id:'codex.tools',status:'ok'}];
+  expect(status(checklist)).toEqual({status:'ok',label:'可用'});
+  expect(status([...checklist,{id:'codex.permission.workspace-write',status:'fail'}])).toEqual({status:'warn',label:'部分可用'});
+  checklist[1]={id:'codex.login',status:'fail'};
+  expect(status(checklist)).toEqual({status:'warn',label:'未登录（可改用提供方配置）'});
+});

@@ -12,7 +12,7 @@ import { cliEnvironment, redactSecrets } from './cli-environment.js';
 import { claudeSandbox, cliIds, commands, resolveCommand } from './runner.js';
 import { providerForCli, Providers } from './providers.js';
 
-export type CheckStatus='ok'|'warn'|'fail'|'skip';
+export type CheckStatus='ok'|'warn'|'fail'|'skip'|'na';
 export type Check={id:string;label:string;status:CheckStatus;summary:string;detail?:string;condition?:'head-missing';fix?:{text:string;command?:string};durationMs:number};
 type Answer=Omit<Check,'id'|'label'|'durationMs'>;
 type Probe={id:string;label:string;run:(signal:AbortSignal)=>Promise<Answer>|Answer};
@@ -25,6 +25,7 @@ const ok=(summary:string,detail?:string):Answer=>({status:'ok',summary,detail});
 const warn=(summary:string,fix?:Check['fix'],detail?:string):Answer=>({status:'warn',summary,fix,detail});
 const fail=(summary:string,fix?:Check['fix'],detail?:string):Answer=>({status:'fail',summary,fix,detail});
 const skip=(summary:string):Answer=>({status:'skip',summary});
+const na=(summary:string):Answer=>({status:'na',summary});
 const gib=1024**3;
 const within=(root:string,path:string)=>{
   const tail=relative(root,path);
@@ -33,13 +34,14 @@ const within=(root:string,path:string)=>{
 export const isTemporaryWorkspace=(path:string)=>within(tmpdir(),path)||(process.platform!=='win32'&&within('/tmp',path));
 
 export function checkPermission(cli:Cli,permission:Permission):Answer {
-  if(permission==='workspace-write-no-shell'&&cli!=='claude')return skip('仅 Claude Code 支持此权限档。');
+  if(permission==='workspace-write-no-shell'&&cli!=='claude')return na('仅 Claude Code 支持此权限档。');
   if(permission==='workspace-write'&&cli==='claude'){
     const sandbox=claudeSandbox();
     if(!sandbox.available){
-      const missing=sandbox.missing??[];
-      const command=process.platform==='linux'&&missing.length?'sudo apt install '+missing.map(name=>name==='bwrap'?'bubblewrap':name).join(' '):undefined;
-      return fail(sandbox.reason??'宿主机没有可用的终端沙箱。',{text:command?'在 Debian 或 Ubuntu 安装缺失依赖，或选择无终端沙箱权限。':'请选择无终端沙箱的工作区权限。',command},
+      const {missing,installCommand:command}=sandbox;
+      const summary=missing.length?'Claude 终端沙箱缺少 '+missing.join('、')+'。':
+        sandbox.reason??'宿主机没有可用的终端沙箱。';
+      return fail(summary,{text:command?'在 Debian 或 Ubuntu 安装缺失依赖，或选择无终端沙箱权限。':'请选择无终端沙箱的工作区权限。',command},
         missing.length?'PATH 未找到 '+missing.join('、'):undefined);
     }
   }
@@ -68,8 +70,11 @@ function login(cli:Cli,result:CommandResult):Answer{
     try{
       const status=JSON.parse(result.stdout);
       if(status.loggedIn===true&&result.code===0){
-        const method:Record<string,string>={claudeai:'Claude 账号',oauth:'OAuth',api_key:'API 密钥',bedrock:'Amazon Bedrock',vertex:'Google Vertex'};
-        return ok('已登录（'+(method[String(status.authMethod)]??'本机认证')+'）。',detail);
+        const method:Record<string,string>={'claude.ai':'Claude 账号',claudeai:'Claude 账号',oauth:'OAuth',api_key:'API 密钥',bedrock:'Amazon Bedrock',vertex:'Google Vertex'};
+        const subscriptions=new Map([['pro','Pro'],['max','Max'],['team','Team'],['enterprise','Enterprise'],['free','Free']]);
+        const subscription=subscriptions.get(String(status.subscriptionType).toLowerCase());
+        const name=Object.hasOwn(method,String(status.authMethod))?method[String(status.authMethod)]:'本机认证';
+        return ok('已登录（'+name+(subscription?' · '+subscription+' 订阅':'')+'）。',detail);
       }
       if(status.loggedIn===false)return fail('Claude Code 尚未登录。',{text:'登录后重新检测。',command:'claude auth login'},detail);
     }catch{ /* Unknown CLI response. */ }
@@ -192,7 +197,7 @@ export class Environment {
       for(const [permission,label] of Object.entries(permissions))add('permission.'+permission,label,()=>argv?checkPermission(cli,permission as Permission):skip('安装后可检查权限档。'));
       add('tools','Weave 工具接入',()=>ok(cli==='antigravity'?'获准的回合命令，或最终 JSON 交付。':'MCP 接入 weave_submit、委托与消息。'));
       add('resume','会话续接',()=>ok('支持通过会话 ID 续接。'));
-      add('provider','提供方配置',()=>cli==='antigravity'?skip('使用 Antigravity 本机登录，无自定义提供方。'):ok(cli==='codex'?'支持 OpenAI Responses 兼容配置。':'支持 Anthropic 兼容配置。'));
+      add('provider','提供方配置',()=>cli==='antigravity'?na('使用 Antigravity 本机登录，无自定义提供方。'):ok(cli==='codex'?'支持 OpenAI Responses 兼容配置。':'支持 Anthropic 兼容配置。'));
     }
     for(const profile of configs){
       const config=profiles.get(profile.id);
@@ -298,7 +303,9 @@ export class Environment {
       }else add(byId.get(node.cli+'.login'),node.id,node.name);
       if(node.workspace==='worktree'){
         const head=byId.get('host.head');
-        if(head?.condition==='head-missing')push('worktree','隔离工作区',fail('需要有 HEAD 的 Git 项目。'));
+        if(head?.condition==='head-missing')push('worktree','隔离工作区',fail('需要有 HEAD 的 Git 项目。',{
+          text:'先在 Git 仓库提交一次，或把此节点的执行工作区改为共享项目目录。',
+        }));
         else add(head,node.id,node.name);
         add(byId.get('host.tmp'),node.id,node.name);
       }

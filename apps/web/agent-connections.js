@@ -1,5 +1,5 @@
 const environmentStates={
- ok:['✓','通过'],warn:['▲','注意'],fail:['×','不可用'],skip:['–','未检查'],pending:['…','检测中']
+ ok:['✓','通过'],warn:['▲','注意'],fail:['×','不可用'],skip:['–','未检查'],na:['–','不适用'],pending:['…','检测中']
 };
 const envBadge=(status,label)=>'<span class="envBadge" data-state="'+status+'"><b aria-hidden="true">'+
  environmentStates[status][0]+'</b> '+esc(label??environmentStates[status][1])+'</span>';
@@ -42,6 +42,16 @@ function deepMarkup(result){
    '<li>'+envBadge(stage.status)+'<b>'+esc(stage.label)+'</b><span>'+esc(stage.summary)+'</span></li>').join('')+'</ol>'+
   (result.status==='running'?'':'<small class="envMeta">用时 '+(result.durationMs/1000).toFixed(1)+' 秒</small>');
 }
+function environmentCardStatus(checks){
+ const install=checks.find(check=>check.id.endsWith('.install'));
+ const login=checks.find(check=>check.id.endsWith('.login'));
+ const keyChecks=checks.filter(check=>/\.(?:install|login|tools)$|\.permission\./.test(check.id));
+ if(install?.status==='fail')return {status:'fail',label:'未安装'};
+ if(login?.status==='fail')return {status:'warn',label:'未登录（可改用提供方配置）'};
+ if(!install||keyChecks.some(check=>!check.status))return {status:'pending',label:'检测中'};
+ if(keyChecks.some(check=>['warn','fail'].includes(check.status)))return {status:'warn',label:'部分可用'};
+ return {status:'ok',label:'可用'};
+}
 function openEnvironment(){
  const identities=Object.entries(cliTools).map(([id,tool])=>
   '<section class="envCard" data-env-group="'+id+'"><header class="envCardHead">'+roleBadge(cliBadge(id))+
@@ -70,13 +80,9 @@ function openEnvironment(){
  function paintSummary(){
   const counts={ok:0,warn:0,fail:0};let pending=0;
   for(const group of groups){
-   const data=items(group), install=checklist.get(group+'.install'), login=checklist.get(group+'.login');
-   const waiting=!data.length||data.some(item=>!item.status);
-   const missing=install?.status==='fail', disabled=login?.status==='fail';
-   const status=missing||disabled?'fail':waiting?'pending':data.some(item=>['warn','fail'].includes(item.status))?'warn':'ok';
-   const entry=card(group);
-   const statusText=missing?'未安装':disabled?'不可用':status==='ok'?'可用':status==='warn'?'部分可用':undefined;
-   const badge=envBadge(status,statusText);
+   const data=items(group), install=checklist.get(group+'.install');
+   const {status,label}=environmentCardStatus(data), missing=install?.status==='fail';
+   const entry=card(group),badge=envBadge(status,label);
    entry.querySelector('[data-env-state]').innerHTML=badge;
    shortcuts.querySelector('[data-env-jump="'+group+'"]').innerHTML=esc(cliTools[group].title)+badge;
    entry.querySelector('[data-env-version]').textContent=checklist.get(group+'.version')?.summary??cliTools[group].command;

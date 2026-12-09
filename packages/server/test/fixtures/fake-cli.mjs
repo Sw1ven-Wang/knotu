@@ -18,7 +18,7 @@ if(args.length===1&&args[0]==='--version'){
 if(args.join(' ')==='login status'||args.join(' ')==='auth status'){
  const signedIn=process.env.FAKE_PROBE_UNSIGNED!=='1';
  console.log(args[0]==='login'?(signedIn?'Logged in using ChatGPT':'Not logged in')+' '+(process.env.FAKE_STATUS_SECRET??''):
-  JSON.stringify({loggedIn:signedIn,authMethod:'claudeai',token:process.env.FAKE_STATUS_SECRET}));
+  JSON.stringify({loggedIn:signedIn,authMethod:'claude.ai',subscriptionType:'pro',email:'fixture-private@example.invalid',orgName:'fixture-private-org',token:process.env.FAKE_STATUS_SECRET}));
  process.exit(signedIn?0:1);
 }
 
