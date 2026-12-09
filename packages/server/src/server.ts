@@ -74,7 +74,7 @@ export async function startServer(options: ServerOptions) {
   if (!(await stat(workspace)).isDirectory()) throw Error('请选择存在的工作区目录。');
   const maxCli = options.maxCli ?? 2;
   if (!Number.isSafeInteger(maxCli) || maxCli < 1) throw Error('并发上限必须为正整数。');
-  const webRoot = resolve(options.webRoot ?? defaultWeb);
+  const webRoot = await realpath(resolve(options.webRoot ?? defaultWeb));
   const database = options.database ?? databasePath(workspace);
   const release = lockWorkspace(database);
   let store: Store, token: string;
@@ -163,7 +163,9 @@ export async function startServer(options: ServerOptions) {
       if (pathname.startsWith('/api/') && !target.startsWith('/api/')) throw new HttpError(403, 'API 路径无效。');
       if (pathname.startsWith('/api/')) return await api(request, response, pathname);
       if (!['GET', 'HEAD'].includes(request.method ?? '')) throw new HttpError(405, '方法不支持。');
-      const decoded = pathname === '/' ? '/index.html' : decodeURIComponent(pathname);
+      let decoded: string;
+      try { decoded = pathname === '/' ? '/index.html' : decodeURIComponent(pathname); }
+      catch { throw new HttpError(400, '请求路径编码无效。'); }
       const path = resolve(webRoot, '.' + decoded), type = contentTypes[extname(path)];
       if (!path.startsWith(webRoot + sep) || !type) throw new HttpError(404, '资源不存在。');
       const real = await realpath(path).catch(() => '');
