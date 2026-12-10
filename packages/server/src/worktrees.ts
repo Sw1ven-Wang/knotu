@@ -181,9 +181,6 @@ export class Worktrees {
     return join(this.root,persistent?'persistent':'runs',persistent?hash(row.workflow_id):row.id,hash(node.id));
   }
   get memberRoot(){return join(this.root,'members');}
-  hasMemberTrees(){
-    return Boolean(this.store.db.prepare('SELECT 1 FROM worktrees WHERE instr(path,?)=1 LIMIT 1').get(this.memberRoot+sep));
-  }
   private tree(path: string) {
     return this.store.db.prepare('SELECT * FROM worktrees WHERE path=?').get(path) as Tree|undefined;
   }

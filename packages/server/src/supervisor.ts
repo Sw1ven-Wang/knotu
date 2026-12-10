@@ -104,6 +104,10 @@ export class Supervisor {
       });
   }
 
+  requiresIsolation(teamId:string|null|undefined){
+    return Boolean(teamId&&this.policy(this.activation(teamId)).permissionCeiling==='workspace-write');
+  }
+
   private policy(team:Activation):TeamPolicy { return JSON.parse(team.policy_json) as TeamPolicy; }
 
   private budget(teamId:string) {
@@ -238,7 +242,7 @@ export class Supervisor {
         if (!policy.allowedClis.includes(cli as Cli)||!this.usable(cli as Cli)) return {error:'所选 CLI 未获团队允许、已停用或未安装。'};
         if (permission==='workspace-write'||workspace==='worktree'){
           if(!this.store.run(dispatch.run_id).base_sha)return {error:'独立工作区或可写成员需要本次运行有 Git 基线。'};
-          if(!memberIsolationCommand())return {error:memberIsolationIssue};
+          if(permission==='workspace-write'&&!memberIsolationCommand())return {error:memberIsolationIssue};
           if(permission==='workspace-write'&&cli==='claude'&&!probeBwrap()?.nested)return {error:'Claude 可写成员需要支持嵌套挂载命名空间。'};
         }
         const count=this.store.db.prepare(`SELECT count(*) AS total,

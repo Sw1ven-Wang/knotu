@@ -282,4 +282,10 @@ test.skipIf(process.platform!=='linux')('blocks dynamic writers when a static wo
   const saved=await save(design(''));
   const failure=await api('workflows/'+saved.id+'/runs','POST',undefined,422);
   expect(failure.error).toContain('Bubblewrap');
-},12000);
+  const readonly=linear('只读团队降级',agent('owner','codex',{permission:'read-only',
+    team:{...team,permissionCeiling:'read-only'},
+    prompt:'[node=owner] '+recruit('codex','[node=read]',{permission:'read-only',workspace:'worktree'}),
+  }));
+  const readable=await launch(readonly);
+  expect((await runStatus(readable.id,'done')).members).toMatchObject([{permission:'read-only',workspace:'worktree'}]);
+},16000);

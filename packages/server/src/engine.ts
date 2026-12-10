@@ -1354,7 +1354,7 @@ export class Engine {
     const outer=bubblewrap&&bubblewrap.outer;
     const nestedUnavailable=Boolean(outer&&claudeShell&&bubblewrap&&!bubblewrap.nested);
     const mountState=Boolean(outer&&node?.permission!=='full'&&(body.planning||member||this.staticIsolation)&&!nestedUnavailable);
-    if(member&&(!mountState&&(writableMember||isolated||this.worktrees.hasMemberTrees())))throw Error(memberIsolationIssue);
+    if(member&&!mountState&&(writableMember||this.supervisors.requiresIsolation(dispatch?.team_id)))throw Error(memberIsolationIssue);
     const fallbackCheck=node&&!member&&(!outer||nestedUnavailable)&&(gitProducer||overrideCwd)&&node.permission!=='read-only';
     const hostFingerprint=async()=>JSON.stringify(await Promise.all([
       head(this.workspace),git(this.workspace,['ls-files','--stage','-z']),
