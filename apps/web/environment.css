@@ -51,3 +51,7 @@
 .envSystemAlternatives>summary{color:var(--sub)}
 
 .envAuditTarget{overflow-wrap:anywhere}
+
+.envCard[hidden],.envJumpList [hidden],.envDisabled[hidden]{display:none}
+.envDisabled{padding:10px 12px;border:1px solid var(--line);border-radius:12px;color:var(--sub)}
+.envDisabledCard{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 0}

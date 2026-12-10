@@ -44,6 +44,10 @@ function friendlyRule(e){
   if(find(e.from)?.type==='loop')return '再做一轮';
   return e.op==='always'?'交接':rule(e);
 }
+function paintQuickRoles(){
+  if(!$('#quickRoles'))return;
+  $('#quickRoles').innerHTML='<small>执行工具</small>'+enabledCliEntries().map(([id,t])=>'<button class="paletteRole cliChip" data-kind="cli:'+id+'" title="拖动或添加 '+t.title+'" '+(running?'disabled':'')+'>'+roleBadge(cliBadge(id))+'<span>'+t.title+'</span></button>').join('');
+}
 function renderWorkspace(){
   $('.logo').innerHTML='<span class="appMark">'+I.layers+'</span><span>Weave</span>';
   $('#tabs').innerHTML='<button class="navTab current" onclick="closeAndDesign()">'+I.workflow+'工作台</button><button class="navTab" onclick="logs()">'+I.history+'运行记录</button>';
@@ -56,7 +60,7 @@ function renderWorkspace(){
   palette.innerHTML='<div class="canvasHeading"><div class="paneHeading">'+I.workflow+'协作流程</div>'+title+'</div><div class="canvasActions">'+toggle+'<button class="addStep" onclick="cliStepLibrary()" '+(running?'disabled':'')+'>'+I.plus+'添加步骤</button></div>';
   bottom.innerHTML='<button class="undo" title="撤销最近一次结构修改" aria-label="撤销最近一次结构修改" onclick="undoDesign()" '+(!previousDesigns.length||running?'disabled':'')+'>'+I['undo-2']+'</button><span class="footHint">'+(canvasMode==='map'?'拖空白处平移，点节点或连线编辑':'按步骤查看输入、交付和走向')+'</span><span class=grow></span><div class="zoomTools">'+btn('缩小','minus','scaleBy(.85)','round')+'<span id=percent></span>'+btn('放大','plus','scaleBy(1.18)','round')+'<button class="fitView" aria-label="适应画布" title="显示完整工作流" onclick="fit()">'+I.maximize+'<span>全图</span></button>'+'</div>';
   view.hidden=canvasMode!=='map';$('#stepList').hidden=canvasMode!=='list';$('.zoomTools').hidden=canvasMode!=='map';
-  $('#quickRoles').innerHTML='<small>执行工具</small>'+Object.entries(cliTools).map(([id,t])=>'<button class="paletteRole cliChip" data-kind="cli:'+id+'" title="拖动或添加 '+t.title+'" '+(running?'disabled':'')+'>'+roleBadge(cliBadge(id))+'<span>'+t.title+'</span></button>').join('');
+  paintQuickRoles();
   $('#statusLine').innerHTML='<button id=status onclick="logs()">'+I['circle-dot']+esc(message)+'</button>';
   if(typeof refreshRecovery==='function')refreshRecovery();
   transform();renderRunner();updateMobile();

@@ -71,7 +71,7 @@ function changePlanNode(flow,raw){
   }
   if(p.name!==undefined)n.name=planText(p.name,'步骤名称',100);
   if(kind==='agent'){
-    if(p.cli!==undefined)n.cli=planChoice(p.cli,Object.keys(cliTools),'执行工具');
+    if(p.cli!==undefined&&p.cli!==n.cli)n.cli=planChoice(p.cli,Object.keys(cliTools).filter(cli=>typeof enabledCliIds==='undefined'||enabledCliIds().includes(cli)),'执行工具');
     if(p.prompt!==undefined)n.prompt=planText(p.prompt,'本步任务',24000);
     if(p.fields!==undefined)n.fields=planFields(p.fields);
     if(p.inputs!==undefined)n.inputs=planFields(p.inputs,true);

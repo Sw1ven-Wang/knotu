@@ -77,7 +77,7 @@ async function showEnvironmentHistory(back){
 const envActionLabels={
  'refresh-cli-paths':'重新解析 CLI 路径','clear-expired-turns':'清理过期回合文件','reset-busy-sessions':'恢复空闲会话',
  'release-probe-slots':'释放超时检测槽位','release-orphan-writer-lock':'恢复工作区写入锁','collect-worktrees':'回收已结束的隔离工作区','fix-state-permissions':'修正状态权限',
- 'install-cli':'安装或升级 CLI','install-socat':'安装 socat','create-initial-commit':'创建初始提交',
+ 'enable-cli':'启用 CLI','install-cli':'安装 CLI','install-socat':'安装 socat','create-initial-commit':'创建初始提交',
  'use-shared-workspace':'改用共享项目目录','use-no-shell':'改用无终端沙箱权限','deep-check':'运行深度检测','confirm-process-exit':'确认残留进程已结束'
 };
 function envActions(root,{checks=()=>[],back,recheck}={}){
@@ -132,17 +132,50 @@ function openEnvironment({fresh=false,notice,focusCheck}={}){
  const identities=Object.entries(cliTools).map(([id,tool])=>
   '<section class="envCard" data-env-group="'+id+'"><div class="envCardHead">'+roleBadge(cliBadge(id))+
   '<div class="envIdentity"><h3>'+esc(tool.title)+'</h3><small data-env-version>'+esc(tool.command)+'</small><code data-env-path></code></div>'+
-  '<div data-env-state>'+envBadge('pending')+'</div></div><div data-env-items></div>'+
+  '<div data-env-state>'+envBadge('pending')+'</div><button type="button" data-env-disable="'+id+'">停用</button></div><div data-env-items></div>'+
   '<footer class="envDeep"><div data-env-deep></div><div class="envDeepActions">'+
   '<a data-env-doc class="fileLink" href="'+esc(tool.docs)+'" target="_blank" rel="noreferrer" hidden>安装说明</a>'+
   '<button type="button" data-env-probe="'+id+'" disabled>深度检测</button><span>会消耗一次模型调用</span></div></footer></section>').join('');
  openDialog('环境检测','<section id="environment" class="envView"><div class="envIntro"><div><p>查看本机 CLI、Git 工作区与提供方配置。</p>'+
-  '<small id="envTime" role="status">正在读取检测项…</small></div><button type="button" id="envRefresh">重新检测</button><button type="button" id="envHistoryOpen">修复记录</button></div>'+
+  '<small id="envTime" role="status">正在读取检测项…</small></div><button type="button" id="envRefresh">重新检测</button><button type="button" id="envHistoryOpen">修复记录</button><button type="button" id="envShowAll" aria-pressed="false">显示全部</button></div>'+
   '<div id="envAuto"></div>'+envRepairNotice(notice)+'<div id="envOverview" class="envOverview" role="status"></div><nav class="envJumpList" aria-label="跳到 CLI 检测卡片"></nav>'+identities+
   '<section class="envCard" data-env-group="host"><h3>主机与工作区</h3><div data-env-items></div></section>'+
-  '<section class="envCard" data-env-group="provider"><h3>提供方</h3><div data-env-items></div></section></section>');
+  '<section class="envCard" data-env-group="provider"><h3>提供方</h3><div data-env-items></div></section>'+
+  '<details id="envDisabled" class="envDisabled" hidden><summary></summary><div></div></details></section>');
  const root=$('#environment'),back=result=>openEnvironment({fresh:false,notice:result,focusCheck}),current=()=>root.isConnected&&dlg.open, checklist=new Map(), groups=Object.keys(cliTools);
- const shortcuts=root.querySelector('.envJumpList');
+ const shortcuts=root.querySelector('.envJumpList'),disabledGroup=root.querySelector('#envDisabled');
+ let enabled=new Set(enabledCliIds());
+ function paintEnabled(){
+  const disabled=groups.filter(cli=>!enabled.has(cli));
+  disabledGroup.hidden=!disabled.length;
+  disabledGroup.querySelector('summary').textContent='已停用的 CLI（'+disabled.length+'）';
+  disabledGroup.querySelector('div').innerHTML=disabled.map(cli=>'<div class="envDisabledCard"><span>'+esc(cliTools[cli].title)+' · 已停用</span>'+
+   '<button type="button" data-env-enable="'+cli+'">启用</button></div>').join('');
+  for(const cli of groups){
+   card(cli).hidden=!enabled.has(cli);
+   shortcuts.querySelector('[data-env-jump="'+cli+'"]').hidden=!enabled.has(cli);
+  }
+ }
+ async function toggleCli(cli,enabledState){
+  try{
+   const result=await cliApi('settings/clis','PUT',{cli,enabled:enabledState});
+   enabled=new Set(result.enabledClis);paintEnabled();
+   await inspectCliHost();
+   await scan(false);
+  }catch(error){root.querySelector('#envTime').textContent=error.message;}
+ }
+ root.addEventListener('click',event=>{
+  const button=event.target.closest('[data-env-enable],[data-env-disable]');
+  if(!button||scanning)return;
+  button.disabled=true;void toggleCli(button.dataset.envEnable??button.dataset.envDisable,Boolean(button.dataset.envEnable))
+   .finally(()=>{button.disabled=false;});
+ });
+ disabledGroup.ontoggle=()=>{
+  const button=root.querySelector('#envShowAll');
+  button.setAttribute('aria-pressed',String(disabledGroup.open));
+  button.textContent=disabledGroup.open?'仅显示已启用':'显示全部';
+ };
+ root.querySelector('#envShowAll').onclick=()=>{disabledGroup.open=!disabledGroup.open;if(disabledGroup.open)disabledGroup.scrollIntoView({block:'nearest'});};
  for(const group of groups){
   const button=document.createElement('button');
   button.type='button';button.dataset.envJump=group;
@@ -156,6 +189,7 @@ function openEnvironment({fresh=false,notice,focusCheck}={}){
  function paintSummary(){
   const counts={ok:0,warn:0,fail:0};let pending=0;
   for(const group of groups){
+   if(!enabled.has(group))continue;
    const data=items(group), install=checklist.get(group+'.install');
    const {status,label}=environmentCardStatus(data), missing=install?.status==='fail';
    const entry=card(group),badge=envBadge(status,label);
@@ -194,6 +228,7 @@ function openEnvironment({fresh=false,notice,focusCheck}={}){
    checklist.clear();for(const check of event.checks)checklist.set(check.id,check);
    paintChecks();
   }else if(event.type==='remedies'){
+   enabled=new Set(event.enabledClis);paintEnabled();
    checklist.clear();for(const check of event.checks)checklist.set(check.id,check);
    paintChecks();
    root.querySelector('#envAuto').innerHTML=envRepairSummary(event.repairs);
@@ -246,7 +281,7 @@ function openEnvironment({fresh=false,notice,focusCheck}={}){
  envActions(root,{checks:()=>checklist.values(),back,recheck:()=>scan(true)});
  root.querySelector('#envHistoryOpen').onclick=()=>showEnvironmentHistory(back);
  root.querySelector('#envRefresh').onclick=()=>scan(true);
- paintDeep();void scan(fresh);void watchDeep();
+ paintEnabled();paintDeep();void scan(fresh);void watchDeep();
 }
 
 let preflightBusy=false;

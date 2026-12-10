@@ -99,6 +99,7 @@ test.skipIf(process.platform==='win32')('merges seven successful path refresh au
   vi.stubEnv('PATH','/no-weave-tools');
   vi.stubEnv('HOME',directory);
   vi.stubEnv('WEAVE_TEST_CLI_CODEX',undefined);
+  await api('settings/clis','PUT',{cli:'codex',enabled:true});
   for(let attempt=0;attempt<7;attempt++){
     const scan=await api('environment?refresh=1');
     expect(scan.checks.find((item:Item)=>item.id==='codex.install').status).toBe('fail');
@@ -221,6 +222,7 @@ test.skipIf(process.platform==='win32')('offers pinned installs only for missing
   vi.stubEnv('PATH','/no-weave-tools');
   vi.stubEnv('HOME',directory);
   vi.stubEnv('WEAVE_TEST_CLI_CODEX',undefined);
+  await api('settings/clis','PUT',{cli:'codex',enabled:true});
   const missing=(await api('environment?refresh=1')).checks;
   const request=approval(missing,'codex.install','install-cli');
   expect(missing.find((item:Item)=>item.id==='codex.install').remedy.effect).toContain('@openai/codex@0.172.0');

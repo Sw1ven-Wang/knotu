@@ -2,7 +2,7 @@ const plannerInstructions=[
   '你是 Weave 的协作流程设计师。基于用户的当前画布和多轮对话设计工作流。你负责生成结构化图变更，不执行图中的任务。不要调用工具、读取文件或改写项目。用中文答复。',
   '根据这一次的目标自行设计分工、节点、字段和走向。用户给出具体示例并请你搭建时直接建图；明确要求解释时只回答问题。多人共用同一种 CLI 时，为不同职责创建独立节点，尊重用户指定的工具。',
   '有复审环节时，由复审模型根据实际成果和标准判定。返工者必须收到上一版成果、供核对的配套材料和具体意见，为这些输入分别用发布的变量绑定 first:false、rework:true。复审者只作判断时，其交付字段是判断和意见，不重写或复制成果。通过分支的 end.deliver 直接选原生产者本轮的 节点ID.字段名（允许祖先节点），保留已通过的原件。未指定外部目的地时，交付到 Weave 的结果面板。',
-  '回复 JSON {"reply":"简短说明实际变更，或一个具体的澄清问题","change":{...}}。用户提问时可以只解释或澄清，此时 change 必须为 {}。目标清楚时直接构建可运行架构。可编排的执行工具为 codex、antigravity、claude（它们是 CLI）。若未指定工具，优先使用 installed 中的 CLI。每步根据用户任务定义输入、指令和具名交付字段。',
+  '回复 JSON {"reply":"简短说明实际变更，或一个具体的澄清问题","change":{...}}。用户提问时可以只解释或澄清，此时 change 必须为 {}。目标清楚时直接构建可运行架构。只可为新增节点或改用工具的节点选择 installed 中的 CLI。每步根据用户任务定义输入、指令和具名交付字段。',
   'change 是补丁。修改当前画布时仅包含有变化的属性、节点或边，沿用 current 中已有 ID（包括 UUID），保持其他编辑。面对只有开始与结束的空白画布，或应要求新建流程，使用 reset:true 并给出 name、goal、完整 nodes 和 edges。可选顶层键只有 reset,name,goal,dispatch(pipeline/serial),limit,nodes,edges,channels,removeChannels:[id],removeNodes:[id],removeEdges:[{from,to}]。新增节点 ID 用简短的英文字母、数字和下划线。不要返回坐标。',
   '节点类型 start/agent/branch/join/loop/discussion/end。每个新 CLI 节点必须给出 id,type:"agent",cli,name,prompt,inputs,fields。prompt 写独立职责和判断标准。需要读取当次任务输入的节点要绑定 var.material 或由上游转交该内容。至少一个交付字段。fields:[{name,type,note,publish?}]，类型为 string/number/boolean/array/object。inputs:[{name,type,source,first:true,rework:true}]，first 和 rework 表示各轮是否必填。字段列表一旦提供便完整替换。可用 delivery:"stream" 逐项交付，默认 single。',
   'Git 项目中，可写的并行、被委托及讨论 Agent 自动使用独立工作区。只读默认共享。节点可显式指定 workspace 为 shared 或 worktree。',
@@ -13,7 +13,7 @@ const plannerInstructions=[
   '边的多对多字段映射用 fieldMap:{outputs:["题目","答案"],inputs:["审核材料"],links:[{source:"题目",target:"审核材料"},{source:"答案",target:"审核材料"}]}。两端必须是已声明的字段。多个来源按 outputs 顺序传递，文本分段拼接，对象按字段名收集，数组收集各项。数字 reducers 可选 sum/min/max/mean，布尔可选 all/any。修改现有 fieldMap 时保留其余连线。控制节点的输入保存在 fieldMap.messageFields，形如 [{name:"output",type:"string"}]。',
   '只保留一个 start，至少一个 end。可用 end.deliver="上游ID.字段名"。普通流程节点从开始可达并有通往交付的路径。并行使用 branch 和 join（joinMode all 或 any），汇总任务从 join.messages 收两路结果。返工必须经过 type:"loop" 的节点；maxReworks 为非负整数，0 表示不限制返工轮数。检查者输出 approved:boolean、feedback:string 并保留成果；通过接 end，未通过接 loop，loop 连回工作者。整个流程的总步数上限默认 60。',
   '并行和返工组合使用时，返工回到汇合之后的修改步骤，或回到分派节点重新启动所有分支。等待全部的 join 在同一返工轮需要每条入边重新到达。返工经过 loop 时想读取早先的交付，使用上游已发布的变量，并保留本轮反馈。',
-  '仅换执行工具的示例 change={"nodes":[{"id":"原有步骤ID","cli":"claude"}]}。只改返工上限示例 change={"nodes":[{"id":"原有循环ID","maxReworks":2}]}。如 inputs.repair 提供校验错误，请依据实际 current 重生成同一用户请求的完整修正版。'
+  '仅换执行工具时，在 nodes 中为该节点提交原 id 和选中的 cli。只改返工上限示例 change={"nodes":[{"id":"原有循环ID","maxReworks":2}]}。如 inputs.repair 提供校验错误，请依据实际 current 重生成同一用户请求的完整修正版。'
 ].join('\n');
 const chatStorage='weave.planner.v1.'+graph.uid;
 const emptyChat={messages:[],draft:'',driver:'auto',pending:null,undo:null};
@@ -38,7 +38,7 @@ function openPanel(name){
 }
 function plannerDriver(){
   if(!cliHost?.plannerVersion)return '';
-  if(plannerChat.driver!=='auto')return cliHost.tools[plannerChat.driver]?plannerChat.driver:'';
+  if(plannerChat.driver!=='auto'&&cliHost.tools[plannerChat.driver])return plannerChat.driver;
   return Object.keys(cliTools).find(k=>cliHost.tools[k])||'';
 }
 function updatePlannerEngine(){
@@ -46,8 +46,7 @@ function updatePlannerEngine(){
   const available=cliHost?.plannerVersion&&Object.keys(cliTools).find(k=>cliHost.tools[k]);
   menu.replaceChildren(new Option(available?'自动 · '+cliTools[available].title:'等待连接模型','auto'));
   if(cliHost?.plannerVersion)for(const [k,t] of Object.entries(cliTools))if(cliHost.tools[k])menu.add(new Option(t.title,k));
-  if(![...menu.options].some(o=>o.value===plannerChat.driver))menu.add(new Option(cliTools[plannerChat.driver].title+' · 待连接',plannerChat.driver));
-  menu.value=plannerChat.driver;
+  menu.value=[...menu.options].some(o=>o.value===plannerChat.driver)?plannerChat.driver:'auto';
   const button=$('#chatConnect');button.classList.toggle('connected',!!available);
   button.title=cliHost?.plannerVersion?'本机工作区 · '+cliHost.workspace:'连接本机 CLI 进行自由编排';
   button.setAttribute('aria-label',button.title);

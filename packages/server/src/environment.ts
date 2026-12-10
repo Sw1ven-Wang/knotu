@@ -127,9 +127,10 @@ export class Environment {
   private pending?:{promise:Promise<{checkedAt:string;checks:Check[]}>;listeners:Set<(event:CheckEvent)=>void>;events:CheckEvent[]};
   private epoch=0;
   private slots=0;
+  private enabledKey?:string;
   private readonly childStops=new Map<AbortController,number>();
   private waiting:(()=>void)[]=[];
-  constructor(private workspace:string,private state:string,private providers:Providers,private maxCli:number,private timeoutMs=8000){}
+  constructor(private workspace:string,private state:string,private providers:Providers,private maxCli:number,private timeoutMs=8000,private enabledClis:()=>Cli[]=()=>cliIds){}
   invalidate(){this.cached=undefined;this.epoch++;}
   private async child<T>(fn:(signal:AbortSignal)=>Promise<T>,signal:AbortSignal){
     if(this.slots>=2)await new Promise<void>(resolve=>this.waiting.push(resolve));
@@ -202,7 +203,7 @@ export class Environment {
         return result.stdout.trim()?warn('工作树有未提交的改动。合并结果前需保持干净。',{text:'先检查并处理改动。',command:'git status'},invocation(['git',...args],result)):ok('工作树干净。',invocation(['git',...args],result));
       }},
     ];
-    for(const cli of cliIds){
+    for(const cli of this.enabledClis()){
       const argv=resolveCommand(cli,this.workspace), name=commands[cli];
       const argvEnv=cli==='claude'?claudeEnvironment(env):env;
       const add=(id:string,label:string,run:Probe['run'])=>probes.push({id:cli+'.'+id,label,run});
@@ -288,7 +289,13 @@ export class Environment {
     return next;
   }
 
-  async scan(force=false,onEvent?:(event:CheckEvent)=>void){
+  async scan(force=false,onEvent?:(event:CheckEvent)=>void):Promise<{checkedAt:string;checks:Check[]}>{
+    const enabled=this.enabledClis().join(',');
+    if(enabled!==this.enabledKey){
+      if(this.pending){await this.pending.promise;return this.scan(force,onEvent);}
+      this.enabledKey=enabled;
+      this.invalidate();
+    }
     if(!force&&this.cached&&Date.now()-this.cached.at<30000){
       const {checks,checkedAt}=this.cached;
       onEvent?.({type:'begin',checks:checks.map(({id,label})=>({id,label}))});
@@ -326,6 +333,7 @@ export class Environment {
     const issues:(Check&{nodeId?:string})[]=validateGraph(graph).map((issue,index)=>({
       id:'graph.'+index,label:'工作流配置',status:'fail',summary:issue.message,nodeId:issue.nodeId,durationMs:0,
     }));
+    const enabled=this.enabledClis();
     const profiles=new Map(this.providers.list().map(profile=>[profile.id,profile]));
     if(!graph.goal.trim())issues.push({id:'graph.goal',label:'任务目标',status:'fail',summary:'请在任务面板填写工作流目标。',durationMs:0});
     const add=(check:Check|undefined,nodeId:string,label:string)=>{
@@ -335,6 +343,7 @@ export class Environment {
       if(node.type!=='agent')continue;
       const push=(id:string,label:string,answer:Answer)=>issues.push({id:node.id+'.'+id,label:node.name+' · '+label,nodeId:node.id,...answer,durationMs:0});
       if(!cliIds.includes(node.cli)){push('cli','执行工具',fail('请为这个节点选择 CLI。'));continue;}
+      if(!enabled.includes(node.cli)){push(node.cli+'.disabled','执行工具',fail('该节点使用的 CLI 已停用。'));continue;}
       if(!node.prompt.trim())push('prompt','任务',fail('请填写此节点的任务。'));
       for(const key of ['install','version','permission.'+(node.permission??'workspace-write')])add(byId.get(node.cli+'.'+key),node.id,node.name);
       if(node.providerProfile){

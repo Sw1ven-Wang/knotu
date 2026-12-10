@@ -99,15 +99,25 @@ export async function startServer(options: ServerOptions) {
     }
   }, providers, turnFiles, options.timeoutOverride, databasePath(workspace)+'.work');
   const environment=new Environment(workspace,dirname(database===':memory:'?databasePath(workspace):resolve(database)),providers,maxCli,
-    options.environmentTimeout);
+    options.environmentTimeout,()=>engine.clis.enabled);
   const remedies=new Remedies(environment,engine,database,options.database===undefined?dirname(database):undefined);
   let port = options.port ?? 4777, closing = false, ready = false;
 
   async function api(request: IncomingMessage, response: ServerResponse, pathname: string) {
     const method = request.method, [, , resource, id, action, child, extra] = pathname.split('/');
     if (extra !== undefined) throw new HttpError(404, 'API 不存在。');
-    if (resource === 'status' && !id && method === 'GET') return send(response, 200, { workspace, gitWorkspace:Boolean(engine.worktrees.baseline()), tools: await engine.detected(), plannerVersion: 1, maxCli, turnPeerVerified:process.platform==='linux', capabilities: engine.capabilities() });
+    if (resource === 'status' && !id && method === 'GET') return send(response, 200, { workspace, gitWorkspace:Boolean(engine.worktrees.baseline()), tools: await engine.detected(), enabledClis:engine.clis.enabled, plannerVersion: 1, maxCli, turnPeerVerified:process.platform==='linux', capabilities: engine.capabilities() });
     const query=new URL(request.url??'/', 'http://127.0.0.1').searchParams;
+    if(resource==='settings'&&id==='clis'&&!action){
+      if(method==='PUT'){
+        const data=await body(request);
+        if(Object.keys(data).length!==2||!cliIds.includes(data.cli as Cli)||typeof data.enabled!=='boolean')
+          throw new HttpError(400,'请选择 CLI 并指定启用状态。');
+        engine.clis.set(data.cli as Cli,data.enabled);
+        environment.invalidate();
+      }
+      if(method==='GET'||method==='PUT')return send(response,200,{enabledClis:engine.clis.enabled});
+    }
     if(resource==='environment'){
       if(!id&&method==='GET'){
         const force=query.get('refresh')==='1';
@@ -117,7 +127,7 @@ export async function startServer(options: ServerOptions) {
             if(!response.destroyed)response.write(JSON.stringify(event)+'\n');
           });
           if(!response.destroyed){
-            response.write(JSON.stringify({type:'remedies',checks:result.checks,repairs:result.repairs})+'\n');
+            response.write(JSON.stringify({type:'remedies',checks:result.checks,repairs:result.repairs,enabledClis:result.enabledClis})+'\n');
             response.end(JSON.stringify({type:'deep',results:result.deep})+'\n');
           }
           return;

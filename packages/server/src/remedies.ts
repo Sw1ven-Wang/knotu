@@ -112,13 +112,25 @@ export class Remedies {
     return {check,remedy,run,recheck,scope,target};
   }
 
+  private checkCli(check:Issue){
+    const id=check.nodeId&&check.id.startsWith(check.nodeId+'.')?check.id.slice(check.nodeId.length+1):check.id;
+    return cliIds.find(cli=>id.startsWith(cli+'.'));
+  }
+
   private async checkTasks(check:Issue,scope?:Scope):Promise<Task[]>{
     const make=(remedy:Remedy,run:Task['run'],recheck?:string[],target?:string)=>this.makeTask(check,remedy,run,recheck,scope,target);
-    const cli=cliIds.find(id=>check.id.startsWith(id+'.')||check.nodeId&&check.id.startsWith(check.nodeId+'.'+id+'.'));
+    const cli=this.checkCli(check);
     const checkId=check.nodeId&&check.id.startsWith(check.nodeId+'.')?check.id.slice(check.nodeId.length+1):check.id;
     const tasks:Task[]=[];
     const explain=(remedy:Remedy)=>tasks.push(make(remedy,()=>{throw new HttpError(400,'请手动处理此项。');}));
-    if(cli&&checkId===cli+'.install'&&check.status==='fail'){
+    if(cli&&checkId===cli+'.disabled'){
+      tasks.push(make(confirm('enable-cli','启用 '+cli,'只更改当前项目的 CLI 设置，保留工作流和历史。','可在环境检测中再次停用。'),()=>{
+        this.engine.clis.set(cli,true);
+        this.environment.invalidate();
+        return '已启用 '+cli+'。';
+      },undefined,cli));
+      explain(manual('更换执行工具','在画布中编辑此节点，选择其他已启用的 CLI 并保存。'));
+    }else if(cli&&checkId===cli+'.install'&&check.status==='fail'){
       if(cli!=='antigravity'&&await npmCommand()){
         const pkg=pinnedPackage(cli);
         tasks.push(make(confirm('install-cli','安装已验证的 '+cli+' 版本',
@@ -187,7 +199,7 @@ export class Remedies {
   }
 
   private deepTasks(scan:Scan):Task[]{
-    return cliIds.filter(cli=>scan.checks.some(check=>check.id===cli+'.install'&&check.status==='ok')).map(cli=>
+    return this.engine.clis.enabled.filter(cli=>scan.checks.some(check=>check.id===cli+'.install'&&check.status==='ok')).map(cli=>
       this.makeTask({id:cli+'.deep',label:'深度检测',status:'skip',summary:'验证 CLI 在本机的实际执行能力。',durationMs:0},
         confirm('deep-check','运行 '+cli+' 深度检测','启动一次隔离的本机 CLI 回合并校验模型响应与提交能力。','已消耗的额度无法撤回。','消耗 1 次模型调用'),
         ()=>{
@@ -295,6 +307,8 @@ export class Remedies {
     this.nonces.delete(nonce);
     if(task.scope&&this.store.workflow(task.scope.id).version_id!==task.scope.versionId)
       throw new HttpError(409,'工作流已更新，请重新检查。');
+    const cli=this.checkCli(task.check);
+    if(cli&&id!=='enable-cli')this.engine.clis.assertEnabled(cli);
     if(this.running.has(id))throw new HttpError(409,'此修复正在执行。');
     const outcome=await this.execute(task,'confirmed');
     const original=await this.environment.scan();
@@ -324,7 +338,7 @@ export class Remedies {
     const process:Promise<{snapshot:Scan;repairs:Result[]}>=Promise.resolve().then(async()=>{
       const repairs=this.startupRepairs.splice(0), checks:Issue[]=[...snapshot.checks], retest=new Set<string>();
       const startup=[...repairs];
-      const absent=cliIds.filter(cli=>checks.some(check=>check.id===cli+'.install'&&check.status==='fail'));
+      const absent=this.engine.clis.enabled.filter(cli=>checks.some(check=>check.id===cli+'.install'&&check.status==='fail'));
       const tasks=this.maintenance();
       if(absent.length){
         const recheck=absent.flatMap(cliCheck);
@@ -367,9 +381,11 @@ export class Remedies {
 
   async scan(force=false,listen?:(event:CheckEvent)=>void){
     const {snapshot,repairs}=await this.autoScan(force,listen);
-    const checks=await Promise.all(snapshot.checks.map(check=>this.decorate(check)));
+    const enabled=new Set(this.engine.clis.enabled);
+    const checks=await Promise.all(snapshot.checks.filter(check=>{const cli=this.checkCli(check);return !cli||enabled.has(cli);})
+      .map(check=>this.decorate(check)));
     for(const task of [...this.deepTasks(snapshot),...this.processTasks()])checks.push(await this.decorate(task.check,undefined,[task]));
-    return {checks,checkedAt:snapshot.checkedAt,repairs,deep:this.engine.deepResults()};
+    return {checks,checkedAt:snapshot.checkedAt,repairs,deep:this.engine.deepResults(),enabledClis:this.engine.clis.enabled};
   }
 
   async preflight(workflowId:string,force=false){

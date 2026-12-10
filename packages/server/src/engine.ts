@@ -1,3 +1,4 @@
+import { CliSettings } from './cli-settings.js';
 import { deepTurn, pendingDeep } from './environment-deep.js';
 import type { DeepResult } from './environment-deep.js';
 import { fileURLToPath } from 'node:url';
@@ -32,6 +33,7 @@ export type Publish = (event: Record<string, unknown>) => void;
 
 export class Engine {
   readonly worktrees: Worktrees;
+  readonly clis: CliSettings;
   readonly artifacts: Artifacts;
   readonly tools = new AgentTools();
   readonly channels: AgentChannels;
@@ -48,6 +50,7 @@ export class Engine {
 
   constructor(readonly store: Store, readonly workspace: string, readonly maxCli: number,
     private readonly publish: Publish, readonly providers: Providers, readonly turnFiles: TurnFiles, timeoutOverride?: number, stateRoot = turnFiles.root+'.state') {
+    this.clis = new CliSettings(store,workspace);
     this.worktrees = new Worktrees(store,workspace,stateRoot);
     this.artifacts = new Artifacts(store,this.worktrees);
     this.channels = new AgentChannels(store);
@@ -107,6 +110,7 @@ export class Engine {
   }
 
   startDeep(cli:Cli,onFinish?:(result:DeepResult)=>void){
+    this.clis.assertEnabled(cli);
     const key='deep:'+cli;
     if(this.active.has(key))throw new HttpError(409,'此 CLI 的深度检测正在进行。');
     if(this.active.size>=this.maxCli)throw new HttpError(409,'CLI 槽位已满，请等当前回合结束。');
@@ -135,7 +139,8 @@ export class Engine {
   }
 
   async detected() {
-    const tools = await Promise.all(cliIds.map(async id => [id, (await this.adapters.get(id)!.detect()).installed] as const));
+    const enabled=this.clis.enabled;
+    const tools = await Promise.all(cliIds.map(async id => [id, enabled.includes(id)&&(await this.adapters.get(id)!.detect()).installed] as const));
     return Object.fromEntries(tools);
   }
 
@@ -182,6 +187,7 @@ export class Engine {
   }
 
   private assertPermission(node:AgentNode){
+    this.clis.assertEnabled(node.cli);
     if(node.cli!=='claude'||(node.permission??'workspace-write')!=='workspace-write')return;
     const {available,reason}=claudeSandbox();
     if(!available)throw new HttpError(422,node.name+'：'+reason);
@@ -200,6 +206,7 @@ export class Engine {
         throw new HttpError(422, '请为每个 Agent 选择 CLI 并填写任务。');
       }
       for(const node of graph.nodes)if(node.type==='agent'){
+        this.clis.assertEnabled(node.cli);
         if(!resolveCommand(node.cli,this.workspace))throw new HttpError(422,node.name+'：找不到所选 CLI，请安装后重新检测。');
         this.assertPermission(node);
         if(node.providerProfile)this.providers.load(node.providerProfile,node.cli);
@@ -1019,6 +1026,7 @@ export class Engine {
       if (existing.cli !== input.cli || JSON.stringify(existing.body) !== JSON.stringify(input.body)) throw new HttpError(409, '此作业绑定了其他输入。');
       return existing;
     }
+    this.clis.assertEnabled(input.cli);
     if (this.queuedPlans.size >= 20) throw new HttpError(429, '编排队列已满。');
     if (this.plans.size >= 100) {
       for (const [id, plan] of this.plans) if (plan.status !== 'running') { this.plans.delete(id); break; }
@@ -1044,7 +1052,9 @@ export class Engine {
 
   private launchPlan(plan: Plan) {
     this.track('plan:'+plan.id, async signal => {
-      const output = await this.execute(plan.cli, plan.body, signal);
+      this.clis.assertEnabled(plan.cli);
+      const installed=Object.entries(await this.detected()).filter(([,available])=>available).map(([cli])=>cli);
+      const output = await this.execute(plan.cli, {...plan.body,inputs:{...plan.body.inputs,installed}}, signal);
       if (!signal.aborted) { plan.status = 'done'; plan.output = output; }
     }, error => {
       if (plan.status === 'running') { plan.status = 'failed'; plan.error = message(error); }

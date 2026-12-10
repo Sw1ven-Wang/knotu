@@ -45,6 +45,7 @@ test.skipIf(process.platform==='win32')('reports missing CLI and skips dependent
   vi.stubEnv('PATH','/nonexistent-weave-test');
   vi.stubEnv('HOME',directory);
   vi.stubEnv('WEAVE_TEST_CLI_CODEX',undefined);
+  await api('settings/clis','PUT',{cli:'codex',enabled:true});
   const checks=checkMap(await api('environment'));
   expect(checks['codex.install'].status).toBe('fail');
   expect(checks['codex.version'].status).toBe('skip');
@@ -382,6 +383,7 @@ test.skipIf(process.platform==='win32')('rejects a missing installed CLI when st
   vi.stubEnv('PATH','/nonexistent-weave-test');
   vi.stubEnv('HOME',directory);
   vi.stubEnv('WEAVE_TEST_CLI_CODEX',undefined);
+  await api('settings/clis','PUT',{cli:'codex',enabled:true});
   const flow=await api('workflows','POST',{graph:linear('Uninstalled',agent('a','codex'))},201);
   const result=await api('workflows/'+flow.id+'/runs','POST',undefined,422);
   expect(result.error).toContain('找不到所选 CLI');
