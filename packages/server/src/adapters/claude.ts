@@ -103,7 +103,7 @@ export const claude: CliAdapterSpec = {
     const launch=provider(secretPath), mcpArgs:string[]=[];
     const index=launch.args.indexOf('--settings');
     const settings=index<0?{}:JSON.parse(launch.args[index+1]);
-    if(planning||options.permission==='read-only'||options.projectConfigRestricted)settings.disableAllHooks=true;
+    if(planning||options.permission==='read-only'||options.projectConfigRestricted||options.reviewTests)settings.disableAllHooks=true;
     if(!planning&&options.permission!=='full'){
       const sandbox=(options.permission??'workspace-write')==='workspace-write';
       settings.sandbox=sandbox?{enabled:true,failIfUnavailable:true,autoAllowBashIfSandboxed:true,allowUnsandboxedCommands:false,
@@ -122,7 +122,7 @@ export const claude: CliAdapterSpec = {
     await writeFile(settingsArg,JSON.stringify(settings),{mode:0o600,flag:'wx'});
     if(index<0)launch.args.push('--settings',settingsArg);
     else launch.args[index+1]=settingsArg;
-    if(options.projectConfigRestricted&&!planning&&options.permission!=='read-only'){
+    if((options.projectConfigRestricted||options.reviewTests)&&!planning&&options.permission!=='read-only'){
       mcpArgs.push('--setting-sources','user','--strict-mcp-config');
       if(!options.mcp)mcpArgs.push('--mcp-config','{"mcpServers":{}}');
     }

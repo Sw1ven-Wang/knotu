@@ -23,6 +23,8 @@ export async function resolveTurnWorkspace(ctx:WorkspaceServices,options:{
   const writableMember=Boolean(member&&node?.permission==='workspace-write');
   if(writableMember&&node?.workspace!=='worktree')throw new HttpError(422,'可写成员必须使用独立 worktree，禁止共享写入。');
   const reviewing=Boolean(!member&&node?.permission==='read-only'&&inbound.length&&schema(node).some(field=>field.type==='boolean'&&field.name==='approved'));
+  if(node?.reviewTests&&(dispatch?.turn_kind!=='workflow'||!reviewing||new Set(inbound.map(ref=>ref.sha)).size!==1))
+    throw new HttpError(422,'可运行测试的审核需要本次运行的唯一 Git 候选产物。');
   if(reviewing)node={...node!,workspace:'worktree'};
   if(row&&!member&&node?.workspace==='worktree'&&new Set(inbound.map(ref=>ref.sha)).size>1)
     throw Error('隔离工作区只能接收一个 Git 产物作为起点，请先汇合。');
@@ -40,7 +42,7 @@ export async function resolveTurnWorkspace(ctx:WorkspaceServices,options:{
     "SELECT 1 FROM dispatches d JOIN agent_sessions s ON s.id=d.session_id WHERE s.cwd=? AND d.id!=? AND (d.status IN ('running','waiting') OR d.process_clean=0) LIMIT 1"
   ).get(plannedCwd,dispatch!.id))throw Error('隔离工作区正在被其他派发使用。');
   const base=member?memberRefs[0]?.sha:inbound[0]?.sha;
-  const cwd=isolated&&!overrideCwd&&!retained?await ctx.worktrees.cwd(await ctx.worktrees.use(row!,isolated,base,reviewing,reviewing?"review":undefined),true):plannedCwd;
+  const cwd=isolated&&!overrideCwd&&!retained?await ctx.worktrees.cwd(await ctx.worktrees.use(row!,isolated,base,reviewing,node?.reviewTests?"audit":reviewing?"review":undefined),true):plannedCwd;
   if(isolated&&retained&&retained!==await ctx.worktrees.cwd(ctx.worktrees.pathFor(row!,isolated)))
     throw new HttpError(422,'旧会话的工作区不是成员独立 checkout。');
   const initialHead=isolated&&!overrideCwd?(memberRefs.length>1?memberRefs[0].sha:await head(cwd)):null;

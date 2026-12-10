@@ -46,6 +46,14 @@ if(format==="claude"&&prompt.includes("[sandbox-deny]")){
  }
 }
 if (format === 'antigravity') prompt = JSON.parse(prompt).message.content;
+if(prompt.includes('[audit-test-file]')){
+ const checkout=value('--add-dir')??process.cwd();
+ if(format==='codex'&&!args.includes('sandbox_mode=\"workspace-write\"'))throw Error('Audit cannot write temporary files inside the CLI sandbox');
+ if(format==='claude'&&(value('--permission-mode')!=='acceptEdits'||!settingsValue().sandbox?.enabled))
+  throw Error('Audit requires the writable Claude sandbox');
+ if(!existsSync(join(checkout,'common.txt')))throw Error('Audit did not receive the candidate checkout');
+ execFileSync(process.execPath,['-e',"require('node:fs').writeFileSync('audit-output.txt','temporary test output')"],{cwd:checkout});
+}
 if(prompt.includes('[assert-untrusted-config]')){
  if(format==='claude'){
   if(value('--setting-sources')!=='user'||!args.includes('--strict-mcp-config')||!settingsValue().disableAllHooks)

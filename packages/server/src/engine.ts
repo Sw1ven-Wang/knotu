@@ -201,7 +201,10 @@ export class Engine {
   private assertPermission(node:AgentNode){
     this.clis.assertEnabled(node.cli);
     if(node.team&&(node.permission??'read-only')!=='read-only')throw new HttpError(422,'主管 Agent 必须使用只读权限。');
-    const sandbox=(node.permission??'workspace-write')==='workspace-write'?adapters[node.cli].sandbox?.():undefined;
+    if(node.reviewTests&&!this.runner.probeIsolation(node.cli,{
+      node:true,planning:false,member:true,staticIsolation:()=>true,permission:'workspace-write',
+    }).mountState)throw new HttpError(422,node.name+'：可运行测试的审核需要可用的外层工作区隔离。');
+    const sandbox=node.reviewTests||(node.permission??'workspace-write')==='workspace-write'?adapters[node.cli].sandbox?.():undefined;
     if(sandbox&&!sandbox.available)throw new HttpError(422,node.name+'：'+sandbox.reason);
   }
 

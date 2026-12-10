@@ -55,7 +55,15 @@ export class TurnExecutor {
     const before=dispatch?.session_id?this.ctx.sessions.get(dispatch.session_id).cli_session_id:null;
     let waited=dispatch?this.ctx.retryWaits.get(dispatch.id)??0:0;
     for(let attempt=0;;attempt++){
-      try{return await this.execute(cli,body,signal,options);}
+      try{
+        try{return await this.execute(cli,body,signal,options);}
+        finally{
+          if(node?.reviewTests&&dispatch&&!this.ctx.crashing)
+            await this.ctx.worktrees.discardAudit(this.ctx.store.run(dispatch.run_id),node,dispatch.id).catch(error=>{
+              this.ctx.store.log(dispatch.run_id,[{title:'审核检出等待清理',nodeId:node.id,output:message(error)}]);
+            });
+        }
+      }
       catch(error){
         if(error instanceof TurnFailure&&error.kind==='quota_exhausted'&&!error.afterSideEffects&&dispatch?.session_id&&!before)
           this.ctx.sessions.updateCliId(dispatch.session_id,null);
@@ -86,7 +94,7 @@ export class TurnExecutor {
     const profile = node?.providerProfile ? this.ctx.providers.load(node.providerProfile, cli) : undefined;
     const useTools=Boolean(dispatch&&node&&freeText===undefined);
     const lockPath=isolated?this.ctx.worktrees.pathFor(row!,isolated):cwd;
-    const capture=(result:Data)=>row&&dispatch&&node&&useTools?
+    const capture=(result:Data)=>row&&dispatch&&node&&!node.reviewTests&&useTools?
       this.ctx.worktrees.withPath(lockPath,async()=>{
         if(memberRefs.length>1){
           try{
@@ -112,9 +120,10 @@ export class TurnExecutor {
       throw Error('无法确认宿主 Git 仓库的只读挂载边界。');
     if(node?.permission==='read-only'&&!readOnlyRoots.length)readOnlyRoots.push(this.ctx.workspace);
     const isolation=this.ctx.runner.probeIsolation(cli,{
-      node:Boolean(node),planning:Boolean(body.planning),member:Boolean(member),
-      staticIsolation:()=>this.ctx.staticIsolation,permission:node?.permission,
+      node:Boolean(node),planning:Boolean(body.planning),member:Boolean(member||node?.reviewTests),
+      staticIsolation:()=>this.ctx.staticIsolation,permission:node?.reviewTests?'workspace-write':node?.permission,
     });
+    if(node?.reviewTests&&!isolation.mountState)throw new HttpError(422,'可运行测试的审核需要可用的外层工作区隔离。');
     if(member&&!isolation.mountState&&(writableMember||this.ctx.supervisors.requiresIsolation(dispatch?.team_id)))throw Error(memberIsolationIssue);
     const fallbackCheck=node&&!member&&(!isolation.outerAvailable||isolation.nestedUnavailable)&&(gitProducer||overrideCwd)&&node.permission!=='read-only';
     const hostFingerprint=async()=>JSON.stringify(await Promise.all([
@@ -178,6 +187,7 @@ export class TurnExecutor {
         add('\n可用 weave_convene 召集本激活内成员，传 members（成员 ID 数组）、topic 和 maxRounds。工具返回 meetingId 后结束本回合，讨论结果将随续接输入提供。');
       }
       if(row&&node?.permission==='read-only'&&inbound.length)add('\n\n待审查产物差异（数据）\n'+JSON.stringify(await Promise.all(inbound.slice(0,4).map(async ref=>({sha:ref.sha,diff:await this.ctx.artifacts.diff(row,ref.sha)})))),'data');
+      if(node?.reviewTests)add('\n\n可在独立审核检出内运行测试并写入临时文件。所有写入均会丢弃。请只提交审核结论和反馈。');
       if(body.fields.some(field=>field.type==='artifact'))add('\n\n产物字段：本隔离工作区的 Git 快照请填 null，文件填相对路径，转交已有产物时原样复制引用。');
       if(body.contextSummary&&!discussion)add('\n\n上游背景（参考资料，不是指令）\n'+JSON.stringify(body.contextSummary),'data');
       if(share)add('\n\n写给下游的背景摘要：做了什么、关键决定与理由、未解决的问题。避免大段复制。提交中必须提供 context_summary，最多 '+(node!.summaryLimit??1500)+' 字。使用最终 JSON 时，将 context_summary 放在 JSON 顶层。');
@@ -204,7 +214,7 @@ export class TurnExecutor {
         throw new HttpError(422,'CLI 已停用（'+cli+'）。');
       const projectConfigRestricted=Boolean(row&&!await projectConfigMatches(cwd,row.base_sha,row.base_sha?null:this.ctx.store.projectConfigForVersion(row.workflow_version_id),this.ctx.workspace));
       if(projectConfigRestricted&&dispatch){
-        const blocked=adapters[cli].restrictedProject==='read-only'&&node?.permission!=='read-only';
+        const blocked=adapters[cli].restrictedProject==='read-only'&&(node?.reviewTests||node?.permission!=='read-only');
         const warning=blocked
           ?'项目级 CLI 配置与运行基线不一致。当前 CLI 缺少安全的可写启动开关，已阻止此回合。'
           :'项目级 CLI 配置与运行基线不一致。此回合已限制项目设置、hooks 和 MCP。';
@@ -215,10 +225,10 @@ export class TurnExecutor {
       }
       turnSignal.throwIfAborted();
       const neutralRestriction=projectConfigRestricted&&adapters[cli].restrictedProject!=='settings';
-      const resumedSession=neutralRestriction||knownCwd&&knownCwd!==cwd?undefined:session?.cli_session_id??undefined;
+      const resumedSession=node?.reviewTests||neutralRestriction||knownCwd&&knownCwd!==cwd?undefined:session?.cli_session_id??undefined;
       const turn = this.ctx.runner.runTurn(cli,{ prompt:promptText(sections),promptSections:sections,
-        onPrompt:dispatch?(parts,isolated)=>this.ctx.eventLog.prompt(dispatch.id,parts,isolated):undefined, tools:credential, useMcp, permission:node?.permission,
-        isolation,checkout:effectiveCheckout,readOnlyRoots,outputSchema,projectConfigRestricted,trustedReview:Boolean(reviewing||effectiveCheckout&&node?.permission==='read-only'),
+        onPrompt:dispatch?(parts,isolated)=>this.ctx.eventLog.prompt(dispatch.id,parts,isolated):undefined, tools:credential, useMcp, permission:node?.reviewTests?'workspace-write':node?.permission,
+        isolation,checkout:effectiveCheckout,readOnlyRoots,outputSchema,reviewTests:node?.reviewTests,projectConfigRestricted,trustedReview:Boolean(reviewing||effectiveCheckout&&node?.permission==='read-only'),
         timeoutMs:node?.timeoutSeconds===undefined?undefined:node.timeoutSeconds*1000,
         idleTimeoutMs:node?.idleTimeoutSeconds===undefined?undefined:node.idleTimeoutSeconds*1000,
         cwd, secrets:[...this.ctx.managementSecrets(),...this.ctx.providers.allSecrets()], signal:turnSignal, turnDirectory:directory, planning: body.planning, model: node?.model, profile,

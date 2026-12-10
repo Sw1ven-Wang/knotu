@@ -61,6 +61,7 @@ export const codex: CliAdapterSpec = {
       mcpArgs.push('--disable','hooks','--disable','apps','--disable','plugins','--ignore-rules','-c','mcp_servers={}');
       if(options.permission!=='read-only')mcpArgs.push('--add-dir',options.cwd);
     }
+    if(options.reviewTests&&!options.projectConfigRestricted)mcpArgs.push('--add-dir',options.cwd);
     if(options.mcp){
       mcpArgs.push('-c','mcp_servers.weave.command='+JSON.stringify(options.mcp.command),
         '-c','mcp_servers.weave.args='+JSON.stringify(options.mcp.args),

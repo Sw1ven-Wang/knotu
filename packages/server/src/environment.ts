@@ -335,7 +335,13 @@ export class Environment {
       if(!cliIds.includes(node.cli)){push('cli','执行工具',fail('请为这个节点选择 CLI。'));continue;}
       if(!enabled.includes(node.cli)){push(node.cli+'.disabled','执行工具',fail('该节点使用的 CLI 已停用。'));continue;}
       if(!node.prompt.trim())push('prompt','任务',fail('请填写此节点的任务。'));
-      for(const key of ['install','version','permission.'+(node.permission??'workspace-write')])add(byId.get(node.cli+'.'+key),node.id,node.name);
+      const permission=node.reviewTests?'workspace-write':node.permission??'workspace-write';
+      for(const key of ['install','version','permission.'+permission])add(byId.get(node.cli+'.'+key),node.id,node.name);
+      if(node.reviewTests){
+        const probe=probeBwrap();
+        if(!probe.outer||adapters[node.cli].nestedWriteIssue&&!probe.nested)
+          push('review-tests-isolation','审核隔离',fail('可运行测试的审核需要可用的外层工作区隔离。'));
+      }
       const isolation=node.permission==='full'?undefined:staticIsolationWarning(node.cli,node.permission,this.staticIsolation());
       if(isolation)push('outer-isolation','外层隔离',warn(isolation));
       if(node.providerProfile){

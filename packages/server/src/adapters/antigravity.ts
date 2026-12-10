@@ -26,6 +26,7 @@ export const antigravity: CliAdapterSpec = {
   login:{manualCommand:'agy',summary:'当前 agy 帮助没有非计费的登录状态命令，需深度检测确认。'},
   async prepareLaunch(options,_temp,planning,provider){
     const launch=provider(), mcpArgs:string[]=[];
+    if(options.reviewTests)mcpArgs.push('--add-dir',options.cwd);
     if(options.projectConfigRestricted&&!options.trustedReview)mcpArgs.push('--disable-slash-commands');
     if(!planning){
       const settings:Record<string,unknown>={};

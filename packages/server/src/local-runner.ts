@@ -100,12 +100,12 @@ export class LocalExecutionRunner implements ExecutionRunner {
     const denyRead=adapter.readDeny?this.readDeny(checkout??cwd,turnDirectory):[];
     const restricted=projectConfigRestricted&&adapter.restrictedProject!=='settings';
     const launchCwd=planning||restricted||trustedReview&&!adapter.reviewInCheckout?undefined:cwd;
-    const homeCli=planning||permission==='read-only'?cli:undefined;
+    const homeCli=planning||trustedReview||permission==='read-only'?cli:undefined;
     const stateDirectory=homeCli&&adapters[homeCli].isolatedState?.directory;
     const outer=this.launchers.get(isolation);
     const launcher=outer&&isolation.mountState?isolateTurn(outer,{
       state,workspace,cwd:launchCwd,checkout,ownTurn:turnDirectory,readOnlyRoots,homeCli,
-      readOnly:permission==='read-only',blocked:protectedPaths(),privateDirs:[turnFiles.root,providerDirectory],
+      readOnly:permission==='read-only',protectCheckoutMetadata:request.reviewTests,blocked:protectedPaths(),privateDirs:[turnFiles.root,providerDirectory],
     }):outer&&!isolation.nestedUnavailable&&readOnlyRoots.length?isolateRepository(outer,launchCwd,
       checkout&&permission==='read-only'?[...readOnlyRoots,checkout]:readOnlyRoots,homeCli):undefined;
     const transport=tools&&this.transports.get(tools);

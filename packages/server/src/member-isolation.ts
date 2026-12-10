@@ -65,7 +65,7 @@ export function isolateRepository(command:string,cwd:string|undefined,readOnlyRo
 
 export function isolateTurn(command:string,options:{
   state:string;workspace:string;cwd?:string;checkout?:string;ownTurn?:string;
-  blocked:string[];privateDirs:string[];readOnlyRoots:string[];readOnly:boolean;homeCli?:Cli;
+  blocked:string[];privateDirs:string[];readOnlyRoots:string[];readOnly:boolean;homeCli?:Cli;protectCheckoutMetadata?:boolean;
 }){
   const {workspace,cwd,checkout,ownTurn,readOnlyRoots,readOnly}=options;
   mkdirSync(options.state,{recursive:true,mode:0o700});
@@ -88,7 +88,13 @@ export function isolateTurn(command:string,options:{
     if(!statSync(path).isFile())continue;
     mounts.push('--ro-bind','/dev/null',path);
   }
-  if(checkout)mounts.push(readOnly?'--ro-bind':'--bind',checkout,checkout);
+  if(checkout){
+    mounts.push(readOnly?'--ro-bind':'--bind',checkout,checkout);
+    if(options.protectCheckoutMetadata){
+      const metadata=join(checkout,'.git');
+      mounts.push('--ro-bind',metadata,metadata);
+    }
+  }
   if(ownTurn)mounts.push('--ro-bind',ownTurn,ownTurn);
   return [...mounts,...chdir(cwd),'--'];
 }

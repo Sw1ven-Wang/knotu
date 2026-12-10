@@ -32,6 +32,17 @@ export function validateGraph(graph: Graph, { connected = true }: { connected?: 
     channelIds.add(channel.id);
     for (const kind of Array.isArray(channel.kinds)?channel.kinds:[]) channelKinds.add(JSON.stringify([channel.from,channel.to,kind]));
   }
+  for(const node of graph.nodes){
+    if(node.type!=='agent'||!node.reviewTests)continue;
+    const fields=schema(node);
+    if(node.permission!=='read-only'||node.team||node.delivery==='stream'||node.sessionPolicy&&node.sessionPolicy!=='fresh'||
+      !fields.some(field=>field.name==='approved'&&field.type==='boolean')||
+      fields.some(field=>!(field.name==='approved'&&field.type==='boolean'||field.name==='feedback'&&field.type==='string'))||
+      channels.some(channel=>channel.to===node.id||channel.from===node.id)||
+      graph.nodes.some(other=>other.type==='discussion'&&(other.participants.includes(node.id)||other.moderator===node.id))||
+      connected&&!(node.inputs??[]).some(input=>input.type==='artifact'))
+      issues.push({code:'review-tests',nodeId:node.id,message:node.name+'：可运行测试的审核须使用独立会话，接收 Git 产物，并且只提交 approved 和可选的 feedback。'});
+  }
   const published=new Set(['goal','round','incoming','material']);
   for (const node of graph.nodes) {
     if(node.type==='agent')for(const field of schema(node)){

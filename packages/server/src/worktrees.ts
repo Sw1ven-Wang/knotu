@@ -59,7 +59,7 @@ export async function git(cwd: string, args: string[], limit = 4 * 1024 * 1024, 
 export const head = async (path: string) => (await git(path,['rev-parse','--verify','HEAD^{commit}'])).trim();
 const clean = async (path: string) => !(await git(path,['status','--porcelain=v1','--untracked-files=all','--ignore-submodules=all']));
 
-type Tree = {path:string; run_id:string; base:string; persistent:number; branch:string; gitdir:string|null; marker:string|null};
+type Tree = {purpose?:string|null;path:string; run_id:string; base:string; persistent:number; branch:string; gitdir:string|null; marker:string|null};
 export class Worktrees {
   private readonly locks=new Map<string,Promise<unknown>>();
 
@@ -206,7 +206,7 @@ export class Worktrees {
     try{await git(this.workspace,['update-ref',name,base,'0'.repeat(base.length)]);}
     catch{throw new HttpError(409,'无法新建隔离引用（同名引用可能已存在）：'+name);}
   }
-  use(row: RunRow, node: Pick<AgentNode,'id'|'name'|'sessionPolicy'>, base?: string|null, exact=false,purpose?:'review'|'join') {
+  use(row: RunRow, node: Pick<AgentNode,'id'|'name'|'sessionPolicy'>, base?: string|null, exact=false,purpose?:'review'|'audit'|'join') {
     const path=this.pathFor(row,node);
     return this.withPath(path,async()=>{
       const cwd=await this.prepare(row,node,base,path,exact);
@@ -258,10 +258,10 @@ export class Worktrees {
     const cutoff=new Date(Date.now()-this.retentionDays*86400000).toISOString();
     return this.store.db.prepare(
       "SELECT w.* FROM worktrees w LEFT JOIN runs r ON r.id=w.run_id "+
-      "WHERE (r.id IS NULL OR (r.status='done' AND w.persistent=0)) "+
+      "WHERE (r.id IS NULL OR (r.status='done' AND w.persistent=0) OR (r.status='paused' AND w.purpose='audit')) "+
       "AND NOT EXISTS (SELECT 1 FROM dispatches d WHERE d.run_id=w.run_id AND "+
       "(d.process_clean=0 OR d.cleanup_error IS NOT NULL OR d.status IN ('running','waiting'))) "+
-      "AND (? OR w.purpose IN ('review','join') OR NOT EXISTS (SELECT 1 FROM agent_sessions s JOIN dispatches d ON d.session_id=s.id "+
+      "AND (? OR w.purpose IN ('review','audit','join') OR NOT EXISTS (SELECT 1 FROM agent_sessions s JOIN dispatches d ON d.session_id=s.id "+
       "WHERE r.id IS NOT NULL AND d.run_id=r.id AND s.cli_session_id IS NOT NULL "+
       "AND (s.cwd=w.path OR instr(s.cwd,w.path||?)=1) AND d.ended_at>=?))"
     ).all(Number(includeRetained||this.retentionDays===0),sep,cutoff) as Tree[];
@@ -282,15 +282,24 @@ export class Worktrees {
       let owned=false;
       try{owned=await this.owns(row);}catch{ /* No authority to remove this path. */ }
       if(!owned)throw new HttpError(409,'无法验证 Git 工作区登记。');
-      if(!(await clean(row.path)))throw new HttpError(409,'工作区包含未提交改动。');
+      if(row.purpose!=='audit'&&!(await clean(row.path)))throw new HttpError(409,'工作区包含未提交改动。');
     }else if(row.gitdir&&existsSync(row.gitdir)){
       throw new HttpError(409,'工作区目录已不存在，Git 登记仍在。');
     }
-    try {await git(this.workspace,['worktree','remove',row.path]);}
+    try {await git(this.workspace,['worktree','remove',...(row.purpose==='audit'?['--force']:[]),row.path]);}
     catch (error) {if(existsSync(row.path) || (await git(this.workspace,['worktree','list','--porcelain'])).includes('worktree '+row.path)) throw error;}
     this.store.db.prepare('DELETE FROM worktrees WHERE path=?').run(row.path);
     registrations.delete(row.path);
   }
+  discardAudit(run:RunRow,node:AgentNode,dispatchId:string){
+    const path=this.pathFor(run,node);
+    return this.withPath(path,async()=>{
+      const row=this.tree(path);
+      if(row?.purpose!=='audit'||row.run_id!==run.id||this.store.dispatch(dispatchId)?.process_clean!==1)return;
+      await this.removeCompleted(row);
+    });
+  }
+
   cleanupOne(path:string,manual=false){return this.withPath(path,()=>this.cleanPath(path,manual));}
   private async cleanPath(path:string,manual:boolean){
     const row=this.completedTrees(manual).find(row=>row.path===path);

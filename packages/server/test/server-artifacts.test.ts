@@ -12,6 +12,7 @@ import { commit, prepare } from '@weave/core';
 import type { Cli } from '@weave/core';
 import { startServer } from '../src/server.js';
 import { Store } from '../src/store.js';
+import { probeBwrap } from '../src/member-isolation.js';
 import { app, directory, fixtureRoot, api, browserAuth, start, end, link, agent, graph, linear, channel, launch, runStatus, initArtifactRepo, replaceApp } from './server-fixture.js';
 
 const artifactField={name:'artifact',type:'artifact'} as const;
@@ -561,3 +562,42 @@ test('checks non-Git project configuration against the formally saved version',a
   const run=await api('workflows/'+saved.id+'/runs','POST',undefined,201);
   expect((await runStatus(run.id,'done')).projectConfigWarning).toContain('项目级 CLI 配置');
 });
+
+test.skipIf(!hasBwrapIsolation||!hasClaudeSandbox||!probeBwrap().nested)('runs tests in a disposable audit tree without publishing audit writes',async()=>{
+  await initArtifactRepo();
+  const design=artifactGraph();
+  const audit=design.nodes.find(node=>node.type==='agent'&&node.id==='judge');
+  if(audit?.type!=='agent')throw Error('Missing audit fixture');
+  audit.reviewTests=true;
+  audit.prompt+=' [audit-test-file]';
+  const run=await launch(design);
+  const done=await runStatus(run.id,'done');
+  expect(done.release?.sha).toBeTruthy();
+  expect(git(directory,['ls-tree','--name-only',done.release.sha])).not.toContain('audit-output.txt');
+  const session=app.engine.sessions.get(app.store.dispatches(run.id).find(row=>row.node_key==='judge')!.session_id!);
+  await expect(access(session.cwd!)).rejects.toMatchObject({code:'ENOENT'});
+  expect(app.store.db.prepare("SELECT count(*) n FROM artifacts WHERE run_id=? AND node='judge'").get(run.id)?.n).toBe(0);
+},16000);
+
+test.skipIf(!hasBwrapIsolation)('discards an interrupted audit checkout after process recovery',async()=>{
+  await initArtifactRepo();
+  const design=artifactGraph();
+  const audit=design.nodes.find(node=>node.type==='agent'&&node.id==='judge');
+  if(audit?.type!=='agent')throw Error('Missing audit fixture');
+  audit.cli='codex';
+  audit.reviewTests=true;
+  audit.prompt+=' [audit-test-file] [delay=6000]';
+  const run=await launch(design);
+  const cwd=await vi.waitFor(async()=>{
+    const dispatch=app.store.dispatches(run.id).find(row=>row.node_key==='judge');
+    expect(dispatch?.session_id).toBeTruthy();
+    const path=app.engine.sessions.get(dispatch!.session_id!).cwd!;
+    await access(join(path,'audit-output.txt'));
+    return path;
+  },{timeout:10000});
+  const database=app.store.databasePaths()[0];
+  await app.close({crash:true});
+  replaceApp(await startServer({workspace:directory,database,port:0}));
+  expect(await api('runs/'+run.id)).toMatchObject({status:'paused'});
+  await expect(access(cwd)).rejects.toMatchObject({code:'ENOENT'});
+},18000);

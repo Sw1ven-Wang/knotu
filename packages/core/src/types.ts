@@ -13,7 +13,7 @@ export type TeamPolicy = {
   budget:{maxDispatches:number;maxWallTimeSeconds:number};
 };
 export type AgentNode = NodeBase & {
-  type: 'agent'; cli: Cli; permission?: Permission; prompt: string; fields?: Field[]; inputs?: Input[];
+  type: 'agent'; cli: Cli; permission?: Permission; reviewTests?: boolean; prompt: string; fields?: Field[]; inputs?: Input[];
   delivery?: 'single' | 'stream'; providerProfile?: string; model?: string;
   sessionPolicy?: 'fresh' | 'run' | 'persistent'; shareContext?: 'none' | 'summary'; summaryLimit?: number;
   resumeFailure?: 'fail' | 'fresh';
