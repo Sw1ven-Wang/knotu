@@ -28,6 +28,7 @@ export function fields(value: unknown, inputs = false) {
     const field = asObject(item);
     requireShape(validFieldName(field.name) && !seen.has(field.name) && typeof field.type === 'string' &&
       Object.hasOwn(fieldTypes, field.type) && optional(field.note, value => text(value, 24000)) &&
+      optional(field.artifactKind, value => field.type==='artifact'&&(value==='file'||value==='git-commit')) &&
       optional(field.publish, value => value === '' || validFieldName(value)), '字段名或类型无效。');
     seen.add(field.name as string);
     if (inputs) requireShape(text(field.source, 220) && typeof field.first === 'boolean' && typeof field.rework === 'boolean', '输入来源或轮次无效。');

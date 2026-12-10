@@ -225,7 +225,12 @@ export class Artifacts {
       if(staged)await git(cwd,[...identity(node.name),'commit','-m','Weave run '+row.id+' node '+node.id+' dispatch '+dispatch.id]);
       if(await head(cwd)!==initialHead)snapshot=await this.commitRef(row,node.id,dispatch.id,cwd,initialHead);
     }
-    for(const field of declared)fields[field.name]=incoming.get(field.name)??snapshot;
+    for(const field of declared){
+      const resolved=incoming.get(field.name)??snapshot;
+      if(field.artifactKind&&resolved?.kind!==field.artifactKind)
+        throw Error('产物 '+field.name+' 必须交付 '+(field.artifactKind==='file'?'普通文件。':'Git 提交。'));
+      fields[field.name]=resolved;
+    }
     if(initialHead&&node.workspace==='worktree')this.store.log(row.id,[{title:'产物快照',nodeId:node.id,
       output:snapshot?JSON.stringify(snapshot):'本回合没有 Git 改动。'}]);
     return stream?{...output,item:fields}:fields;

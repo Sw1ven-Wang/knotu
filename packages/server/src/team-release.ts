@@ -8,7 +8,6 @@ export function teamReleaseIssues(graph:Graph,hasBase:boolean){
   if(hasBase&&producers.size)for(const node of worktreeDefaults(graph,true).nodes){
     if(node.type!=='agent'||!producers.has(node.id)||(node.permission??(node.team?'read-only':'workspace-write'))==='read-only')continue;
     if(node.workspace!=='worktree')issues.push({nodeId:node.id,summary:node.name+'：Git 交付链路中的可写节点必须使用独立 worktree。'});
-    else if(!memberIsolationCommand())issues.push({nodeId:node.id,summary:'Git 交付链路需要可用的仓库只读挂载。'});
   }
   const reachable={...graph,edges:graph.edges.filter(edge=>edge.phases?
     edge.phases.first.op!=='never'||edge.phases.rework.op!=='never':edge.op!=='never')};

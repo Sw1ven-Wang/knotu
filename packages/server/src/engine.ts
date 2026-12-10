@@ -10,7 +10,7 @@ import { AgentTools, contextIssue, encodeToolArguments, fallbackCommand, latestS
 import { AgentChannels } from './agent-channels.js';
 import type { Delegation, Mail } from './agent-channels.js';
 import { Artifacts, conflictFiles, sweepOrphanBlobs } from './artifacts.js';
-import { Worktrees, head } from './worktrees.js';
+import { Worktrees, git, head } from './worktrees.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { classifyFailure, retryDelay, TurnFailure } from './turn-failure.js';
 import { randomUUID } from 'node:crypto';
@@ -32,7 +32,7 @@ import type { DispatchRow, RunRow } from './store.js';
 import { Planning } from './planning.js';
 import { memberResultIssue, Supervisor, TeamBudgetPauseError } from './supervisor.js';
 import type { AttemptCycle } from './supervisor.js';
-import { isolateTurn, isolateRepository, probeBwrap, memberIsolationIssue } from './member-isolation.js';
+import { isolateTurn, isolateRepository, probeBwrap, memberIsolationIssue, staticIsolationWarning } from './member-isolation.js';
 import { teamReleaseIssues } from './team-release.js';
 import { TeamMeetings } from './team-meetings.js';
 import { collectHistory } from './git-history.js';
@@ -236,7 +236,8 @@ export class Engine {
       const payload = event ? JSON.parse(String(event.payload_json)) as WeaveEvent : undefined;
       const summary = payload?.kind === 'tool_call' ? '调用 '+payload.name :
         payload?.kind === 'command' ? '执行命令' : payload?.kind === 'message' || payload?.kind === 'error' ? payload.text : '';
-      return { id:node.id,name:node.name,status:dispatch?.status,dispatchId:dispatch?.id,seq:event?.seq ?? 0,
+      return { id:node.id,name:node.name,status:dispatch?.status,
+        isolationWarning:node.type==='agent'&&node.permission!=='full'?staticIsolationWarning(node.cli,node.permission,this.staticIsolation):undefined,dispatchId:dispatch?.id,seq:event?.seq ?? 0,
         summary:summary.replace(/\s+/g,' ').trim().slice(0,160) };
     });
   }
@@ -1292,13 +1293,17 @@ export class Engine {
     const nestedUnavailable=Boolean(outer&&claudeShell&&bubblewrap&&!bubblewrap.nested);
     const mountState=Boolean(outer&&node?.permission!=='full'&&(body.planning||member||this.staticIsolation)&&!nestedUnavailable);
     if(member&&(!mountState&&(writableMember||isolated||this.worktrees.hasMemberTrees())))throw Error(memberIsolationIssue);
-    if((gitProducer||overrideCwd)&&!outer)
-      throw Error('Git 交付链路需要可用的仓库只读挂载。');
+    const fallbackCheck=node&&!member&&(!outer||nestedUnavailable)&&(gitProducer||overrideCwd)&&node.permission!=='read-only';
+    const hostFingerprint=async()=>JSON.stringify(await Promise.all([
+      head(this.workspace),git(this.workspace,['ls-files','--stage','-z']),
+      git(this.workspace,['status','--porcelain=v1','-z','--untracked-files=all']),
+    ]));
+    const beforeFallback=fallbackCheck?await hostFingerprint():undefined;
     signal.throwIfAborted();
     const teamAttempt=dispatch&&this.supervisors.beginAttempt(dispatch,cycle);
     const budgetSignal=teamAttempt?AbortSignal.timeout(Math.max(1,teamAttempt.remainingMs)):undefined;
     const turnSignal=budgetSignal?AbortSignal.any([signal,budgetSignal]):signal;
-    let leaseOpen=Boolean(teamAttempt), sideEffects=false;
+    let leaseOpen=Boolean(teamAttempt), sideEffects=false, fallbackVerified=false;
     const releaseLease=()=>{
       if(leaseOpen&&teamAttempt&&!this.crashing)this.supervisors.endAttemptLease(teamAttempt);
       leaseOpen=false;
@@ -1478,6 +1483,9 @@ export class Engine {
         this.store.transaction(()=>{for(const item of mailbox)mark.run(item.id);});
       }
       releaseLease();
+      if(beforeFallback!==undefined&&beforeFallback!==await hostFingerprint())
+        throw Error('宿主 Git 状态在降级隔离回合中发生变化，请检查后继续。');
+      fallbackVerified=true;
       if(discussion){
         if(discussionAnswer)return discussionAnswer;
         if(!useMcp){
@@ -1520,6 +1528,8 @@ export class Engine {
       if (!output) throw Error('CLI 未返回结果。');
       return output;
     } catch(error) {
+      if(!fallbackVerified&&beforeFallback!==undefined&&beforeFallback!==await hostFingerprint())
+        throw Error('宿主 Git 状态在降级隔离回合中发生变化，请检查后继续。');
       if(leaseOpen&&budgetSignal?.aborted&&!signal.aborted){
         throw new TeamBudgetPauseError('wall_time');
       }

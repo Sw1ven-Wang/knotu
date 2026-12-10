@@ -35,6 +35,13 @@ export function probeBwrap(env=process.env,platform=process.platform):Probe{
   cached.set(path,result);
   return result;
 }
+export function staticIsolationWarning(cli?:Cli,permission?:string,enabled=true){
+  const probe=probeBwrap();
+  if(!probe.outer)return '外层隔离不可用：本机不支持 Bubblewrap / 非 Linux。静态回合使用 CLI 自身沙箱。';
+  if(!enabled)return '已关闭静态回合外层隔离。';
+  if(cli==='claude'&&(permission??'workspace-write')==='workspace-write'&&!probe.nested)
+    return '外层隔离不可用：Claude 工作区写入需要嵌套命名空间。';
+}
 export function memberIsolationCommand(){return probeBwrap().outer;}
 
 // Session transcripts and disposable CLI caches. Configuration and credentials remain read-only.

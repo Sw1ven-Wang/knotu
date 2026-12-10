@@ -157,7 +157,7 @@ export async function startServer(options: ServerOptions) {
     }
   }, providers, turnFiles, options.timeoutOverride,join(stateDirectory,basename(defaultDatabase)+'.work'),protectedPaths,()=>[...sessions.values()].flatMap(({cookie,key})=>[cookie,key]),{turnTimeoutMs:turnTimeoutSeconds*1000,idleTimeoutMs:idleTimeoutSeconds*1000,rateRetries,retryDelayMs,quotaProbes,quotaDelayMs},worktreeRetentionDays);
   const environment=new Environment(workspace,dirname(database===':memory:'?defaultDatabase:resolve(database)),providers,maxCli,
-    options.environmentTimeout,()=>engine.clis.enabled);
+    options.environmentTimeout,()=>engine.clis.enabled,()=>engine.staticIsolation);
   const remedies=new Remedies(environment,engine,database,options.database===undefined?dirname(database):undefined);
   let port = options.port ?? 4777, closing = false, ready = false;
 
@@ -194,6 +194,7 @@ export async function startServer(options: ServerOptions) {
         if(Object.keys(data).length!==1||typeof data.staticIsolation!=='boolean')
           throw new HttpError(400,'请指定静态节点隔离开关。');
         engine.setStaticIsolation(data.staticIsolation);
+        environment.invalidate();
       }
       return send(response,200,{staticIsolation:engine.staticIsolation});
     }

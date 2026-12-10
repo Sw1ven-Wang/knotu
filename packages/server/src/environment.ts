@@ -1,3 +1,4 @@
+import { staticIsolationWarning, probeBwrap } from './member-isolation.js';
 import { invalidateSchemaSupport } from './runner.js';
 import { Agent as HttpAgent, get as httpGet } from 'node:http';
 import { Agent as HttpsAgent, get as httpsGet } from 'node:https';
@@ -8,7 +9,7 @@ import { constants } from 'node:fs';
 import { availableParallelism, freemem, platform, release, tmpdir } from 'node:os';
 import { dirname, isAbsolute, relative, sep } from 'node:path';
 import type { Cli, Graph, Permission } from '@weave/core';
-import { ancestors, schema, validateGraph, worktreeDefaults } from '@weave/core';
+import { gitDeliverySources, ancestors, schema, validateGraph, worktreeDefaults } from '@weave/core';
 import { claudeEnvironment, cliEnvironment, redactSecrets } from './cli-environment.js';
 import { claudeSandbox, cliIds, commands, resolveCommand, verifiedVersions } from './runner.js';
 import { isLoopbackHost, providerForCli, Providers } from './providers.js';
@@ -133,7 +134,7 @@ export class Environment {
   private enabledKey?:string;
   private readonly childStops=new Map<AbortController,number>();
   private waiting:(()=>void)[]=[];
-  constructor(private workspace:string,private state:string,private providers:Providers,private maxCli:number,private timeoutMs=8000,private enabledClis:()=>Cli[]=()=>cliIds){}
+  constructor(private workspace:string,private state:string,private providers:Providers,private maxCli:number,private timeoutMs=8000,private enabledClis:()=>Cli[]=()=>cliIds,private staticIsolation:()=>boolean=()=>true){}
   invalidate(){this.cached=undefined;this.epoch++;invalidateSandboxCache();invalidateSchemaSupport();}
   private async child<T>(fn:(signal:AbortSignal)=>Promise<T>,signal:AbortSignal){
     if(this.slots>=2)await new Promise<void>(resolve=>this.waiting.push(resolve));
@@ -171,6 +172,10 @@ export class Environment {
       {id:'host.node',label:'Node.js',run:()=>Number(process.versions.node.split('.')[0])>=24?ok(process.version):fail('Weave 需要 Node.js 24 或更新版本。',{text:'更新 Node.js 并重新启动 Weave。'})},
       {id:'host.weave',label:'Weave',run:async()=>ok('版本 '+JSON.parse(await readFile(new URL('../package.json',import.meta.url),'utf8')).version)},
       {id:'host.platform',label:'平台',run:()=>ok(platform()+' '+process.arch+' · '+release())},
+      {id:'host.outer-isolation',label:'外层隔离',run:()=>{
+        const warning=staticIsolationWarning(undefined,undefined,this.staticIsolation());
+        return warning?warn(warning):ok(probeBwrap().nested?'Bubblewrap 外层和嵌套命名空间可用。':'Bubblewrap 外层命名空间可用，嵌套不可用。');
+      }},
       {id:'host.workspace',label:'项目目录',run:async()=>{try{return (await stat(this.workspace)).isDirectory()?ok(redact(this.workspace)):fail('项目路径不是目录。');}catch{return fail('项目目录无法访问。',{text:'确认目录存在，再以正确路径启动 Weave。'});}}},
       {id:'host.tmp',label:'隔离路径',run:()=>isTemporaryWorkspace(this.workspace)?warn('项目位于临时目录，隔离项目的 Git 元数据可能在沙箱可写范围内。',{text:'将项目移到非临时目录后再使用隔离。'}):ok('项目位于非临时目录。')},
       {id:'host.state',label:'状态目录',run:async()=>{try{await access(this.state,constants.W_OK);return ok('状态目录可写。',redact(this.state));}catch{return fail('状态目录不可写。',{text:'检查 Weave 状态目录的权限和磁盘。'});}}},
@@ -349,6 +354,8 @@ export class Environment {
       if(!enabled.includes(node.cli)){push(node.cli+'.disabled','执行工具',fail('该节点使用的 CLI 已停用。'));continue;}
       if(!node.prompt.trim())push('prompt','任务',fail('请填写此节点的任务。'));
       for(const key of ['install','version','permission.'+(node.permission??'workspace-write')])add(byId.get(node.cli+'.'+key),node.id,node.name);
+      const isolation=node.permission==='full'?undefined:staticIsolationWarning(node.cli,node.permission,this.staticIsolation());
+      if(isolation)push('outer-isolation','外层隔离',warn(isolation));
       if(node.providerProfile){
         const profile=profiles.get(node.providerProfile);
         if(!profile||profile.kind!==providerForCli(node.cli))push('profile','提供方',fail('提供方不存在或与此 CLI 不兼容。'));
@@ -379,15 +386,14 @@ export class Environment {
     for(const node of resolved.nodes){
       if(node.type!=='end'||!node.deliver||node.deliver==='auto')continue;
       const upstream=ancestors(resolved,node.id);
-      const declared=upstream.some(source=>schema(source).some(field=>field.type==='artifact'&&
-        (node.deliver===source.id+'.'+field.name||Boolean(field.publish&&node.deliver==='var.'+field.publish))));
+      const declared=gitDeliverySources(resolved,node.id).length>0;
       if(declared&&!upstream.some(source=>source.type==='agent'&&!source.team&&source.permission==='read-only'&&
         schema(source).some(field=>field.name==='approved'&&field.type==='boolean')))
         issues.push({id:node.id+'.artifact-review',label:node.name+' · Git 产物',nodeId:node.id,status:'fail',
           summary:'发布 Git 产物需要上游只读 Agent 审核同一个产物，并填写 approved 布尔字段。',durationMs:0});
     }
     for(const [index,item] of teamReleaseIssues(resolved,byId.get('host.head')?.status==='ok').entries()){
-      issues.push({...item,id:item.nodeId+'.team-release.'+index,label:'可写主管团队',status:'fail',durationMs:0});
+      issues.push({...item,id:item.nodeId+'.team-release.'+index,label:(resolved.nodes.find(node=>node.id===item.nodeId)?.name??item.nodeId)+' · Git 交付',status:'fail',durationMs:0});
     }
     for(const channel of graph.channels??[]){
       const source=graph.nodes.find(node=>node.id===channel.from);

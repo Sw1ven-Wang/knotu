@@ -1,7 +1,7 @@
 import { git, head } from './git-fixture.js';
 import { runInNewContext } from 'node:vm';
 import * as core from '@weave/core';
-import { writeFile, readFile, rm, stat, mkdir, access } from 'node:fs/promises';
+import { writeFile, readFile, rm, stat, mkdir, access, symlink } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -284,14 +284,14 @@ test('ships code templates with a path from isolated edits through review to the
   }
 });
 
-test('preflights undeclared worktree output and direct artifact release without review',async()=>{
+test('preflights undeclared worktree output and a declared Git artifact without review',async()=>{
   await initArtifactRepo();
   const missing=linear('Missing artifact',agent('write','codex',{workspace:'worktree'}));
   const flow=await api('workflows','POST',{graph:missing},201);
   const checked=await api('workflows/'+flow.id+'/preflight','POST');
   expect(checked.issues).toContainEqual(expect.objectContaining({id:'write.artifact-unused',status:'warn'}));
 
-  const unaudited=linear('Missing review',agent('write','codex',{workspace:'worktree',fields:[artifactField]}));
+  const unaudited=linear('Missing review',agent('write','codex',{workspace:'worktree',fields:[{...artifactField,artifactKind:'git-commit'}]}));
   const target=unaudited.nodes.at(-1)!;
   if(target.type==='end')target.deliver='write.artifact';
   const other=await api('workflows','POST',{graph:unaudited},201);
@@ -480,3 +480,33 @@ test('offline GC honors the persisted retention window over a shorter CLI overri
   replaceApp(await startServer({workspace:directory,port:0}));
   expect(app.engine.worktrees.retentionDays).toBe(30);
 },12000);
+
+test.skipIf(process.platform!=='linux')('runs the static Git workflow and reports degraded isolation without Bubblewrap',async()=>{
+  await initArtifactRepo();
+  for(const binary of ['git','sh','node']){
+    const native=execFileSync('/bin/sh',['-c','command -v '+binary],{encoding:'utf8'}).trim();
+    await symlink(native,join(fixtureRoot,binary));
+  }
+  vi.stubEnv('PATH',fixtureRoot);
+  const design=artifactGraph();
+  const saved=await api('workflows','POST',{graph:design},201);
+  const flight=await api('workflows/'+saved.id+'/preflight','POST');
+  expect(flight.blocked).toBe(false);
+  expect(flight.issues).toContainEqual(expect.objectContaining({status:'warn',summary:expect.stringContaining('外层隔离不可用')}));
+  const run=await api('workflows/'+saved.id+'/runs','POST',undefined,201);
+  const finished=await runStatus(run.id,'done');
+  expect(finished.release?.sha).toBeTruthy();
+  expect(finished.nodeProgress.some((node:{isolationWarning?:string})=>node.isolationWarning?.includes('Bubblewrap'))).toBe(true);
+},18000);
+
+test('delivers an explicitly selected ordinary file without Git or a reviewer',async()=>{
+  const graph=linear('文件交付',agent('writer','codex',{workspace:'shared',
+    fields:[{...artifactField,artifactKind:'file'}],prompt:'[write=note.txt:report] [file-artifact]'}));
+  Object.assign(graph.nodes.at(-1)!,{deliver:'writer.artifact'});
+  const saved=await api('workflows','POST',{graph},201);
+  const flight=await api('workflows/'+saved.id+'/preflight','POST');
+  expect(flight.blocked).toBe(false);
+  const run=await api('workflows/'+saved.id+'/runs?preflight='+flight.versionId,'POST',undefined,201);
+  const done=await runStatus(run.id,'done');
+  expect(JSON.parse(done.outputs[0])).toMatchObject({kind:'file',path:'note.txt'});
+},14000);

@@ -1,7 +1,7 @@
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 export type Data = Record<string, Json>;
 export type FieldType = 'string' | 'number' | 'boolean' | 'object' | 'array' | 'artifact';
-export type Field = { name: string; type: FieldType; note?: string; publish?: string };
+export type Field = { name: string; type: FieldType; note?: string; publish?: string; artifactKind?: 'file'|'git-commit' };
 export type Input = Field & { source: string; first: boolean; rework: boolean };
 export type Cli = 'codex' | 'claude' | 'antigravity';
 export type NodeBase = { id: string; name: string; x?: number; y?: number; prompt?: string };

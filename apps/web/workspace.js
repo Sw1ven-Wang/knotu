@@ -24,6 +24,8 @@ function engineName(){
   return cliHost?'本机 CLI':'待连接 CLI';
 }
 function nodeSub(n){
+  const isolation=currentRun?.nodeProgress?.find(node=>node.id===n.id)?.isolationWarning;
+  if(isolation)return '外层隔离未启用';
   if(waiting.has(n.id))return waitingForMeeting(currentRun,n.id)?'等待讨论结论':'等待委托结果';
  if(active.has(n.id))return '正在处理';
   const meta=appearance(n);
@@ -185,7 +187,7 @@ function library(recent=false){
  if($('#deleteWorkflow'))$('#deleteWorkflow').onclick=()=>deleteWorkflow(graph.uid);
  if($('#collectHistory'))$('#collectHistory').onclick=()=>{
    openDialog('清理本工作流的历史运行引用',
-     '<p>清理已结束运行的内部 Git 引用。运行记录和文件产物会保留。</p>'+
+     '<p>清理已结束运行的内部 Git 引用。运行记录会保留，超过保留期的文件产物会回收。</p>'+
      '<label><input type="checkbox" id="includeResultRefs"> 同时删除结果分支</label>'+
      '<footer><button type="button" class="dark" id="confirmCollectRefs">清理引用</button></footer>');
    $('#confirmCollectRefs').onclick=async()=>{

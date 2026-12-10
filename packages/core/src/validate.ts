@@ -1,7 +1,7 @@
 import { ancestors, goalInput, hasInputSource, inputSources, schema } from './contracts.js';
 import { edgeInputFields, fieldMapIssue } from './field-map.js';
 import { conditionIssue, phaseNames, phaseRule } from './routing.js';
-import type { Graph, Issue, Phase } from './types.js';
+import type { Field, Node, Graph, Issue, Phase } from './types.js';
 import { teamPolicyIssue } from './team-policy.js';
 
 /** Use connected:false for the canvas, where incomplete designs can be edited. */
@@ -165,7 +165,7 @@ export function gitDeliveryProducers(graph:Graph):Set<string>{
   for(const end of graph.nodes){
     if(end.type!=='end')continue;
     const seen=new Set<string>();
-    for(const node of artifactDeliverySources(graph,end.id))for(const source of [node,...ancestors(graph,node.id)])seen.add(source.id);
+    for(const node of gitDeliverySources(graph,end.id))for(const source of [node,...ancestors(graph,node.id)])seen.add(source.id);
     for(const id of seen)for(const channel of graph.channels??[])
       if(channel.from===id&&channel.kinds.includes('delegate'))seen.add(channel.to);
     for(const node of graph.nodes)if(seen.has(node.id)&&node.type==='agent')result.add(node.id);
@@ -173,18 +173,30 @@ export function gitDeliveryProducers(graph:Graph):Set<string>{
   return result;
 }
 
-export function artifactDeliverySources(graph:Graph,endId:string){
+export function gitDeliverySources(graph:Graph,endId:string){
+  const upstream=ancestors(graph,endId);
+  return artifactDeliverySources(graph,endId,(node,field)=>{
+    if(field.artifactKind)return field.artifactKind==='git-commit';
+    if(node.type==='join'||node.type==='agent'&&node.team?.permissionCeiling==='workspace-write')return true;
+    return upstream.some(review=>review.type==='agent'&&!review.team&&review.permission==='read-only'&&
+      schema(review).some(field=>field.name==='approved'&&field.type==='boolean')&&
+      review.inputs?.some(input=>input.type==='artifact'&&(input.source===node.id+'.'+field.name||
+        field.publish&&input.source==='var.'+field.publish)));
+  });
+}
+
+export function artifactDeliverySources(graph:Graph,endId:string,include:(node:Node,field:Field)=>boolean=()=>true){
   const end=graph.nodes.find(node=>node.id===endId);
   if(end?.type!=='end')return [];
   if(end.deliver&&end.deliver!=='auto')return ancestors(graph,end.id).filter(node=>schema(node).some(field=>
-    field.type==='artifact'&&(end.deliver===node.id+'.'+field.name||field.publish&&end.deliver==='var.'+field.publish)));
+    field.type==='artifact'&&include(node,field)&&(end.deliver===node.id+'.'+field.name||field.publish&&end.deliver==='var.'+field.publish)));
   return ancestors(graph,end.id).filter(node=>graph.edges.some(edge=>{
     if(edge.from!==node.id||edge.to!==end.id)return false;
     if(!edge.fieldMap){
       const fields=edgeInputFields(edge,null,end,node);
-      return fields.length===1&&fields[0].type==='artifact';
+      return fields.length===1&&fields[0].type==='artifact'&&include(node,fields[0]);
     }
     const {links}=edge.fieldMap;
-    return links.length===1&&!links[0].key&&schema(node).some(field=>field.name===links[0].source&&field.type==='artifact');
+    return links.length===1&&!links[0].key&&schema(node).some(field=>field.name===links[0].source&&field.type==='artifact'&&include(node,field));
   }));
 }
