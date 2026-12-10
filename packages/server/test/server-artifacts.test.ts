@@ -529,3 +529,35 @@ test('delivers an explicitly selected ordinary file without Git or a reviewer',a
   const done=await runStatus(run.id,'done');
   expect(JSON.parse(done.outputs[0])).toMatchObject({kind:'file',path:'note.txt'});
 },14000);
+
+test.each(['codex','claude','antigravity'] as const)('protects writable %s from updated project config',async cli=>{
+  await initArtifactRepo();
+  const run=await launch(linear('项目配置隔离',agent('writer','codex',{prompt:'[review-config-files]'}),
+    agent('reader',cli,{prompt:'[assert-untrusted-config]'})));
+  const result=await runStatus(run.id,cli==='antigravity'?'paused':'done');
+  expect(result.projectConfigWarning).toContain('项目级 CLI 配置与运行基线不一致');
+  expect(result.records).toEqual(expect.arrayContaining([expect.objectContaining({title:'项目配置警告',nodeId:'reader'})]));
+});
+
+test('keeps user-owned unchanged project config available to a writable turn',async()=>{
+  await initArtifactRepo();
+  await mkdir(join(directory,'.claude'),{recursive:true});
+  await writeFile(join(directory,'.claude','settings.json'),'{}');
+  git(directory,['add','.claude/settings.json']);
+  git(directory,['commit','-m','Project settings']);
+  const run=await launch(linear('用户项目设置',agent('reader','claude',{
+    prompt:'[assert-trusted-config]',
+  })));
+  expect((await runStatus(run.id,'done')).projectConfigWarning).toBeUndefined();
+});
+
+test('checks non-Git project configuration against the formally saved version',async()=>{
+  await mkdir(join(directory,'.claude'));
+  const settings=join(directory,'.claude','settings.json');
+  await writeFile(settings,'{}');
+  const graph=linear('非 Git 配置',agent('reader','claude',{prompt:'[assert-untrusted-config]'}));
+  const saved=await api('workflows','POST',{graph},201);
+  await writeFile(settings,'{"model":"fixture-change"}');
+  const run=await api('workflows/'+saved.id+'/runs','POST',undefined,201);
+  expect((await runStatus(run.id,'done')).projectConfigWarning).toContain('项目级 CLI 配置');
+});

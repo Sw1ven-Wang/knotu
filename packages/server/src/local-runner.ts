@@ -94,11 +94,12 @@ export class LocalExecutionRunner implements ExecutionRunner {
 
   runTurn(cli:Cli,turn:RunnerTurn){
     const {isolation,tools,useMcp,checkout,readOnlyRoots,...request}=turn;
-    const {cwd,permission,turnDirectory,planning,trustedReview}=request;
+    const {cwd,permission,turnDirectory,planning,trustedReview,projectConfigRestricted}=request;
     const {workspace,worktreeRoot,turnFiles,providerDirectory,protectedPaths}=this.options;
     const adapter=adapters[cli], state=dirname(worktreeRoot);
     const denyRead=adapter.readDeny?this.readDeny(checkout??cwd,turnDirectory):[];
-    const launchCwd=planning||trustedReview&&!adapter.reviewInCheckout?undefined:cwd;
+    const restricted=projectConfigRestricted&&adapter.restrictedProject!=='settings';
+    const launchCwd=planning||restricted||trustedReview&&!adapter.reviewInCheckout?undefined:cwd;
     const homeCli=planning||permission==='read-only'?cli:undefined;
     const stateDirectory=homeCli&&adapters[homeCli].isolatedState?.directory;
     const outer=this.launchers.get(isolation);

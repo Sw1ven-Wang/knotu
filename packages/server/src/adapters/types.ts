@@ -30,6 +30,7 @@ export interface CliAdapterSpec {
   readDeny?: boolean;
   privateProviderKey?: boolean;
   reviewInCheckout?: boolean;
+  restrictedProject?:'neutral'|'settings'|'read-only';
   writableHome: readonly string[];
   channelWarning?: string;
   isolatedState?: {

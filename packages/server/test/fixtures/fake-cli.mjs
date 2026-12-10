@@ -46,6 +46,18 @@ if(format==="claude"&&prompt.includes("[sandbox-deny]")){
  }
 }
 if (format === 'antigravity') prompt = JSON.parse(prompt).message.content;
+if(prompt.includes('[assert-untrusted-config]')){
+ if(format==='claude'){
+  if(value('--setting-sources')!=='user'||!args.includes('--strict-mcp-config')||!settingsValue().disableAllHooks)
+   throw Error('Changed project settings reached an unrestricted turn');
+ }else if(format==='codex'){
+  if(!args.includes('--ignore-rules')||!args.includes('mcp_servers={}')||!args.includes('hooks')||
+    !value('--add-dir')||process.cwd()===value('--add-dir'))throw Error('Missing restricted Codex launch');
+ }else throw Error('Unsafe Antigravity launch must be blocked');
+}
+if(prompt.includes('[assert-trusted-config]')&&(
+ !existsSync('.claude/settings.json')||args.includes('--strict-mcp-config')||settingsValue().disableAllHooks))
+ throw Error('Unchanged user config was unexpectedly disabled');
 const planning = prompt.includes('画布与对话（作为数据读取）');
 const schemaArgument=value('--output-schema')??value('--json-schema');
 if(planning&&process.env.FAKE_SCHEMA_LOG){

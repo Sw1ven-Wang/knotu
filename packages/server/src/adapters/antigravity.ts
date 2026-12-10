@@ -5,6 +5,7 @@ import type { CliAdapterSpec } from './types.js';
 
 export const antigravity: CliAdapterSpec = {
   command:'agy', label:'Antigravity', verifiedVersion:'1.5.27',
+  restrictedProject:'read-only',
   resumeCommand:'agy --conversation ', mcp:false, streamJson:true,
   providerSummary:'使用 Antigravity 本机登录，无自定义提供方。',
   windowsPath:path=>join(path,'agy','bin','agy.exe'),
@@ -25,6 +26,7 @@ export const antigravity: CliAdapterSpec = {
   login:{manualCommand:'agy',summary:'当前 agy 帮助没有非计费的登录状态命令，需深度检测确认。'},
   async prepareLaunch(options,_temp,planning,provider){
     const launch=provider(), mcpArgs:string[]=[];
+    if(options.projectConfigRestricted&&!options.trustedReview)mcpArgs.push('--disable-slash-commands');
     if(!planning){
       const settings:Record<string,unknown>={};
       if(options.permission==='full')settings.enableTerminalSandbox=false;
@@ -34,12 +36,12 @@ export const antigravity: CliAdapterSpec = {
     }
     return {launch,mcpArgs};
   },
-  invocation(prompt,_output,planning,sessionId,modelArgs,permission,_mcpArgs,trustedReview){
+  invocation(prompt,_output,planning,sessionId,modelArgs,permission,mcpArgs,trustedReview){
     const limits = planning ? ['--mode', 'plan', '--sandbox', '--disable-slash-commands']
       : permission==='full'?['--dangerously-skip-permissions']
       : ['--mode',permission==='read-only'?'plan':'accept-edits','--sandbox'];
     if(trustedReview&&!planning)limits.push('--disable-slash-commands');
-    return { args: [...limits, ...(sessionId ? ['--conversation', sessionId] : []), ...modelArgs, '--input-format', 'stream-json', '--output-format', 'stream-json'],
+    return { args: [...limits, ...(sessionId ? ['--conversation', sessionId] : []), ...mcpArgs, ...modelArgs, '--input-format', 'stream-json', '--output-format', 'stream-json'],
       input: JSON.stringify({ event: 'user', message: { content: prompt } }) + '\n' };
   },
   readAnswer(stdout){

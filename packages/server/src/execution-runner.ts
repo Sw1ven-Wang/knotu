@@ -28,6 +28,7 @@ export type TurnRequest = {
   planning?:boolean;
   structured?:boolean;
   trustedReview?:boolean;
+  projectConfigRestricted?:boolean;
   timeoutMs?:number;
   idleTimeoutMs?:number;
   secrets?:string[];

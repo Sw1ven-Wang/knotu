@@ -43,6 +43,7 @@ export class RunView {
     const dispatches = this.ctx.store.dispatches(id), cleanup = this.ctx.recovery.blockedProcesses(row.workflow_id);
     return { id, terminatedAt:row.terminated_at??null, reworkExhausted:this.reworkExhausted(row), reviewRejected:row.status==='done'&&Boolean(row.reason?.startsWith('返工已达到上限')), workflowId: row.workflow_id, versionId: row.workflow_version_id, versionNumber:this.ctx.store.versionNumber(row.workflow_id,row.workflow_version_id), status: row.status,
       autoResumeAt:row.status==='paused'?this.ctx.quota.view(id):null, manualReplay:row.status==='paused'&&Boolean(row.manual_replay), quotaPaused:row.status==='paused'&&!row.manual_replay&&classifyFailure(row.reason??'')==='quota_exhausted',
+      projectConfigWarning:this.ctx.store.db.prepare("SELECT json_extract(payload_json,'$.output') AS output FROM orchestration_log WHERE run_id=? AND json_extract(payload_json,'$.title')='项目配置警告' ORDER BY id DESC LIMIT 1").get(id)?.output,
       nodeProgress:this.runNodeProgress(row,dispatches),
       teams:this.ctx.supervisors.view(id),usage:this.ctx.usage.view({runId:id}),
       members:this.ctx.supervisors.members(id),

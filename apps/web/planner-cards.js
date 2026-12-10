@@ -138,6 +138,7 @@ function runCard(run){
     (summary?'<small>'+esc(summary)+'</small>':'')+'</li>';
   }).join('')+'</ul>'+
   (run.release?'<p class="planSha">已审核产物 <code>'+esc(run.release.sha.slice(0,12))+'</code></p>':''),'planRunCard');
+ if(run.projectConfigWarning){const warning=document.createElement('p');warning.textContent=run.projectConfigWarning;card.append(warning)}
  const scheduled=autoResumeCard(run);
  if(run.usage)card.append(usageCard(run.usage));
  if(scheduled)card.append(scheduled);

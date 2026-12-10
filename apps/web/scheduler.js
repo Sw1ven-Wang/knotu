@@ -87,7 +87,7 @@ function applyRun(run,show=false){
   :run.missing?'本次输入已结束 · '+run.missing:'流程已结束 · 尚未到达目标';
  view.classList.toggle('running',running);
  if(changed||show||previousCanvasVersion!==canvasRunVersion){shell();window.dispatchEvent(new Event('weave:session-refresh'))}
- report(label);renderAutoResumeStatus();draw();if(rosterChanged&&run.members?.length&&canvasMode==='map')fit();paintPlannerRun();updatePlannerControls();
+ report(run.projectConfigWarning?[label,run.projectConfigWarning].join(' · '):label);renderAutoResumeStatus();draw();if(rosterChanged&&run.members?.length&&canvasMode==='map')fit();paintPlannerRun();updatePlannerControls();
  const discussion=$('#discussionHistory');
  if(discussion&&find(discussion.dataset.node)){
   paintDiscussion(find(discussion.dataset.node));

@@ -1,3 +1,5 @@
+import { adapters } from '../adapters/index.js';
+import { projectConfigMatches } from '../project-config.js';
 import { buildPromptSections, promptText, type PromptSection } from '../turn-prompt.js';
 import { setImmediate as yieldIO } from 'node:timers/promises';
 import { latestSubmission, submit } from '../agent-tools.js';
@@ -200,10 +202,23 @@ export class TurnExecutor {
       signal.throwIfAborted();
       if(dispatch&&node&&dispatch.turn_kind!=='takeover'&&this.pauseForDisabledCli(dispatch.run_id,node))
         throw new HttpError(422,'CLI 已停用（'+cli+'）。');
-      const resumedSession=knownCwd&&knownCwd!==cwd?undefined:session?.cli_session_id??undefined;
+      const projectConfigRestricted=Boolean(row&&!await projectConfigMatches(cwd,row.base_sha,row.base_sha?null:this.ctx.store.projectConfigForVersion(row.workflow_version_id),this.ctx.workspace));
+      if(projectConfigRestricted&&dispatch){
+        const blocked=adapters[cli].restrictedProject==='read-only'&&node?.permission!=='read-only';
+        const warning=blocked
+          ?'项目级 CLI 配置与运行基线不一致。当前 CLI 缺少安全的可写启动开关，已阻止此回合。'
+          :'项目级 CLI 配置与运行基线不一致。此回合已限制项目设置、hooks 和 MCP。';
+        this.ctx.store.log(dispatch.run_id,[{title:'项目配置警告',nodeId:dispatch.node_key,output:warning}]);
+        this.emitTurnEvent(dispatch,this.ctx.sessions.sequence(dispatch.id)+1,{kind:'message',text:warning});
+        this.ctx.changed(dispatch.run_id);
+        if(blocked)throw Error(warning);
+      }
+      turnSignal.throwIfAborted();
+      const neutralRestriction=projectConfigRestricted&&adapters[cli].restrictedProject!=='settings';
+      const resumedSession=neutralRestriction||knownCwd&&knownCwd!==cwd?undefined:session?.cli_session_id??undefined;
       const turn = this.ctx.runner.runTurn(cli,{ prompt:promptText(sections),promptSections:sections,
         onPrompt:dispatch?(parts,isolated)=>this.ctx.eventLog.prompt(dispatch.id,parts,isolated):undefined, tools:credential, useMcp, permission:node?.permission,
-        isolation,checkout:effectiveCheckout,readOnlyRoots,outputSchema,trustedReview:Boolean(reviewing||effectiveCheckout&&node?.permission==='read-only'),
+        isolation,checkout:effectiveCheckout,readOnlyRoots,outputSchema,projectConfigRestricted,trustedReview:Boolean(reviewing||effectiveCheckout&&node?.permission==='read-only'),
         timeoutMs:node?.timeoutSeconds===undefined?undefined:node.timeoutSeconds*1000,
         idleTimeoutMs:node?.idleTimeoutSeconds===undefined?undefined:node.idleTimeoutSeconds*1000,
         cwd, secrets:[...this.ctx.managementSecrets(),...this.ctx.providers.allSecrets()], signal:turnSignal, turnDirectory:directory, planning: body.planning, model: node?.model, profile,

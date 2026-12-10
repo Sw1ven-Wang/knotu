@@ -31,6 +31,7 @@ async function prepareReadOnlyState(sqliteRoot:string,temp:string){
 export const codex: CliAdapterSpec = {
   command:'codex', label:'Codex CLI', verifiedVersion:'0.172.0',
   npm:{name:'@openai/codex',entry:'@openai/codex/bin/codex.js'},
+  restrictedProject:'neutral',
   resumeCommand:'codex resume ', mcp:true, streamJson:true, providerKind:'openai',
   providerSummary:'支持 OpenAI Responses 兼容配置。',
   extraHomeBins:['.antigravity/bin'],
@@ -56,6 +57,10 @@ export const codex: CliAdapterSpec = {
   },
   async prepareLaunch(options,_temp,_planning,provider){
     const launch=provider(), mcpArgs:string[]=[];
+    if(options.projectConfigRestricted){
+      mcpArgs.push('--disable','hooks','--disable','apps','--disable','plugins','--ignore-rules','-c','mcp_servers={}');
+      if(options.permission!=='read-only')mcpArgs.push('--add-dir',options.cwd);
+    }
     if(options.mcp){
       mcpArgs.push('-c','mcp_servers.weave.command='+JSON.stringify(options.mcp.command),
         '-c','mcp_servers.weave.args='+JSON.stringify(options.mcp.args),

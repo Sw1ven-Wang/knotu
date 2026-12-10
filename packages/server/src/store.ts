@@ -52,6 +52,7 @@ export function removeLegacyWorkspaceToken(database:string) {
 
 export class Store {
   observationSecrets:()=>string[]=()=>[];
+  projectConfigSnapshot:()=>string|null=()=>null;
   retentionDays(configured?:number) {
     if(configured!==undefined&&(!Number.isSafeInteger(configured)||configured<0||configured>365))
       throw Error('隔离工作区保留天数必须是 0–365 的整数。');
@@ -72,7 +73,7 @@ export class Store {
     try {
       this.db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
       const version = Number(this.db.prepare('PRAGMA user_version').get()?.user_version);
-      if (version > 25) throw Error('此工作区数据库需要更新版本的 Weave。');
+      if (version > 26) throw Error('此工作区数据库需要更新版本的 Weave。');
       if (version === 0) this.db.exec('PRAGMA auto_vacuum=INCREMENTAL');
       if (version === 0) this.transaction(() => this.db.exec(
         'CREATE TABLE workflows (id TEXT PRIMARY KEY, name TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);' +
@@ -286,6 +287,9 @@ export class Store {
       if(version<25)this.transaction(()=>this.db.exec(
         "ALTER TABLE runs ADD COLUMN terminated_at TEXT; PRAGMA user_version=25;"
       ));
+      if(version<26)this.transaction(()=>this.db.exec(
+        "ALTER TABLE workflow_versions ADD COLUMN project_config TEXT; PRAGMA user_version=26;"
+      ));
     } catch (error) { this.db.close(); throw error; }
   }
   transaction<T>(fn: () => T): T {
@@ -330,6 +334,10 @@ export class Store {
     if (!row) throw new HttpError(404, '找不到工作流版本。');
     return JSON.parse(String(row.graph_json)) as Graph;
   }
+  projectConfigForVersion(id:string){
+    const config=this.db.prepare('SELECT project_config FROM workflow_versions WHERE id=?').get(id)?.project_config;
+    return typeof config==='string'?config:null;
+  }
   versionNumber(workflowId: string, versionId: string) {
     return Number(this.db.prepare('SELECT count(*) AS n FROM workflow_versions WHERE workflow_id=? AND rowid <= '+
       '(SELECT rowid FROM workflow_versions WHERE id=?)').get(workflowId,versionId)!.n);
@@ -347,7 +355,8 @@ export class Store {
       if(!forceVersion&&isDeepStrictEqual(JSON.parse(previous.graph_json),JSON.parse(normalized)))return {id,versionId:previous.version_id};
       this.db.prepare('UPDATE workflows SET name=?,updated_at=? WHERE id=?').run(graph.name, now, id);
     }
-    this.db.prepare('INSERT INTO workflow_versions VALUES (?,?,?,?)').run(versionId, id, normalized, now);
+    this.db.prepare('INSERT INTO workflow_versions (id,workflow_id,graph_json,created_at,project_config) VALUES (?,?,?,?,?)')
+      .run(versionId,id,normalized,now,this.projectConfigSnapshot());
     return { id, versionId };
   }
   pin(id: string, value: boolean) {
