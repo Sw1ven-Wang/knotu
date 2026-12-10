@@ -28,5 +28,7 @@ jobs:
           sudo apt-get install --no-install-recommends -y bubblewrap socat
       - run: npm ci
       - run: npm run build
+      - name: Report native isolation capabilities
+        run: node packages/server/test/report-isolation.mjs
       - run: npm run typecheck
       - run: npm test

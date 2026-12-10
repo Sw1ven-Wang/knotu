@@ -1,4 +1,4 @@
-import { hasBwrapIsolation, hasLinuxProbeShim } from './platform-skips.js';
+import { hasBwrapIsolation, hasLinuxProbeShim, hasClaudeSandbox } from './platform-skips.js';
 import { git, head } from './git-fixture.js';
 import { runInNewContext } from 'node:vm';
 import * as core from '@weave/core';
@@ -339,7 +339,7 @@ test('runs a writable parallel node with omitted workspace in an isolated direct
 },18000);
 
 
-test.skipIf(!hasLinuxProbeShim)('Claude denies private sibling worktrees while keeping its own cwd readable',async()=>{
+test.skipIf(!hasClaudeSandbox)('Claude denies private sibling worktrees while keeping its own cwd readable',async()=>{
   await initArtifactRepo();
   const state=process.env.WEAVE_STATE_DIR!;
   await mkdir(join(state,'other.sqlite.work'));

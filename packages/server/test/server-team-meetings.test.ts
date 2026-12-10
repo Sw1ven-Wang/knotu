@@ -1,3 +1,4 @@
+import { hasBwrapIsolation } from './platform-skips.js';
 import { join } from 'node:path';
 import { writeFile } from 'node:fs/promises';
 import { expect,test,vi } from 'vitest';
@@ -167,7 +168,7 @@ test('a read-only team passes custom deliverable and acceptance to the superviso
   });
 });
 
-test('a suggested writable team needs affirmative approval and generates an independent reviewer',async()=>{
+test.skipIf(!hasBwrapIsolation)('a suggested writable team needs affirmative approval and generates an independent reviewer',async()=>{
   await initArtifactRepo();
   const saved=await api('workflows','POST',{graph:linear('规划',agent('base','codex',{permission:'read-only'}))},201);
   const path='workflows/'+saved.id+'/planning';

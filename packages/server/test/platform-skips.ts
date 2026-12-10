@@ -2,12 +2,14 @@ import { existsSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { vi } from 'vitest';
-import { memberIsolationCommand } from '../src/member-isolation.js';
+import { probeBwrap } from '../src/member-isolation.js';
+import { adapters } from '../src/adapters/index.js';
 
 export const isWindows = process.platform==='win32';
 export const hasLinuxProcSocket = process.platform==='linux'&&existsSync('/proc/net/tcp')&&existsSync('/proc/self/fd');
 export const hasLinuxProbeShim = process.platform==='linux'&&existsSync('/bin/sh');
-export const hasBwrapIsolation = Boolean(memberIsolationCommand());
+export const hasBwrapIsolation = Boolean(probeBwrap().outer);
+export const hasClaudeSandbox = adapters.claude.sandbox?.().available===true;
 export const hasPosixFileModes = !isWindows;
 export const hasPosixToolLauncher = !isWindows&&existsSync('/bin/sh')&&existsSync('/usr/bin/env');
 export const hasDebianApt = process.platform==='linux'&&existsSync('/usr/bin/apt-get')&&existsSync('/usr/bin/dpkg-deb');

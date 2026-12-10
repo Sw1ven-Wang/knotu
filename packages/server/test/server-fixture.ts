@@ -9,6 +9,7 @@ import { afterEach, beforeEach, expect, vi } from 'vitest';
 import { WebSocket } from 'ws';
 import type { AgentNode, Cli, Edge, Graph, Node } from '@weave/core';
 import { startServer } from '../src/server.js';
+import { hasClaudeSandbox } from './platform-skips.js';
 
 export let app: Awaited<ReturnType<typeof startServer>>;
 export let directory: string;
@@ -99,7 +100,7 @@ export const end: Node = { id: 'end', name: '交付', type: 'end' };
 export const link = (from: string, to: string, options: Partial<Edge> = {}): Edge => ({ id: from + '-' + to, from, to, op: 'always', ...options });
 export const agent = (id: string, cli: Cli, options: Partial<AgentNode> = {}): AgentNode =>
   ({ id, name: id, type: 'agent', cli, prompt: '[node=' + id + ']', fields: [{ name: 'result', type: 'string' }],
-    ...(process.platform==='win32'&&cli==='claude'?{permission:'workspace-write-no-shell'} as const:{}), ...options });
+    ...(!hasClaudeSandbox&&cli==='claude'?{permission:'workspace-write-no-shell'} as const:{}), ...options });
 export function graph(name: string, nodes: Node[], edges: Edge[]): Graph {
   return { name, goal: '完成目标', nodes, edges, material: '', limit: 40, dispatch: 'pipeline' };
 }
