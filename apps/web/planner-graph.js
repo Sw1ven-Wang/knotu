@@ -58,7 +58,7 @@ function planRule(raw){
 }
 function changePlanNode(flow,raw){
   const p=planObject(raw,'节点'),id=planId(p.id);
-  planKeys(p,['id','type','cli','name','prompt','inputs','fields','delivery','maxReworks','joinMode','pairMode','finish','deliver','permission','sessionPolicy','shareContext','summaryLimit','providerProfile','workspace','topic','topicSource','participants','moderator','maxRounds','endWhen','keepRecentRounds'],'节点');
+  planKeys(p,['id','type','cli','name','prompt','inputs','fields','delivery','maxReworks','joinMode','pairMode','mergeArtifacts','finish','deliver','permission','sessionPolicy','shareContext','summaryLimit','providerProfile','workspace','topic','topicSource','participants','moderator','maxRounds','endWhen','keepRecentRounds'],'节点');
   let n=flow.nodes.find(n=>n.id===id);
   const kind=planChoice(p.type??n?.type,['agent','start','end','branch','join','loop','discussion'],'节点类型');
   if(n&&n.type!==kind)throw Error('已有节点 '+id+' 的类型不同，请使用新 ID');
@@ -100,6 +100,7 @@ function changePlanNode(flow,raw){
   }
   if(kind==='loop'&&p.maxReworks!==undefined)n.maxReworks=planCount(p.maxReworks,'返工上限');
   if(kind==='join'&&p.joinMode!==undefined)n.joinMode=planChoice(p.joinMode,['all','any'],'汇合条件');
+  if(kind==='join'&&p.mergeArtifacts!==undefined)n.mergeArtifacts=planFlag(p.mergeArtifacts,false);
   if(kind==='join'&&p.pairMode!==undefined)n.pairMode=planChoice(p.pairMode,['task','arrival'],'汇合配对方式');
   if(kind==='end'&&p.finish!==undefined)n.finish=planChoice(p.finish,['all','first'],'交付方式');
   if(kind==='end'&&p.deliver!==undefined)n.deliver=planText(p.deliver,'最终交付字段',160);

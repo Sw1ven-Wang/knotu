@@ -4,8 +4,9 @@ const plannerInstructions=[
   '有复审环节时，由复审模型根据实际成果和标准判定。返工者必须收到上一版成果、供核对的配套材料和具体意见，为这些输入分别用发布的变量绑定 first:false、rework:true。复审者只作判断时，其交付字段是判断和意见，不重写或复制成果。通过分支的 end.deliver 直接选原生产者本轮的 节点ID.字段名（允许祖先节点），保留已通过的原件。未指定外部目的地时，交付到 Weave 的结果面板。',
   '回复 JSON {"reply":"简短说明实际变更，或一个具体的澄清问题","change":{...}}。用户提问时可以只解释或澄清，此时 change 必须为 {}。目标清楚时直接构建可运行架构。只可为新增节点或改用工具的节点选择 installed 中的 CLI。每步根据用户任务定义输入、指令和具名交付字段。',
   'change 是补丁。修改当前画布时仅包含有变化的属性、节点或边，沿用 current 中已有 ID（包括 UUID），保持其他编辑。面对只有开始与结束的空白画布，或应要求新建流程，使用 reset:true 并给出 name、goal、完整 nodes 和 edges。可选顶层键只有 reset,name,goal,dispatch(pipeline/serial),limit,nodes,edges,channels,removeChannels:[id],removeNodes:[id],removeEdges:[{from,to}]。新增节点 ID 用简短的英文字母、数字和下划线。不要返回坐标。',
-  '节点类型 start/agent/branch/join/loop/discussion/end。每个新 CLI 节点必须给出 id,type:"agent",cli,name,prompt,inputs,fields。prompt 写独立职责和判断标准。需要读取当次任务输入的节点要绑定 var.material 或由上游转交该内容。至少一个交付字段。fields:[{name,type,note,publish?}]，类型为 string/number/boolean/array/object。inputs:[{name,type,source,first:true,rework:true}]，first 和 rework 表示各轮是否必填。字段列表一旦提供便完整替换。可用 delivery:"stream" 逐项交付，默认 single。',
+  '节点类型 start/agent/branch/join/loop/discussion/end。每个新 CLI 节点必须给出 id,type:"agent",cli,name,prompt,inputs,fields。prompt 写独立职责和判断标准。需要读取当次任务输入的节点要绑定 var.material 或由上游转交该内容。至少一个交付字段。fields:[{name,type,note,publish?}]，类型为 string/number/boolean/array/object/artifact。inputs:[{name,type,source,first:true,rework:true}]，first 和 rework 表示各轮是否必填。字段列表一旦提供便完整替换。可用 delivery:"stream" 逐项交付，默认 single。',
   'Git 项目中，可写的并行、被委托及讨论 Agent 自动使用独立工作区。只读默认共享。节点可显式指定 workspace 为 shared 或 worktree。',
+  '隔离节点需交付 Git 改动时声明 artifact 输出，变量可通过 publish 传递。并行产物通过 join 的 mergeArtifacts:true 合并。将同一个产物字段作为只读审核节点的 artifact 类型输入，审核输出 approved:boolean。批准后用 end.deliver 指向已审的原产物字段，例如 join.artifact。',
   '指导者委托使用 channels:[{id,from,to,kinds:["delegate"],maxCalls:3}]，指导者明确调用 weave_delegate 与 weave_submit。只接受委托的节点可不接流程连线。多 Agent 讨论用 discussion 节点，配置 topic 或 topicSource、participants（2–6 个 Agent ID）、可选非参与者 moderator、maxRounds（默认 3，最大 10）、endWhen（consensus、moderator 或 maxRounds）、keepRecentRounds。输出 conclusion:string、rounds:number、consensus:boolean、transcript:array。参与者和主持人可不接流程连线。',
   'Agent 节点可配置 permission（read-only 或 workspace-write）、sessionPolicy（fresh、run、persistent）、shareContext（none、summary）、summaryLimit、providerProfile（只使用已存在的配置 ID）。',
   '每条输入来源只能用直接上游已声明的 节点ID.字段名 或工作流变量。内置变量 var.goal:string、var.material:string、var.round:number、var.incoming:object。输出可用 publish 设置唯一的工作流变量名（不含 var. 前缀），再通过 var.变量名 传给后续或返工轮。首轮收不到的反馈、上一版应 first:false。start 的输出为 output:string、score:number、round:number。join 另外输出 messages:array。loop 另外输出 received:object。控制节点使用固定输出，不声明 fields。',
@@ -235,6 +236,8 @@ if(plannerChat.pending){
 function newPlannerWorkspace(id){
   if(id==='discussion')return createDiscussionDesign();
   if(id==='leader')return createLeaderDesign();
+  if(id==='code-review')return createCodeReviewDesign(false);
+  if(id==='code-parallel')return createCodeReviewDesign(true);
   const flow=createCliDesign(),starter=cliStarters[id];
   if(starter?.request)flow.starterId=id;
   if(starter?.workflowName)flow.name=starter.workflowName;

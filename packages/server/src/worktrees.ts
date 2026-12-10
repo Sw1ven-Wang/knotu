@@ -166,12 +166,16 @@ export class Worktrees {
     return path;
   }
   private completedTrees() {
+    const cutoff=new Date(Date.now()-7*86400000).toISOString();
     return this.store.db.prepare(
       "SELECT w.* FROM worktrees w LEFT JOIN runs r ON r.id=w.run_id "+
       "WHERE (r.id IS NULL OR (r.status='done' AND w.persistent=0)) "+
       "AND NOT EXISTS (SELECT 1 FROM dispatches d WHERE d.run_id=w.run_id AND "+
-      "(d.process_clean=0 OR d.cleanup_error IS NOT NULL OR d.status IN ('running','waiting')))"
-    ).all() as Tree[];
+      "(d.process_clean=0 OR d.cleanup_error IS NOT NULL OR d.status IN ('running','waiting'))) "+
+      "AND NOT EXISTS (SELECT 1 FROM agent_sessions s JOIN dispatches d ON d.session_id=s.id "+
+      "WHERE r.id IS NOT NULL AND d.run_id=r.id AND s.cli_session_id IS NOT NULL "+
+      "AND (s.cwd=w.path OR instr(s.cwd,w.path||?)=1) AND d.ended_at>=?)"
+    ).all(sep,cutoff) as Tree[];
   }
   private owns(row:Tree) {
     if(row.path===this.root||!inside(this.root,row.path)||!row.gitdir||!row.marker)return false;

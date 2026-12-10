@@ -268,7 +268,7 @@ export class Engine {
           this.runGraph(this.store.run(runId)).nodes.some(node=>node.type==='agent'&&this.writesShared(node)))))
         startWarning='已有运行可能写入共享工作区。共享写入会排队，可改用隔离工作区并行运行。';
       const state = createRun(graph);
-      this.store.db.prepare("INSERT INTO runs (id,workflow_id,workflow_version_id,status,state_json,started_at,base_sha,workspace_defaults) VALUES (?,?,?,'running',?,?,?,1)")
+      this.store.db.prepare("INSERT INTO runs (id,workflow_id,workflow_version_id,status,state_json,started_at,base_sha,workspace_defaults) VALUES (?,?,?,'running',?,?,?,2)")
         .run(id, workflowId, version.version_id, JSON.stringify(state), this.store.timestamp(),base);
       if(startWarning)this.store.log(id,[{title:'共享工作区',output:startWarning}]);
     });

@@ -6,6 +6,8 @@ const cliTools={
 const cliStarters={
   discussion:{title:'多 Agent 讨论',description:'Codex 主持，Claude Code 和 Antigravity 讨论设计方案。',icon:'workflow',color:'lilac'},
   leader:{title:'指导者委托',description:'Codex 分别委托给 Claude Code 和 Antigravity，再汇总交付。',icon:'git-branch',color:'lilac'},
+  'code-review':{title:'代码改动与审核',description:'在独立工作区改代码，通过只读审核后发布 Git 产物。',icon:'git-branch',color:'blue'},
+  'code-parallel':{title:'并行编码后发布',description:'两路隔离编码，汇合 Git 产物后审核发布。',icon:'git-branch',color:'lilac'},
   blank:{title:'空白工作流',description:'描述你的目标，或在画布上添加步骤。',icon:'plus',color:'mint'},
   'question-review':{title:'双 Codex 出题与审核',workflowName:'试题生成与审核',description:'退回时修改原题，通过后发布题面。',icon:'book-open',color:'mint',
     request:'让一个 Codex 出题并给出参考答案，另一个 Codex 独立审核。两者都要对照本次任务输入中的要求。审核未通过，把原题、答案和具体意见送回出题者修改，直到通过。通过后只发布本轮题面。'},
@@ -61,6 +63,38 @@ function createDiscussionDesign(){
  const no={...edge(talk.id,split.id,'equals','false'),field:'consensus'};
  Object.assign(flow,{name:'多 Agent 讨论',goal:'比较本地任务记录的存储方案，汇总共识或分歧。',
   nodes:[start,talk,host,claude,agy,end,split],edges:[edge(start.id,talk.id),yes,no]});
+ arrange(flow);
+ return flow;
+}
+
+function createCodeReviewDesign(parallel){
+ const flow=createCliDesign(),[start,end]=flow.nodes;
+ const artifact=def('artifact','artifact','本回合 Git 改动');
+ const makeWriter=(name,task)=>Object.assign(cliStep('codex',name,task),{
+  workspace:'worktree',inputs:[goalInput(),input('material','string','var.material')],fields:[artifact]
+ });
+ const first=makeWriter(parallel?'实现主要改动':'实现改动',
+  '按任务目标和材料实现主要代码改动。提交 artifact:null，Weave 会将本次 Git 改动填入该字段。');
+ const producers=[first],edges=[edge(start.id,first.id)];
+ let source=first;
+ if(parallel){
+  const second=makeWriter('补充独立测试','根据任务材料补充测试，修改与实现节点不同的文件。提交 artifact:null，由 Weave 填入 Git 改动。');
+  source=Object.assign(control('join','combine'),{mergeArtifacts:true});
+  producers.push(second,source);
+  edges.push(edge(start.id,second.id),edge(first.id,source.id),edge(second.id,source.id));
+ }
+ const review=Object.assign(cliStep('codex','审核改动','检查输入产物的差异是否满足任务目标，提交批准结果与意见。'),{
+  permission:'read-only',inputs:[goalInput(),input('artifact','artifact',source.id+'.artifact')],
+  fields:[def('approved','boolean','是否通过'),def('feedback','string','审核意见')]
+ });
+ end.deliver=source.id+'.artifact';
+ const approved={...edge(review.id,end.id,'equals','true'),field:'approved'};
+ const rejected=control('end','rejected');
+ rejected.name='交付审核意见';rejected.deliver=review.id+'.feedback';
+ const reject={...edge(review.id,rejected.id,'equals','false'),field:'approved'};
+ Object.assign(flow,{name:parallel?'并行编码后发布':'代码改动与审核',
+  goal:'按任务材料实现并审核 Git 改动，将通过审核的产物发布到结果分支。',
+  nodes:[start,...producers,review,end,rejected],edges:[...edges,edge(source.id,review.id),approved,reject]});
  arrange(flow);
  return flow;
 }

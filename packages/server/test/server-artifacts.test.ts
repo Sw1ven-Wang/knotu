@@ -1,4 +1,5 @@
 import { git, head } from '../src/worktrees.js';
+import { runInNewContext } from 'node:vm';
 import * as core from '@weave/core';
 import { writeFile, readFile, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -33,7 +34,12 @@ test('snapshots parallel writes, reviews exact merge, and publishes without touc
   const artifacts=app.store.db.prepare('SELECT node,sha,tree FROM artifacts WHERE run_id=? ORDER BY node').all(run.id);
   expect(artifacts.map(item=>item.node)).toEqual(['a','b','join']);
   for(const item of artifacts)expect(git(directory,['rev-parse',String(item.sha)+'^{tree}']).trim()).toBe(item.tree);
-  expect(app.store.db.prepare('SELECT path FROM worktrees WHERE run_id=?').all(run.id)).toEqual([]);
+  const registered=()=>app.store.db.prepare('SELECT path FROM worktrees WHERE run_id=?').all(run.id);
+  await vi.waitFor(()=>expect(registered()).toHaveLength(2));
+  app.store.db.prepare('UPDATE dispatches SET ended_at=? WHERE run_id=?')
+    .run(new Date(Date.now()-8*86400000).toISOString(),run.id);
+  await app.engine.worktrees.cleanup();
+  expect(registered()).toEqual([]);
   await writeFile(join(directory,'untracked.txt'),'dirty');
   await api('runs/'+run.id+'/merge-result','POST',{mode:'ff'},409);
   await rm(join(directory,'untracked.txt'));
@@ -233,6 +239,60 @@ test('defaults writable delegated, discussion and parallel agents to isolation o
   expect(modes(false)).toEqual({a:'shared',b:'shared',c:'shared',d:'shared',e:'shared',f:'shared'});
 });
 
+test('does not isolate an exclusive review and rework loop by default',()=>{
+  const writer=agent('write','codex');
+  const judge=agent('review','claude',{permission:'read-only',fields:[{name:'approved',type:'boolean'}]});
+  const loop={id:'retry',name:'retry',type:'loop'} as const;
+  const design=graph('Sequential review',[start,writer,judge,loop,end],[
+    link('start','write'),link('write','review'),
+    link('review','end',{field:'approved',op:'equals',value:'true'}),
+    link('review','retry',{field:'approved',op:'equals',value:'false'}),link('retry','write'),
+  ]);
+  expect(core.worktreeDefaults(design,true).nodes.find(node=>node.id==='write')).toMatchObject(writer);
+  expect(core.worktreeDefaults(design,true).nodes.find(node=>node.id==='write')).not.toHaveProperty('workspace');
+  expect(core.worktreeDefaults(design,true,true).nodes.find(node=>node.id==='write')).toMatchObject({workspace:'worktree'});
+  judge.fields=[{name:'score',type:'number'}];
+  design.edges=design.edges.filter(edge=>edge.from!=='review').concat(
+    link('review','end',{op:'gte',value:'80'}),link('review','retry',{op:'lt',value:'80'}),
+  );
+  expect(core.worktreeDefaults(design,true).nodes.find(node=>node.id==='write')).not.toHaveProperty('workspace');
+});
+
+test('ships code templates with a path from isolated edits through review to the result',async()=>{
+  const design=await readFile(new URL('../../../apps/web/cli-design.js',import.meta.url),'utf8');
+  let index=0;
+  const factory=runInNewContext(design+';createCodeReviewDesign',{
+    key:()=> 'node'+(++index),goalInput:core.goalInput,arrange:()=>{},
+    edge:(from:string,to:string,op:NonNullable<Parameters<typeof link>[2]>['op']='always',value?:string)=>link(from,to,{op,value}),
+    control:(type:string,id:string)=>({id,type,name:id}),
+    def:(name:string,type:string,note:string)=>({name,type,note}),
+    input:(name:string,type:string,source:string)=>({name,type,source,first:true,rework:true}),
+  }) as (parallel:boolean)=>Parameters<typeof core.validateGraph>[0];
+  for(const parallel of [false,true]){
+    const template=factory(parallel);
+    expect(core.validateGraph(template)).toEqual([]);
+    const join=template.nodes.find(node=>node.type==='join');
+    if(parallel)expect(join).toMatchObject({mergeArtifacts:true});
+    const reviewer=template.nodes.find(node=>node.type==='agent'&&node.permission==='read-only');
+    expect(reviewer).toMatchObject({inputs:expect.arrayContaining([expect.objectContaining({type:'artifact'})])});
+  }
+});
+
+test('preflights undeclared worktree output and direct artifact release without review',async()=>{
+  await initArtifactRepo();
+  const missing=linear('Missing artifact',agent('write','codex',{workspace:'worktree'}));
+  const flow=await api('workflows','POST',{graph:missing},201);
+  const checked=await api('workflows/'+flow.id+'/preflight','POST');
+  expect(checked.issues).toContainEqual(expect.objectContaining({id:'write.artifact-unused',status:'warn'}));
+
+  const unaudited=linear('Missing review',agent('write','codex',{workspace:'worktree',fields:[artifactField]}));
+  const target=unaudited.nodes.at(-1)!;
+  if(target.type==='end')target.deliver='write.artifact';
+  const other=await api('workflows','POST',{graph:unaudited},201);
+  const result=await api('workflows/'+other.id+'/preflight','POST');
+  expect(result.issues).toContainEqual(expect.objectContaining({id:'end.artifact-review',status:'fail'}));
+},15000);
+
 test('runs a writable parallel node with omitted workspace in an isolated directory',async()=>{
   await initArtifactRepo();
   const design=artifactGraph();
@@ -242,6 +302,13 @@ test('runs a writable parallel node with omitted workspace in an isolated direct
   for(const row of app.store.dispatches(run.id)){
     const cwd=app.engine.sessions.get(row.session_id!).cwd;
     if(row.node_key==='judge')expect(cwd).toBe(directory);
-    else expect(cwd?.startsWith(app.engine.worktrees.root)).toBe(true);
+    else {
+      expect(cwd?.startsWith(app.engine.worktrees.root)).toBe(true);
+      expect(await stat(cwd!).then(info=>info.isDirectory())).toBe(true);
+      expect(app.engine.sessions.canTakeOver(app.engine.sessions.get(row.session_id!))).toBe(true);
+    }
   }
-},15000);
+  const session=app.store.dispatches(run.id).find(row=>row.node_key==='a')!.session_id!;
+  const takeover=await api('sessions/'+session+'/takeover','POST',{prompt:'Explain the implementation.'},202);
+  await vi.waitFor(()=>expect(app.store.dispatch(takeover.id)?.status).toBe('done'),{timeout:8000});
+},18000);

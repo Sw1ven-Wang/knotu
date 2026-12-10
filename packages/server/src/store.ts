@@ -221,7 +221,7 @@ export class Store {
     });
   }
   graphForRun(row:RunRow) {
-    return worktreeDefaults(this.version(row.workflow_version_id),Boolean(row.workspace_defaults&&row.base_sha));
+    return worktreeDefaults(this.version(row.workflow_version_id),Boolean(row.workspace_defaults&&row.base_sha),row.workspace_defaults===1);
   }
   run(id: string): RunRow {
     const row = this.db.prepare('SELECT * FROM runs WHERE id=?').get(id) as RunRow | undefined;

@@ -7,7 +7,7 @@ import { constants } from 'node:fs';
 import { availableParallelism, freemem, platform, release, tmpdir } from 'node:os';
 import { dirname, isAbsolute, relative, sep } from 'node:path';
 import type { Cli, Graph, Permission } from '@weave/core';
-import { validateGraph, worktreeDefaults } from '@weave/core';
+import { ancestors, schema, validateGraph, worktreeDefaults } from '@weave/core';
 import { claudeEnvironment, cliEnvironment, redactSecrets } from './cli-environment.js';
 import { claudeSandbox, cliIds, commands, resolveCommand, verifiedVersions } from './runner.js';
 import { isLoopbackHost, providerForCli, Providers } from './providers.js';
@@ -358,7 +358,30 @@ export class Environment {
         }));
         else add(head,node.id,node.name);
         add(byId.get('host.tmp'),node.id,node.name);
+        if(node.permission!=='read-only'){
+          const declared=schema(node).filter(field=>field.type==='artifact');
+          const names=new Set(declared.flatMap(field=>[node.id+'.'+field.name,...(field.publish?['var.'+field.publish]:[])]));
+          const forwarded=resolved.nodes.some(target=>
+            target.type==='agent'&&target.inputs?.some(input=>names.has(input.source))||
+            target.type==='end'&&(target.deliver&&names.has(target.deliver)||
+              (!target.deliver||target.deliver==='auto')&&schema(node).length===1&&
+              resolved.edges.some(edge=>edge.from===node.id&&edge.to===target.id))||
+            target.type==='join'&&target.mergeArtifacts&&resolved.edges.some(edge=>edge.from===node.id&&edge.to===target.id));
+          if(!declared.length||!forwarded)push('artifact-unused','Git 产物',{
+            status:'warn',summary:'该隔离节点的改动未配置下游产物或结果交付。请声明 artifact 输出并传给审核或产物汇合。',
+          });
+        }
       }
+    }
+    for(const node of resolved.nodes){
+      if(node.type!=='end'||!node.deliver||node.deliver==='auto')continue;
+      const upstream=ancestors(resolved,node.id);
+      const declared=upstream.some(source=>schema(source).some(field=>field.type==='artifact'&&
+        (node.deliver===source.id+'.'+field.name||Boolean(field.publish&&node.deliver==='var.'+field.publish))));
+      if(declared&&!upstream.some(source=>source.type==='agent'&&source.permission==='read-only'&&
+        schema(source).some(field=>field.name==='approved'&&field.type==='boolean')))
+        issues.push({id:node.id+'.artifact-review',label:node.name+' · Git 产物',nodeId:node.id,status:'fail',
+          summary:'发布 Git 产物需要上游只读 Agent 审核同一个产物，并填写 approved 布尔字段。',durationMs:0});
     }
     for(const channel of graph.channels??[]){
       const source=graph.nodes.find(node=>node.id===channel.from);
