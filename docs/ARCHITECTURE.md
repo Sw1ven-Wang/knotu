@@ -192,7 +192,7 @@ Weave 调用 Git 时禁用 fsmonitor、hooks、分页器、外部 diff、凭据 
 
 ## M9 CLI 设置
 
-`GET /api/settings/clis` 返回 `{enabledClis}`。 `PUT /api/settings/clis` 接收 `{cli, enabled}` 并返回更新后的列表。缺少持久化覆盖项时，启用状态按当前是否安装计算。状态和环境检测接口也返回启用列表。
+`GET /api/settings/clis` 返回 `{enabledClis}`。 `PUT /api/settings/clis` 接收 `{cli, enabled}` 并返回更新后的列表。第一次找到未设置过的 CLI 时会保存启用设置。仍未安装且从未设置的 CLI 保持未设置。状态和环境检测接口也返回启用列表。
 
 `POST /api/environment/batches` 以 `{scope:"cli",cli}`、`{scope:"all"}` 或 `{scope:"preflight",workflowId,versionId}` 创建批次预览。响应包含一次性凭据、选项键和手动引导。`POST /api/environment/batches/run` 只接收 `{nonce,selected}`，选择必须为预览键的子集。可加 `?stream=1` 接收逐项 NDJSON 进度。
 

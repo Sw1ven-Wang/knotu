@@ -8,7 +8,13 @@ export class CliSettings {
   get enabled():Cli[]{
     const overrides=new Map(this.store.db.prepare('SELECT cli,enabled FROM enabled_clis').all()
       .map(row=>[row.cli,Boolean(row.enabled)]));
-    return cliIds.filter(cli=>overrides.get(cli)??Boolean(resolveCommand(cli,this.workspace)));
+    const remember=this.store.db.prepare('INSERT OR IGNORE INTO enabled_clis(cli,enabled) VALUES(?,1)');
+    return cliIds.filter(cli=>{
+      if(overrides.has(cli))return overrides.get(cli);
+      if(!resolveCommand(cli,this.workspace))return false;
+      remember.run(cli);
+      return true;
+    });
   }
 
   set(cli:Cli,enabled:boolean){
@@ -17,6 +23,6 @@ export class CliSettings {
   }
 
   assertEnabled(cli:Cli){
-    if(!this.enabled.includes(cli))throw new HttpError(422,'该节点使用的 CLI 已停用（'+cli+'）。');
+    if(!this.enabled.includes(cli))throw new HttpError(422,'CLI 已停用（'+cli+'）。');
   }
 }

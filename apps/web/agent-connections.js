@@ -122,7 +122,7 @@ function environmentCardStatus(checks){
  const install=checks.find(check=>check.id.endsWith('.install'));
  const login=checks.find(check=>check.id.endsWith('.login'));
  const keyChecks=checks.filter(check=>/\.(?:install|login|tools)$|\.permission\./.test(check.id));
- if(install?.status==='fail')return {status:'fail',label:'未安装'};
+ if(install?.status==='fail')return {status:'fail',label:'已启用 · 未安装'};
  if(login?.status==='fail')return {status:'warn',label:'未登录（可改用提供方配置）'};
  if(!install||keyChecks.some(check=>!check.status))return {status:'pending',label:'检测中'};
  if(keyChecks.some(check=>['warn','fail'].includes(check.status)))return {status:'warn',label:'部分可用'};

@@ -26,6 +26,24 @@ test.skipIf(process.platform==='win32')('defaults by installation until the work
   expect(crossOrigin.status).toBe(403);
 });
 
+test.skipIf(process.platform==='win32')('keeps a formerly detected CLI enabled across restarts if it disappears',async()=>{
+  vi.stubEnv('HOME',directory);
+  vi.stubEnv('PATH','/missing-tools');
+  expect((await api('settings/clis')).enabledClis).toContain('codex');
+  vi.stubEnv('WEAVE_TEST_CLI_CODEX',undefined);
+  await app.close();
+  replaceApp(await startServer({workspace:directory,database:join(directory,'weave.sqlite'),port:0}));
+  const snapshot=await api('environment?refresh=1');
+  expect(snapshot.enabledClis).toContain('codex');
+  expect(snapshot.checks).toContainEqual(expect.objectContaining({
+    id:'codex.install',status:'fail',remedies:expect.arrayContaining([expect.objectContaining({tier:'manual'})]),
+  }));
+  const batch=await api('environment/batches','POST',{scope:'cli',cli:'codex'},201);
+  expect(batch.steps).toContainEqual(expect.objectContaining({checkId:'codex.install',remedy:expect.objectContaining({id:'install-cli'})}));
+  await api('settings/clis','PUT',{cli:'codex',enabled:false});
+  expect((await api('environment/batches','POST',{scope:'cli',cli:'codex'},422)).error).toBe('CLI 已停用（codex）。');
+});
+
 test('omits a disabled CLI from probes, planner options, and newly issued repair offers',async()=>{
   const marker=join(directory,'probe-marker'), binary=join(directory,'probe.mjs');
   await writeFile(binary,"import {writeFileSync} from 'node:fs';writeFileSync("+JSON.stringify(marker)+",'called');");
