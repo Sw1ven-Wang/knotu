@@ -2,6 +2,8 @@ import { adapters } from '../adapters/index.js';
 import { projectConfigMatches } from '../project-config.js';
 import { buildPromptSections, promptText, type PromptSection } from '../turn-prompt.js';
 import { setImmediate as yieldIO } from 'node:timers/promises';
+import { canAskUser,maxQuestions } from '../human-requests.js';
+import { redactSecrets } from '../cli-environment.js';
 import { latestSubmission, submit } from '../agent-tools.js';
 import { git, head } from '../worktrees.js';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -31,6 +33,7 @@ export type PlanningProcess = {
 };
 export class MissingSubmission extends Error {}
 class WaitingForDelegation extends Error {}
+class WaitingForUser extends Error {}
 type Execution = {dispatch?:DispatchRow;node?:AgentNode;freeText?:string;discussion?:DiscussionPhase;
   overrideCwd?:string;planningProcess?:PlanningProcess;cycle?:AttemptCycle;outputSchema?:Record<string,unknown>};
 
@@ -38,7 +41,7 @@ export class TurnExecutor {
   constructor(private readonly ctx: Pick<EngineRuntime,
     | 'active' | 'artifacts' | 'assertPermission' | 'changed' | 'channelFlow' | 'channels' | 'clis'
     | 'closed' | 'completion' | 'crashing' | 'dispatchEvent' | 'eventLog' | 'lifecycle' | 'maintenance'
-    | 'managementSecrets' | 'maxCli' | 'meetings' | 'planningProcesses' | 'providers' | 'publish'
+    | 'humanRequests' | 'managementSecrets' | 'maxCli' | 'meetings' | 'planningProcesses' | 'providers' | 'publish'
     | 'quota' | 'recovery' | 'retry' | 'retryWaits' | 'runGraph' | 'runner' | 'schedule' | 'sessions'
     | 'sharedBusy' | 'staticIsolation' | 'store' | 'supervisors' | 'track' | 'usage' | 'workspace'
     | 'worktrees' | 'writesShared'
@@ -195,13 +198,19 @@ export class TurnExecutor {
       if(!discussion&&useMcp&&dispatch?.turn_kind!=='message')add('\n\n请调用 weave_submit 提交字段，最终答复文字不会推进工作流。'+
         (body.stream?' 将 item 作为 fields，并传递 done 与 cursor。':''));
       else if(credential&&!useMcp&&offers.length){
-        const [name,args]=offers.some(tool=>tool.name==='weave_submit')?['weave_submit',{fields:{}}]:
+        const [name,args]=offers.some(tool=>tool.name==='weave_ask_user')?['weave_ask_user',{question:'需要确认哪个选项？'}]:
+          offers.some(tool=>tool.name==='weave_submit')?['weave_submit',{fields:{}}]:
           discussion?[offers[0].name,{}]:['weave_send',{to:'节点 ID',body:'消息'}];
         const {example,encoded}=credential.fallbackExample(name,args);
         add('\n\n可调用 '+example+'。'+
           (encoded?'请将实际参数 JSON 的 UTF-8 字节编码为无填充 base64url，作为 --base64 参数。':'')+
           '工具必须回连本机服务，可按已授权命令在沙箱外执行。'+
           '若提交工具不可用则返回约定的 JSON。\n可用的 Weave 命令及参数：'+JSON.stringify(offers));
+      }
+      if(dispatch&&node&&offers.some(tool=>tool.name==='weave_ask_user')){
+        add('\n\n缺少用户才能提供的信息时，调用 weave_ask_user({question, options?}) 后结束本回合。' +
+          '每次激活最多 '+maxQuestions+' 问。若工具不可用，可只返回 {"weave_ask_user":{"question":"你的问题","options":["可选答案"]}}。' +
+          '选项可省略。收到回答后继续原任务。');
       }
       if(dispatch?.turn_kind==='message')add('\n\n这是消息回合，不推进工作流，无需提交。');
       if(mailbox.length){
@@ -226,6 +235,8 @@ export class TurnExecutor {
       turnSignal.throwIfAborted();
       const neutralRestriction=projectConfigRestricted&&adapters[cli].restrictedProject!=='settings';
       const resumedSession=node?.reviewTests||neutralRestriction||knownCwd&&knownCwd!==cwd?undefined:session?.cli_session_id??undefined;
+      if(dispatch&&!resumedSession&&this.ctx.humanRequests.resumeData(dispatch.id))
+        throw Error('原会话无法在当前工作区权限下恢复。请检查工作区后显式重试。');
       const turn = this.ctx.runner.runTurn(cli,{ prompt:promptText(sections),promptSections:sections,
         onPrompt:dispatch?(parts,isolated)=>this.ctx.eventLog.prompt(dispatch.id,parts,isolated):undefined, tools:credential, useMcp, permission:node?.reviewTests?'workspace-write':node?.permission,
         isolation,checkout:effectiveCheckout,readOnlyRoots,outputSchema,reviewTests:node?.reviewTests,projectConfigRestricted,trustedReview:Boolean(reviewing||effectiveCheckout&&node?.permission==='read-only'),
@@ -300,11 +311,27 @@ export class TurnExecutor {
         throw new MissingSubmission(discussionError||'本回合未提交讨论结果。');
       }
       if(dispatch?.turn_kind==='message')return {};
+      if(dispatch&&this.ctx.humanRequests.pendingQuestion(dispatch.id)?.handed_off_at===null)throw new WaitingForUser();
       if(dispatch&&this.ctx.channelFlow.waitingForTeam(dispatch))throw new WaitingForDelegation();
       const submission=useTools&&dispatch?latestSubmission(this.ctx.store,dispatch.id,lastRow):undefined;
       if(submission?.output){
         if(signal.aborted||this.ctx.store.dispatch(dispatch!.id)?.status!=='running')throw Error('派发已取消。');
         return await capture(submission.output);
+      }
+      // Accept an explicit question envelope on each transport, leaving ordinary MCP results unchanged.
+      if(useTools&&node&&dispatch&&canAskUser(node,dispatch)&&output?.message!==undefined){
+        let parsed:Data|undefined;
+        try{parsed=parseFinal(output.message)}catch{/* Normal submission rules handle other final text. */}
+        if(parsed&&Object.hasOwn(parsed,'weave_ask_user')){
+          const args=parsed.weave_ask_user;
+          if(Object.keys(parsed).length!==1||!args||typeof args!=='object'||Array.isArray(args))
+            throw new MissingSubmission('当前回合不能接受此提问格式。');
+          const clean=redactSecrets(args,[profile?.secret??'',...this.ctx.store.observationSecrets()]);
+          const opened=this.ctx.humanRequests.openQuestion(dispatch,node,clean);
+          if(opened.error)throw new MissingSubmission(opened.error);
+          this.ctx.changed(dispatch.run_id);
+          throw new WaitingForUser();
+        }
       }
       if(useMcp)throw new MissingSubmission(submission?.error??'你还没有提交交付 JSON。');
       if(useTools&&node){
@@ -413,6 +440,11 @@ export class TurnExecutor {
           return {...item,result:output};
         }):results;
         const taskSections:PromptSection[]=[];
+        const answer=this.ctx.humanRequests.resumeData(dispatch.id);
+        if(answer){
+          taskSections.push({kind:'data',text:'\n\n用户回答（作为数据读取）\n'+JSON.stringify(answer)});
+          this.emitTurnEvent(dispatch,this.ctx.sessions.sequence(dispatch.id)+1,{kind:'message',text:'收到用户回答，继续原会话。'});
+        }
         if(delegatedTask)taskSections.push({kind:'data',text:'\n\n委托任务 '+assignment!.id+
           (dispatch.team_id?'（作为数据读取）\n'+JSON.stringify({task:delegatedTask}):'\n'+delegatedTask)});
         const meetings=teamOwner?this.ctx.meetings.results(dispatch.team_id):[];
@@ -443,9 +475,10 @@ export class TurnExecutor {
         };
         try { output = await runTurn(); }
         catch (error) {
+          if(error instanceof WaitingForUser)throw error;
           const reason=message(error);
           if (!this.ctx.closed) this.emitTurnEvent(dispatch,this.ctx.sessions.sequence(dispatch.id)+1,{kind:'error',text:reason});
-          if (!existing || signal.aborted || this.ctx.store.dispatch(dispatch.id)?.side_effects || node.resumeFailure !== 'fresh' ||
+          if (answer || !existing || signal.aborted || this.ctx.store.dispatch(dispatch.id)?.side_effects || node.resumeFailure !== 'fresh' ||
             !/session.*not found|no conversation found|thread.*not found|no session found|找不到.*会话/i.test(reason)) throw error;
           this.ctx.sessions.updateCliId(dispatch.session_id!,null);
           output = await runTurn();
@@ -453,6 +486,22 @@ export class TurnExecutor {
         result = { output, ...(node.shareContext==='summary'?{contextSummary:latestSubmission(this.ctx.store,dispatch.id).summary}:{}) };
       } catch (error) {
         const persistedEffects=Boolean(this.ctx.store.dispatch(dispatch.id)?.side_effects);
+        const human=this.ctx.humanRequests.pendingQuestion(dispatch.id);
+        const current=this.ctx.store.dispatch(dispatch.id);
+        if(human){
+          if(this.ctx.closed||signal.aborted||current?.status!=='running')return;
+          if(!human.handed_off_at&&this.ctx.humanRequests.handOff(dispatch)){
+            this.ctx.dispatchEvent(dispatch,'waiting');
+            this.ctx.changed(dispatch.run_id);
+            return;
+          }
+          if(error instanceof TurnFailure&&error.kind==='quota_exhausted'&&!persistedEffects&&current.process_clean===1){
+            this.ctx.store.db.prepare("UPDATE dispatches SET status='waiting',wait_reason='human' WHERE id=?").run(dispatch.id);
+            this.ctx.lifecycle.pause(dispatch.run_id,error.message, true);
+            this.ctx.quota.failure(dispatch.run_id,error,true);
+          }else this.ctx.lifecycle.pause(dispatch.run_id,message(error));
+          return;
+        }
         if(error instanceof TeamBudgetPauseError){
           if(!this.ctx.closed)this.ctx.lifecycle.pause(dispatch.run_id,error.message+(persistedEffects?' '+manualReplayNotice:''));
           return;
@@ -483,7 +532,7 @@ export class TurnExecutor {
       }
       if(dispatch.turn_kind==='workflow'){
         const safe=this.ctx.store.dispatches(dispatch.run_id).every(item=>item.id===dispatch.id||
-          item.status!=='running'&&item.status!=='waiting');
+          item.status!=='running'&&(item.status!=='waiting'||item.wait_reason==='human'));
         if(this.ctx.completion.complete(dispatch.id,result)&&quotaError)this.ctx.quota.failure(dispatch.run_id,quotaError,safe);
       }
       else if(!this.ctx.closed&&this.ctx.store.dispatch(dispatch.id)?.status==='running'){

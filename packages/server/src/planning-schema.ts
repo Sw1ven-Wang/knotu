@@ -29,7 +29,7 @@ const nodeType=(type:string,optional:Record<string,Schema>={})=>object({id:strin
 const node={anyOf:[
   nodeType('start'),nodeType('branch'),
   nodeType('agent',{cli,prompt:string,inputs:array(input),fields:array(field),delivery:enumeration('single','stream'),
-    permission,workspace,sessionPolicy:enumeration('fresh','run','persistent'),shareContext:enumeration('none','summary'),
+    permission,workspace,allowAskUser:boolean,sessionPolicy:enumeration('fresh','run','persistent'),shareContext:enumeration('none','summary'),
     summaryLimit:integer,providerProfile:string,team,clearTeam:boolean}),
   nodeType('approval',{inputs:array(input),prompt:string}),
   nodeType('end',{requiredHumanApproval:string,deliver:{...string,description:'节点ID.字段名，例如 review.report'},finish:enumeration('first','all')}),

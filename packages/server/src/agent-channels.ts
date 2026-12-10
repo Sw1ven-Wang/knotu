@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { AgentNode, Data, Graph, Json } from '@weave/core';
 import type { DispatchRow } from './store.js';
 import { Store } from './store.js';
+import { askUserTool,canAskUser } from './human-requests.js';
 import { submitTool } from './agent-tools.js';
 import { supervisorTools, mergeArtifactsTool } from './supervisor.js';
 import type { Supervisor } from './supervisor.js';
@@ -22,6 +23,7 @@ export class AgentChannels {
   tools(graph:Graph, dispatch:DispatchRow, node:AgentNode, final=false) {
     const list=[submitTool];
     if(final)return list;
+    if(canAskUser(node,dispatch))list.push(askUserTool);
     const owner=this.supervisors.isOwner(dispatch);
     if(owner){
       list.push(...supervisorTools);

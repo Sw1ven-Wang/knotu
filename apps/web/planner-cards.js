@@ -127,7 +127,7 @@ function teamBudgetPanel(run,team){
 function waitLabel(run,nodeId){
  const reasons=nodeId?[run.waitReasons?.[nodeId]]:Object.values(run.waitReasons??{});
  if(reasons.includes('approval'))return '等待人工审批';
- if(reasons.includes('human'))return '等待人工回应';
+ if(reasons.includes('human'))return '等待用户回答';
  if(reasons.includes('meeting')||waitingForMeeting(run,nodeId))return '等待讨论结论';
  if(reasons.includes('delegation'))return '等待委托结果';
  if(reasons.includes('serial'))return '串行等待前序完成';
@@ -138,7 +138,7 @@ let approvalDraftRun;
 const approvalDrafts=new Map();
 function approvalCards(run){
  if(approvalDraftRun!==run.id){approvalDraftRun=run.id;approvalDrafts.clear()}
- return (run.interactions??[]).map(request=>{
+ return (run.interactions??[]).filter(request=>request.kind!=='question').map(request=>{
   const draft=approvalDrafts.get(request.id)??{comment:'',pending:false,error:''};
   if(request.status==='open')approvalDrafts.set(request.id,draft);else approvalDrafts.delete(request.id);
   const {snapshot,candidate,answer}=request;
@@ -204,6 +204,70 @@ async function openApprovalDiff(run,request){
   status.textContent='只读差异 · 基准 '+result.base;diff.textContent=result.diff||'此候选与基准没有文件差异。';
  }catch(error){status.textContent=error.message}
 }
+const questionDrafts=new Map();
+function questionCards(run,sessionId){
+ const requests=(run?.interactions??[]).filter(item=>item.kind==='question'&&(!sessionId||item.sessionId===sessionId));
+ return requests.map(request=>{
+  const pending=request.status==='open';
+  const card=planCard(pending?'等待用户回答':request.status==='cancelled'?'提问已取消':'已回答',
+   'circle-help','','approvalCard questionCard');
+  const from=document.createElement('small');
+  from.textContent=request.snapshot.title+' · 第 '+request.sequence+' 个问题';
+  const question=document.createElement('p');question.className='userQuestion';question.textContent=request.snapshot.question;
+  card.append(from,question);
+  if(!pending){
+   questionDrafts.delete(request.id);
+   if(request.answer){
+    const audit=document.createElement('p');audit.textContent=request.answer.answer;
+    card.append(audit);
+   }
+   return card;
+  }
+  const draft=questionDrafts.get(request.id)??{text:'',pending:false,error:''};
+  questionDrafts.set(request.id,draft);
+  const locked=run.status!=='running'||request.answerable===false;
+  const input=document.createElement('textarea');
+  input.rows=2;input.maxLength=3000;input.value=draft.text;
+  const label=document.createElement('label');label.append('回答',input);
+  const options=document.createElement('div');options.className='questionOptions';
+  for(const option of request.snapshot.options){
+   const button=planButton(option,()=>{input.value=option;updateAnswer();input.focus()});
+   options.append(button);
+  }
+  const error=document.createElement('p');error.setAttribute('role','status');
+  const send=planButton('发送回答',submit,true);
+  const sync=()=>{
+   input.disabled=locked||draft.pending;
+   for(const button of options.children){
+    button.disabled=input.disabled;button.setAttribute('aria-pressed',String(button.textContent===draft.text));
+   }
+   send.disabled=input.disabled||!draft.text.trim();
+   error.textContent=locked?'继续运行后可回答。':draft.error;
+  };
+  function updateAnswer(){draft.text=input.value;sync()}
+  input.oninput=updateAnswer;
+  if(options.children.length)card.append(options);
+  card.append(label,error);planActions(card,send);sync();
+  async function submit(){
+   if(send.disabled)return;
+   draft.pending=true;draft.error='';sync();
+   try{
+    await cliApi('runs/'+run.id+'/interactions/'+request.id,'POST',{expectedRevision:request.revision,answer:draft.text});
+   }catch(failure){draft.error=failure.message}
+   finally{
+    draft.pending=false;sync();
+    try{
+     if(currentRun?.id===run.id){
+      applyRun(await cliApi('runs/'+run.id));
+      if(panelView==='run')renderRunner();
+     }
+     void refreshSessionPanel();
+    }catch{}
+   }
+  }
+  return card;
+ });
+}
 function runCard(run){
  const details=run.waitingSharedWorkspace?'等待共享工作区':run.reason||
   (run.waiting?.length?(waitLabel(run)):run.status==='done'?'已完成 '+run.count+' 步':'');
@@ -220,7 +284,7 @@ function runCard(run){
   (run.release?'<p class="planSha">已审核产物 <code>'+esc(run.release.sha.slice(0,12))+'</code></p>':''),'planRunCard');
  if(run.projectConfigWarning){const warning=document.createElement('p');warning.textContent=run.projectConfigWarning;card.append(warning)}
  const scheduled=autoResumeCard(run);
- card.append(...approvalCards(run));
+ card.append(...questionCards(run),...approvalCards(run));
  if(run.usage)card.append(usageCard(run.usage));
  if(scheduled)card.append(scheduled);
  for(const meeting of run.meetings??[])card.append(teamMeetingCard(run,meeting));

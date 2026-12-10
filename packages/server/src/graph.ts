@@ -57,7 +57,7 @@ export function graphFrom(raw: unknown): Graph {
       requireShape(typeof node.cli === 'string' && (node.cli === '' || isCli(node.cli)) &&
         text(node.prompt, 24000) && optional(node.delivery, value => value === 'single' || value === 'stream'), 'Agent 配置无效。');
       requireShape(optional(node.sessionPolicy, value => typeof value==='string' && ['fresh','run','persistent'].includes(value)) &&
-        optional(node.reviewTests,value=>typeof value==='boolean') &&
+        optional(node.reviewTests,value=>typeof value==='boolean') && optional(node.allowAskUser,value=>typeof value==='boolean') &&
         optional(node.resumeFailure, value => value === 'fail' || value === 'fresh') &&
         optional(node.providerProfile, value => typeof value === 'string' && (value === '' || id(value))) &&
         optional(node.model, validModelId) && optional(node.shareContext,value=>value==='none'||value==='summary') &&

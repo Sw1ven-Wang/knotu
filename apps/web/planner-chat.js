@@ -232,6 +232,12 @@ function paintPlanningBanner(){
  const counts=['added','changed','removed'].map(key=>['nodes','edges','channels'].reduce((n,group)=>n+(diff[group]?.[key]?.length||0),0));
  const canConfirm=!plannerBusy&&!canvasDraft.unsaved&&planningSession?.stage==='awaiting_structure'&&!planningSession.activeTurnId;
  banner.innerHTML='<div><strong>草稿预览</strong><span class="planLegend"><span class="planAdded">新增 '+counts[0]+'</span><span class="planChanged">修改 '+counts[1]+'</span><span class="planRemoved">删除 '+counts[2]+'</span></span></div>';
+ const asks=graph.nodes.filter(node=>node.type==='agent'&&node.allowAskUser);
+ if(asks.length){
+  const summary=document.createElement('p');
+  summary.textContent='运行中可向人提问：'+asks.map(node=>node.name).join('、')+'（每次激活最多三问）';
+  banner.append(summary);
+ }
  const approvals=graph.nodes.filter(node=>node.type==='approval');
  if(approvals.length){
   const summary=document.createElement('p');
@@ -374,6 +380,14 @@ function renderPlannerPanel(){
 }
 function newPlannerWorkspace(id){
   const available=readyTemplateClis();
+  if(id==='clarify-audit'){
+   const flow=createReadOnlyAuditDesign(available);
+   const reviewer=flow.nodes.find(node=>node.type==='agent');
+   flow.name=cliStarters[id].title;
+   reviewer.allowAskUser=true;
+   reviewer.prompt='请先向用户确认审查的目录或问题，再按回答只读检查并提交报告。';
+   return flow;
+  }
   if(id==='code-audit')return createReadOnlyAuditDesign(available);
   if(id==='discussion')return createDiscussionDesign();
   if(id==='leader')return createLeaderDesign();

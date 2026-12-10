@@ -353,6 +353,7 @@ if(planning&&inputs.protocol===1){
    reset:true,name:'规划草稿',goal:restatement.goal,limit:40,nodes:[{id:'start',type:'start'},worker,{id:'end',type:'end'}],
    edges:[{from:'start',to:'worker'},{from:'worker',to:'end'}],
   };
+  if(key==='question-outline')worker.allowAskUser=true;
   const end=data.change.nodes.find(node=>node.type==='end');
   if(key==='delivery-object')end.deliver={node:'worker',field:'result'};
   if(key==='delivery-null')end.deliver=null;
@@ -450,7 +451,75 @@ if(config&&phase&&!prompt.includes('[abstain]')&&(!prompt.includes('[discussion-
   if(result.isError)throw Error(JSON.stringify(result.content));
  }finally{await client.close();}
 }
-if(config&&!phase&&!free&&!planning&&!prompt.includes('[invalid]')){
+const questionMode=/\[ask-user=(mcp|fallback|json|denied)(?::(\d+))?\]/.exec(prompt);
+const humanData=prompt.includes('用户回答（作为数据读取）\n')?
+ JSON.parse(prompt.split('用户回答（作为数据读取）\n').at(-1).split('\n\n')[0]):undefined;
+const stage=history.length+1;
+const shouldAsk=questionMode&&stage<=Number(questionMode[2]??1);
+let finalQuestion;
+if(questionMode&&humanData){
+ if(!resume)throw Error('human answer did not resume the native session');
+ if(fields.result)data.result=humanData.answer;
+ const gate=/\[ask-resume-hold=([^\]]+)\]/.exec(prompt)?.[1];
+ if(gate){
+  const deadline=Date.now()+20000;
+  while(Date.now()<deadline){
+   try{await access(gate);break}catch(error){if(error.code!=='ENOENT')throw error}
+   await new Promise(resolve=>setTimeout(resolve,20));
+  }
+ }
+}
+if(shouldAsk){
+ const parameters={question:'需要审查哪个目录？',options:['只看测试','全项目']};
+ if(questionMode[1]==='json')finalQuestion={weave_ask_user:parameters};
+ else if(questionMode[1]==='fallback'){
+  const launcher=prompt.match(/可调用 (?:'([^'\r\n]+\/weave-tool\.mjs)'|(\S+\/weave-tool\.mjs))/)?.slice(1).find(Boolean);
+  if(!launcher)throw Error('Missing question launcher');
+  const result=JSON.parse(execFileSync(launcher,['weave_ask_user','--base64',Buffer.from(JSON.stringify(parameters)).toString('base64url')],{encoding:'utf8'}));
+  if(!result.requestId)throw Error('Question command did not return a request ID');
+  finalQuestion=result;
+ }else{
+  const client=new Client({name:'weave-fake-question',version:'1'});
+  try{
+   await client.connect(new StdioClientTransport(config));
+   const offers=(await client.listTools()).tools;
+   if(questionMode[1]==='denied'){
+    if(offers.some(tool=>tool.name==='weave_ask_user'))throw Error('Disabled question tool advertised');
+    if(!(await client.callTool({name:'weave_ask_user',arguments:parameters})).isError)throw Error('Disabled question accepted');
+   }else{
+    if(!offers.some(tool=>tool.name==='weave_ask_user'))throw Error('Question tool missing');
+    if(prompt.includes('[ask-double]')){
+     const invalid=await client.callTool({name:'weave_ask_user',arguments:{question:'x'.repeat(2001),options:['重复','重复']}});
+     if(!invalid.isError)throw Error('Invalid question was accepted');
+    }
+    const reply=await client.callTool({name:'weave_ask_user',arguments:parameters});
+    if(stage>3){
+     if(!reply.isError||!JSON.stringify(reply.content).includes('上限'))throw Error('Question cap was not enforced');
+    }else{
+     if(reply.isError)throw Error(JSON.stringify(reply.content));
+     finalQuestion=JSON.parse(reply.content[0].text);
+     if(prompt.includes('[ask-double]')){
+      const duplicate=await client.callTool({name:'weave_ask_user',arguments:parameters});
+      if(!duplicate.isError)throw Error('Second question in one turn accepted');
+      const submission=await client.callTool({name:'weave_submit',arguments:{fields:data}});
+      if(!submission.isError)throw Error('Submission after question accepted');
+     }
+    }
+   }
+  }finally{await client.close();}
+ }
+ const barrier=/\[ask-hold=([^\]]+)\]/.exec(prompt)?.[1];
+ if(barrier&&finalQuestion){
+  await mkdir(dirname(path),{recursive:true});
+  await writeFile(path,JSON.stringify([...history,prompt]));
+  const deadline=Date.now()+20000;
+  while(Date.now()<deadline){
+   try{await access(barrier);break}catch(error){if(error.code!=='ENOENT')throw error}
+   await new Promise(resolve=>setTimeout(resolve,20));
+  }
+ }
+}
+if(config&&!phase&&!free&&!planning&&!prompt.includes('[invalid]')&&!finalQuestion){
  const client=new Client({name:'weave-fake-cli',version:'1'});
  try{
   await client.connect(new StdioClientTransport(config));
@@ -568,6 +637,7 @@ if(prompt.includes('[credential-probe]')){
  await writeFile(join(process.cwd(),'credential-probe.json'),JSON.stringify({path,token}));
 }
 let answer = free?'续接 '+history.length+' : '+prompt:prompt.includes('[invalid]') ? 'invalid JSON' : '\x60\x60\x60json\n' + JSON.stringify(output) + '\n\x60\x60\x60';
+if(finalQuestion)answer=JSON.stringify(finalQuestion);
 if (planning && inputs.protocol === 1 && inputs.turn.requestKey.startsWith('repair-json') && !inputs.repair) answer = 'invalid JSON';
 if (planning&&inputs.protocol===1&&inputs.turn.requestKey==='repair-diagnostic'&&!inputs.repair)
  answer='Authorization: Bearer fake-sensitive-credential\n'+'中'.repeat(7000);

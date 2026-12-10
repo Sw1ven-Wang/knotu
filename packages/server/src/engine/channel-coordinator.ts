@@ -10,7 +10,7 @@ import type { EngineRuntime } from './runtime.js';
 export class Channels {
   constructor(private readonly ctx: Pick<EngineRuntime,
     | 'active' | 'changed' | 'channels' | 'clis' | 'closed' | 'discussionFlow' | 'dispatchEvent'
-    | 'lastLaunch' | 'lifecycle' | 'mayWriteShared' | 'meetings' | 'quota' | 'runner' | 'sessions'
+    | 'humanRequests' | 'lastLaunch' | 'lifecycle' | 'mayWriteShared' | 'meetings' | 'quota' | 'runner' | 'sessions'
     | 'store' | 'supervisors' | 'turn'
   >) {}
 
@@ -59,7 +59,24 @@ export class Channels {
   }
 
   advanceChannels(row:RunRow,graph:Graph,state:RunState):boolean {
-    const dispatches=this.ctx.store.dispatches(row.id).filter(dispatch=>
+    const all=this.ctx.store.dispatches(row.id);
+    for(const dispatch of all){
+      if(dispatch.status!=='waiting'||dispatch.wait_reason!=='human'||dispatch.process_clean!==1||dispatch.cleanup_error||
+        this.ctx.active.has(dispatch.id)||!state.running.includes(dispatch.token_id)||!this.ctx.humanRequests.resumeData(dispatch.id))continue;
+      const node=graph.nodes.find(node=>node.id===dispatch.node_key);
+      if(node?.type!=='agent')continue;
+      if(!this.ctx.clis.enabled.includes(node.cli)){
+        this.ctx.lifecycle.pause(row.id,node.name+' 使用的 CLI 已停用（'+node.cli+'）。重新启用后可继续运行。');
+        return true;
+      }
+      const request=this.workflowRequest(graph,state,dispatch);
+      this.ctx.store.db.prepare("UPDATE dispatches SET status='running',wait_reason=NULL WHERE id=?").run(dispatch.id);
+      this.ctx.dispatchEvent(dispatch,'running');
+      this.ctx.changed(row.id);
+      this.ctx.turn.launchDispatch(dispatch,node,request,true);
+      return true;
+    }
+    const dispatches=all.filter(dispatch=>
       dispatch.status==='waiting'&&(dispatch.wait_reason==='delegation'||dispatch.wait_reason==='meeting'));
     for(const dispatch of dispatches){
       if(dispatch.status==='waiting'&&!this.ctx.active.has(dispatch.id)&&this.ctx.discussionFlow.advanceTeamMeeting(row,dispatch))return true;

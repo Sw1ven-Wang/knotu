@@ -69,6 +69,8 @@ export function validateGraph(graph: Graph, { connected = true }: { connected?: 
       }
     }
     if (node.type !== 'agent'&&node.type!=='discussion'&&node.type!=='approval') continue;
+    if(node.type==='agent'&&node.allowAskUser&&(node.permission!=='read-only'||node.team||node.reviewTests))
+      issues.push({code:'ask-user',nodeId:node.id,message:node.name+'：向人提问仅适用于不招募成员的常规只读 Agent。'});
     const catalog = inputSources(graph, node);
     if(node.type==='discussion'&&node.topicSource&&catalog.get(node.topicSource)?.type!=='string'&&
       !node.inputs?.some(input=>input.name===node.topicSource&&input.type==='string')){

@@ -74,7 +74,7 @@ export class Store {
     try {
       this.db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
       const version = Number(this.db.prepare('PRAGMA user_version').get()?.user_version);
-      if (version > 27) throw Error('此工作区数据库需要更新版本的 Weave。');
+      if (version > 28) throw Error('此工作区数据库需要更新版本的 Weave。');
       if (version === 0) this.db.exec('PRAGMA auto_vacuum=INCREMENTAL');
       if (version === 0) this.transaction(() => this.db.exec(
         'CREATE TABLE workflows (id TEXT PRIMARY KEY, name TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);' +
@@ -310,6 +310,11 @@ export class Store {
         CREATE INDEX human_requests_publication ON human_requests(run_id,node_key,output_revision);
         PRAGMA user_version=27;
       `));
+      if(version<28)this.transaction(()=>this.db.exec(`
+        ALTER TABLE human_requests ADD COLUMN handed_off_at TEXT;
+        CREATE INDEX human_requests_dispatch ON human_requests(dispatch_id,sequence);
+        PRAGMA user_version=28;
+      `));
     } catch (error) { this.db.close(); throw error; }
   }
   transaction<T>(fn: () => T): T {
@@ -473,7 +478,7 @@ export class Store {
   restoreHumanWait(id:string,state:RunState):RunState{
     const waiting=this.db.prepare(`SELECT h.token_uid FROM human_requests h LEFT JOIN dispatches d ON d.id=h.dispatch_id
       WHERE h.run_id=? AND h.status IN ('open','resolved') AND h.consumed_at IS NULL
-      AND (h.kind='approval' OR (d.status='waiting' AND d.wait_reason='human' AND d.process_clean=1 AND d.cleanup_error IS NULL))`).all(id);
+      AND (h.kind='approval' OR (h.handed_off_at IS NOT NULL AND d.status='waiting' AND d.wait_reason='human' AND d.process_clean=1 AND d.cleanup_error IS NULL))`).all(id);
     const reserved=new Set([...state.running,...waiting.map(row=>String(row.token_uid))]);
     return {...state,running:state.queue.filter(token=>reserved.has(token.uid)).map(token=>token.uid)};
   }

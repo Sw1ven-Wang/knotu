@@ -174,6 +174,10 @@ async function refreshSessionPanel(){
    finally{sessionButton.disabled=false;}
   };
   renderSessionControls(panel,session);
+  const questionRegion=panel.root.querySelector('.sessionQuestions');
+  const questionRun=session?.run_id?(currentRun?.id===session.run_id?currentRun:await cliApi('runs/'+session.run_id).catch(()=>null)):null;
+  if(!current())return;
+  questionRegion.replaceChildren(...questionCards(questionRun,selected));
   const list=panel.root.querySelector('.sessionRounds');
   if(panel.showing!==selected){
    list.replaceChildren();panel.rows.clear();panel.expanded=undefined;panel.showing=selected;
@@ -208,7 +212,7 @@ async function refreshSessionPanel(){
     row.card.open=(panel.expanded??auto)===turn.id;
    }
    row.card.querySelector('summary').textContent=(({takeover:'继续对话',delegate:'委托回合',message:'消息回合'})[turn.turn_kind]||'回合 '+(index+1))+' · '+
-    ({running:'执行中',waiting:'等待委托结果',done:'已完成',failed:'失败',cancelled:'已取消',interrupted:'已中断',retrying:'待重试',retried:'已重试'})[turn.status];
+    (turn.status==='waiting'&&turn.wait_reason==='human'?'等待用户回答':({running:'执行中',waiting:'等待委托结果',done:'已完成',failed:'失败',cancelled:'已取消',interrupted:'已中断',retrying:'待重试',retried:'已重试'})[turn.status]);
 
   }
  }catch(error){if(current())errorLine.textContent=error.message}
@@ -217,7 +221,7 @@ async function refreshSessionPanel(){
 function openNodeSession(node){
  openDialog(node.name+' · 会话','<section class="sessionPanel"><div class="sessionMeta"><small class="sessionIdentity">正在读取会话…</small><select class="sessionMenu" aria-label="选择会话" hidden></select></div>'+
   '<button type="button" data-session-older hidden>加载更早的会话</button><p class="sessionFeedback" role="status"></p>'+
-  '<button type="button" data-turn-older hidden>加载更早的回合</button><div class="sessionRounds"></div><div class="sessionControls"></div></section>');
+  '<div class="sessionQuestions"></div><button type="button" data-turn-older hidden>加载更早的回合</button><div class="sessionRounds"></div><div class="sessionControls"></div></section>');
  const root=dlg.querySelector('.sessionPanel');
  const panel={root,node,workflowId:graph.uid,rows:new Map(),drafts:new Map(),request:0,olderSessions:[],olderTurns:[]};
  sessionPanel=panel;

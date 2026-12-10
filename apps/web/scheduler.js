@@ -80,10 +80,10 @@ function applyRun(run,show=false){
  active=new Set(aligned?run.active:[]);waiting=new Set(aligned?run.waiting:[]);
  records=run.records.map(displayRecord);
  badgesDone.clear();
- if(aligned)for(const entry of records)if(entry.nodeId&&entry.round!==undefined)badgesDone.set(entry.nodeId,(badgesDone.get(entry.nodeId)||0)+1);
+ if(aligned)for(const entry of records)if(entry.nodeId&&entry.round!==undefined&&Array.isArray(entry.routes))badgesDone.set(entry.nodeId,(badgesDone.get(entry.nodeId)||0)+1);
  lastResult=run.outputs.length?{items:run.outputs,goal:run.goal,material:run.material,partial:!!run.missing}:null;
  if(show){sideTab='result';mobilePane='task'}
- const label=running?(run.waitingSharedWorkspace?'等待共享工作区 · ':run.interactions?.some(item=>item.status==='open')?'等待人工审批 · ':run.startWarning?run.startWarning+' · ':'流程运行中 · ')+'已完成 '+run.count+' 步'
+ const label=running?(run.waitingSharedWorkspace?'等待共享工作区 · ':run.interactions?.some(item=>item.status==='open')?waitLabel(run)+' · ':run.startWarning?run.startWarning+' · ':'流程运行中 · ')+'已完成 '+run.count+' 步'
   :run.status==='paused'?(run.reason||'运行已暂停')+' · 可恢复'
   :run.terminatedAt||run.reviewRejected?run.reason:run.outputs.length?(run.missing?'已收到部分交付 · '+run.missing:'已达成目标 · '+run.count+' 步')
   :run.missing?'本次输入已结束 · '+run.missing:'流程已结束 · 尚未到达目标';

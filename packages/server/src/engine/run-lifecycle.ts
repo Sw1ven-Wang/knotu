@@ -9,7 +9,7 @@ import type { EngineRuntime } from './runtime.js';
 export class RunLifecycle {
   constructor(private readonly ctx: Pick<EngineRuntime,
     | 'active' | 'artifactFlow' | 'assertPermission' | 'changed' | 'channelFlow' | 'clis' | 'closed'
-    | 'controlWork' | 'dispatchEvent' | 'maintenance' | 'planning' | 'providers' | 'quota' | 'recovery'
+    | 'controlWork' | 'dispatchEvent' | 'humanRequests' | 'maintenance' | 'planning' | 'providers' | 'quota' | 'recovery'
     | 'runGraph' | 'runView' | 'runner' | 'schedule' | 'sessions' | 'sharedBusy' | 'store'
     | 'supervisors' | 'waitingShared' | 'worktrees' | 'writesShared'
   >) {}
@@ -70,16 +70,19 @@ export class RunLifecycle {
     return this.ctx.runView.view(id);
   }
 
-  pause(id: string, reason='运行已暂停') {
-    if(this.ctx.quota.view(id)!==null)this.ctx.quota.cancel(id);
-    const cancelled = this.ctx.store.transaction(() => {
+  pause(id: string, reason='运行已暂停', quotaFailure=false) {
+    if(!quotaFailure&&this.ctx.quota.view(id)!==null)this.ctx.quota.cancel(id);
+    const stopped = this.ctx.store.transaction(() => {
       const row = this.ctx.store.run(id);
       if (row.status !== 'running') return [];
       const dispatches = this.ctx.store.dispatches(id).filter(item =>
         (item.status==='running'||item.status==='waiting')&&
         !(item.status==='waiting'&&item.wait_reason==='human'&&item.process_clean===1&&!item.cleanup_error));
-      const cancel=this.ctx.store.db.prepare("UPDATE dispatches SET status='cancelled',ended_at=? WHERE id=?");
-      for(const dispatch of dispatches)cancel.run(this.ctx.store.timestamp(),dispatch.id);
+      const stop=this.ctx.store.db.prepare("UPDATE dispatches SET status=?,ended_at=? WHERE id=?");
+      for(const dispatch of dispatches){
+        dispatch.status=this.ctx.humanRequests.pendingQuestion(dispatch.id)?'interrupted':'cancelled';
+        stop.run(dispatch.status,this.ctx.store.timestamp(),dispatch.id);
+      }
       this.ctx.channelFlow.cancelChannels(id,false,true);
       this.ctx.supervisors.suspend(id);
       for(const dispatch of dispatches)this.ctx.sessions.idle(dispatch.session_id);
@@ -96,9 +99,9 @@ export class RunLifecycle {
       return dispatches;
     });
     this.ctx.waitingShared.delete(id);
-    for (const dispatch of cancelled) {
+    for (const dispatch of stopped) {
       this.ctx.active.get(dispatch.id)?.controller.abort();
-      this.ctx.dispatchEvent(dispatch, 'cancelled');
+      this.ctx.dispatchEvent(dispatch,dispatch.status);
     }
     this.ctx.changed(id);
     return this.ctx.runView.view(id);
@@ -161,7 +164,8 @@ export class RunLifecycle {
       const interrupted = allDispatches.filter(dispatch => dispatch.status === 'interrupted' && (dispatch.turn_kind === 'workflow'||dispatch.turn_kind==='discussion'&&!dispatch.team_id));
       if (retryId) {
         if (!interrupted.some(dispatch => dispatch.id === retryId)) throw new HttpError(409, '此派发不可重试。');
-        this.ctx.store.db.prepare("UPDATE dispatches SET status='retrying' WHERE id=?").run(retryId);
+        if(!this.ctx.humanRequests.retryQuestion(retryId))
+          this.ctx.store.db.prepare("UPDATE dispatches SET status='retrying' WHERE id=?").run(retryId);
       } else if (interrupted.length) throw new HttpError(409, '请显式重试被中断的派发。');
       this.ctx.store.db.prepare("DELETE FROM discussions WHERE run_id=? AND status='abstained'").run(id);
       if(teamBudget!==undefined)this.ctx.supervisors.extendBudget(id,teamBudget);

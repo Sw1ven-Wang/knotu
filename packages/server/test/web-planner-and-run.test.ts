@@ -141,3 +141,41 @@ test('the human approval template includes a valid gated release and the rejecti
   expect(design.edges).toContainEqual(expect.objectContaining({from:'human-approval',to:'human-rework',field:'approved',value:'false'}));
   expect(web.evaluate('WeaveCore.validateGraph(createHumanApprovalDesign())')).toEqual([]);
 });
+
+test('question cards use text for options and answers, share drafts across panels and refresh on submission',async()=>{
+  const text='<img src=x onerror="alert(1)">';
+  const question={id:'q',runId:'run-a',nodeId:'worker',kind:'question',sessionId:'ask-session',status:'open',
+    revision:0,snapshot:{title:'只读审查',question:text,options:[text,'全项目']},sequence:1};
+  const run={...webRun('run-a','a'),status:'running',interactions:[question],revision:2,waiting:['worker'],waitReasons:{worker:'human'}};
+  let current={...run,status:'paused'};
+  const web=await loadWeb({handle:request=>{
+    if(request.path==='/api/workflows/a/sessions/worker')return [{id:'ask-session',run_id:'run-a',busy:true}];
+    if(request.path==='/api/sessions/ask-session/turns')return [];
+    if(request.path==='/api/runs/run-a')return current;
+    if(request.path==='/api/runs/run-a/interactions/q'){
+      current={...run,revision:3,status:'done',waiting:[],interactions:[{
+        ...question,status:'resolved',revision:1,...{answer:{answer:text+'补充'}}}]};
+      return current.interactions[0];
+    }
+  }});
+  web.socket.receive({type:'run',run:current});
+  let card=web.select('.questionCard');
+  expect(button(card,'发送回答').disabled).toBe(true);
+  current=run;
+  web.socket.receive({type:'run',run});
+  card=web.select('.questionCard');
+  expect(card.querySelector('img')).toBeNull();
+  button(card,text).click();
+  expect(card.querySelector('textarea')?.value).toBe(text);
+  web.input('.questionCard textarea',text+'补充','input');
+  web.evaluate("openNodeSession(find('worker'))");
+  await vi.waitFor(()=>expect(web.select('.sessionQuestions textarea').getAttribute('maxlength')).toBe('3000'));
+  const reader=web.select('.sessionQuestions .questionCard');
+  expect(reader.querySelector('textarea')?.value).toBe(text+'补充');
+  button(reader,'发送回答').click();
+  await vi.waitFor(()=>expect(web.select('.sessionQuestions .questionCard').textContent).toContain('已回答'));
+  expect(web.select('#plannerRunCard .questionCard').textContent).toContain(text+'补充');
+  expect(web.requests).toContainEqual({
+    path:'/api/runs/run-a/interactions/q',method:'POST',body:{expectedRevision:0,answer:text+'补充'},
+  });
+});

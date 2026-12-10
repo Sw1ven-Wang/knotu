@@ -431,3 +431,17 @@ test('plans and persists a gated approval after intent and structure confirmatio
   expect((await api(workflow)).graph.nodes.find((node:{id:string})=>node.id==='end'))
     .toMatchObject({deliver:'worker.artifact',requiredHumanApproval:'human'});
 },12000);
+
+test('preserves the opt-in for a static read-only question through both planning confirmations',async()=>{
+  const {workflow,url,session}=await begin();
+  const stated=await say(url,session,'question-intent','先询问审查范围，再只读检查');
+  await accept(url,stated,'question-outline');
+  const draft=await finished(url,'question-outline');
+  expect(draft.draft?.nodes.find(node=>node.id==='worker')).toMatchObject({allowAskUser:true,permission:'read-only'});
+  const forbidden={...draft.draft!,nodes:draft.draft!.nodes.map(node=>
+    node.id==='worker'?{...node,permission:'workspace-write'}:node)};
+  await api(url+'/draft','PATCH',{...revision(draft),graph:forbidden},422);
+  const confirmed=await api(url+'/confirm-structure','POST',structure(draft));
+  expect((await api(workflow)).graph.nodes.find((node:{id:string})=>node.id==='worker')).toMatchObject({allowAskUser:true});
+  expect(confirmed.versionId).toBeTruthy();
+},12000);

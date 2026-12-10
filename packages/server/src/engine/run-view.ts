@@ -20,9 +20,9 @@ export class RunView {
       AND kind IN ('message','tool_call','command','error') ORDER BY seq DESC LIMIT 1`);
     return this.ctx.store.version(row.workflow_version_id).nodes.filter(node => node.type === 'agent' || node.type === 'discussion'||node.type==='approval').map(node => {
       if(node.type==='approval'){
-        const request=interactions.find(item=>item.nodeId===node.id);
+        const request=interactions.find(item=>item.kind==='approval'&&item.nodeId===node.id);
         return {id:node.id,name:node.name,status:request?.status==='open'?'waiting':request?.status==='resolved'?'done':request?.status,
-          seq:0,summary:request?.answer?.decision==='approve'?'已批准':request?.answer?.decision==='reject'?'已驳回':''};
+          seq:0,summary:(request?.kind==='approval'?request.answer?.decision:undefined)==='approve'?'已批准':(request?.kind==='approval'?request.answer?.decision:undefined)==='reject'?'已驳回':''};
       }
       const dispatch = latest.get(node.id);
       const cached=dispatch&&recorded.get(dispatch.id);
@@ -46,11 +46,16 @@ export class RunView {
   view(id: string) {
     const row = this.ctx.store.run(id), state = this.ctx.store.state(row);
     const dispatches = this.ctx.store.dispatches(id), cleanup = this.ctx.recovery.blockedProcesses(row.workflow_id);
-    const interactions=this.ctx.humanRequests.view(id);
-    const openApprovals=interactions.filter(request=>request.status==='open');
+    const turns=new Map(dispatches.map(dispatch=>[dispatch.id,dispatch]));
+    const interactions=this.ctx.humanRequests.view(id).map(item=>{
+      const dispatch=item.dispatchId?turns.get(item.dispatchId):undefined;
+      return {...item,sessionId:dispatch?.session_id,answerable:item.kind==='question'?
+        row.status==='running'&&(dispatch?.status==='running'||dispatch?.status==='waiting'&&dispatch.wait_reason==='human'):undefined};
+    });
+    const openRequests=interactions.filter(request=>request.status==='open');
     const graph=this.ctx.store.version(row.workflow_version_id);
     const blockedSteps=new Map<string,'serial'|'merge'>();
-    if(row.status==='running'&&openApprovals.length){
+    if(row.status==='running'&&openRequests.length){
       const reservations=new Set(state.running);
       const merges=new Set(graph.nodes.filter(node=>node.type==='join'&&node.mergeArtifacts).map(node=>node.id));
       for(const token of state.queue){
@@ -62,7 +67,7 @@ export class RunView {
     const waitReasons=Object.fromEntries([
       ...blockedSteps,
       ...dispatches.filter(dispatch=>dispatch.status==='waiting').map(dispatch=>[dispatch.node_key,dispatch.wait_reason??'unknown']),
-      ...openApprovals.map(request=>[request.nodeId,'approval']),
+      ...openRequests.map(request=>[request.nodeId,request.kind==='approval'?'approval':'human']),
     ]);
     return { id, terminatedAt:row.terminated_at??null, reworkExhausted:this.reworkExhausted(row), reviewRejected:row.status==='done'&&Boolean(row.reason?.startsWith('返工已达到上限')), workflowId: row.workflow_id, versionId: row.workflow_version_id, versionNumber:this.ctx.store.versionNumber(row.workflow_id,row.workflow_version_id), status: row.status,
       autoResumeAt:row.status==='paused'?this.ctx.quota.view(id):null, manualReplay:row.status==='paused'&&Boolean(row.manual_replay), quotaPaused:row.status==='paused'&&!row.manual_replay&&classifyFailure(row.reason??'')==='quota_exhausted',

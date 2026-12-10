@@ -60,7 +60,7 @@ export class Sessions {
     return session;
   }
   busy(id: string): boolean {
-    return Boolean(this.store.db.prepare("SELECT 1 FROM dispatches WHERE session_id=? AND (status IN ('running','waiting') OR process_clean=0) LIMIT 1").get(id));
+    return Boolean(this.store.db.prepare("SELECT 1 FROM dispatches WHERE session_id=? AND (status IN ('running','waiting') OR process_clean=0 OR       (status='interrupted' AND EXISTS(SELECT 1 FROM human_requests h WHERE h.dispatch_id=dispatches.id       AND h.kind='question' AND h.status IN ('open','resolved') AND h.consumed_at IS NULL))) LIMIT 1").get(id));
   }
   get(id: string): SessionRow {
     const row = this.store.db.prepare('SELECT * FROM agent_sessions WHERE id=?').get(id) as SessionRow | undefined;
@@ -107,7 +107,7 @@ export class Sessions {
     });
   }
   turns(session:SessionRow,before?:string) {
-    const rows=this.store.db.prepare(`SELECT id,run_id,attempt,status,turn_kind,started_at,ended_at FROM dispatches
+    const rows=this.store.db.prepare(`SELECT id,run_id,attempt,status,turn_kind,wait_reason,started_at,ended_at FROM dispatches
       WHERE session_id=? AND (? IS NULL OR rowid<(SELECT rowid FROM dispatches WHERE id=? AND session_id=?))
       ORDER BY rowid DESC LIMIT 100`).all(session.id,before??null,before??null,session.id).reverse();
     return rows;

@@ -340,7 +340,7 @@ export class Engine {
     }
     const awaitingApproval=state.failure?new Set(this.humanRequests.openTokenIds(id)):null;
     const unfinished=state.running.some(uid=>!awaitingApproval?.has(uid));
-    if (unfinished || candidates.length || this.store.dispatches(id).some(item=>item.status==='running'||item.status==='waiting')) return false;
+    if (unfinished || candidates.length || this.store.dispatches(id).some(item=>item.status==='running'||item.status==='waiting'&&(!state.failure||item.wait_reason!=='human'))) return false;
     const summary = summarize(graph, state);
     const failure=state.failure?.replace('可调整此节点的返工上限后继续。','可以结束运行并保留候选提交。');
     const reason = failure ?? (blocked.size ? '请重试被中断的派发。' : summary.pending ? '已到执行上限，请调整上限' : null);

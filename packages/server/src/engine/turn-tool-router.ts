@@ -12,7 +12,7 @@ import { message } from './runtime.js';
 import type { EngineRuntime } from './runtime.js';
 
 type ToolServices = Pick<EngineRuntime,'store'|'runner'|'sessions'|'managementSecrets'|'channels'|
-  'supervisors'|'artifacts'|'meetings'|'changed'|'schedule'>;
+  'humanRequests'|'supervisors'|'artifacts'|'meetings'|'changed'|'schedule'>;
 
 export function openTurnTools(ctx:ToolServices,options:{
   directory:string; offers:Tool[]; dispatch:DispatchRow; node:AgentNode; body:AgentRequest;
@@ -32,12 +32,17 @@ export function openTurnTools(ctx:ToolServices,options:{
     const serialized=JSON.stringify(clean);
     emit(ctx.sessions.sequence(dispatch.id)+1,{kind:'tool_call',name,
       input:Buffer.byteLength(serialized)<=16384?clean as Json:serialized.slice(0,4000)+'…'});
+    if(ctx.humanRequests.pendingQuestion(dispatch.id)?.handed_off_at===null)
+      return {error:'本回合已提问，请结束回合。'};
     markSideEffects(name==='weave_merge_artifacts');
     let result: Data;
     if(discussion){
       const error=discussionIssue(discussion,clean,teamDiscussion);
       observeDiscussion(error,clean as Data);
       result=error?{error}:{message:'已接收，请结束回合。'};
+    }else if(name==='weave_ask_user'){
+      result=ctx.humanRequests.openQuestion(dispatch,node,clean);
+      if(!result.error)ctx.changed(dispatch.run_id);
     }else if(name==='weave_spawn'){
       result=ctx.supervisors.spawn(graph!,dispatch,node,clean,to=>
         ctx.channels.add(graph!,dispatch,'delegate',{to,task:clean.task,inputs:clean.inputs},hop));
