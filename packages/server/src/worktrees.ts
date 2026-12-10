@@ -220,6 +220,16 @@ export class Worktrees {
     checkedWorktree(path);
     return this.cwd(path,true);
   }
+  async registeredCheckout(runId:string,cwd:string){
+    const entries=this.store.db.prepare('SELECT path FROM worktrees WHERE run_id=?').all(runId);
+    for(const entry of entries){
+      const path=String(entry.path);
+      if(!inside(path,cwd)||await this.cwd(path)!==cwd)continue;
+      checkedWorktree(path);
+      if(realpathSync(cwd)!==cwd)throw new HttpError(409,'咨询源工作区已重定向。');
+      return path;
+    }
+  }
   private async prepare(row:RunRow,node:Pick<AgentNode,'id'|'name'|'sessionPolicy'>,requested:string|null|undefined,path:string,exact:boolean){
     this.assertPersistentAvailable(row,node);
     const persistent=node.sessionPolicy==='persistent';

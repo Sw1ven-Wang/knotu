@@ -98,14 +98,15 @@ export class TurnExecutor {
     const consultation=delegated?.mode==='ask';
     const poolItem=dispatch?.turn_kind==='pool_item'?this.ctx.pool.assignment(dispatch.id):undefined;
     if(dispatch?.turn_kind==='pool_item'&&!poolItem)throw Error('池项派发已失效。');
-    const {node,session,row,inbound,knownCwd,member,writableMember,reviewing,memberRefs,isolated,cwd,initialHead,memberConflicts}=
-      await resolveTurnWorkspace(this.ctx,{node:options.node,dispatch,overrideCwd,inputs:body.inputs,round:body.round,consultation,poolWorker:Boolean(poolItem)});
+    const {node,session,row,inbound,knownCwd,member,writableMember,reviewing,memberRefs,isolated,cwd,consultationCheckout,initialHead,memberConflicts}=
+      await resolveTurnWorkspace(this.ctx,{node:options.node,dispatch,overrideCwd,inputs:body.inputs,round:body.round,
+        consultingParent:consultation?delegated.parent_dispatch_id:undefined,poolWorker:Boolean(poolItem)});
     const profile = node?.providerProfile ? this.ctx.providers.load(node.providerProfile, cli) : undefined;
     const useTools=Boolean(dispatch&&node&&freeText===undefined);
     const lockPath=isolated?this.ctx.worktrees.pathFor(row!,isolated):cwd;
     const capture=(result:Data)=>!consultation&&!poolItem&&row&&dispatch&&node&&!node.reviewTests&&useTools?
       this.ctx.worktrees.withPath(lockPath,async()=>{
-        if(memberRefs.length>1){
+        if(memberRefs&&memberRefs.length>1){
           try{
             const remaining=await this.ctx.artifacts.prepareMemberMerge(cwd,node,memberRefs,true);
             if(remaining.length)throw new MissingSubmission('请处理全部 Git 冲突后再提交：'+remaining.join(', '));
@@ -121,7 +122,7 @@ export class TurnExecutor {
     const mailbox=useTools&&!discussion&&!consultation&&!poolItem&&dispatch&&node?this.ctx.channels.inbox(dispatch.run_id,node.id):[];
     const hop=mailbox.reduce((max,item)=>Math.max(max,item.hop),0);
     signal.throwIfAborted();
-    const effectiveCheckout=overrideCwd??(isolated?lockPath:undefined);
+    const effectiveCheckout=overrideCwd??consultationCheckout??(isolated?lockPath:undefined);
     const gitProducer=Boolean(node&&row?.base_sha&&node.permission!=='read-only'&&gitDeliveryProducers(this.ctx.runGraph(row)).has(node.id));
     if(gitProducer&&!effectiveCheckout)throw new HttpError(422,'Git 交付链路中的可写节点必须使用独立 worktree。');
     const readOnlyRoots=node&&(effectiveCheckout||node.permission==='read-only')?await this.ctx.worktrees.repositoryWriteRoots():[];
@@ -224,7 +225,7 @@ export class TurnExecutor {
           JSON.stringify({askId:delegated.id,answer:'咨询答复'})+'。本回合只能回答当前咨询。');
       }
       if(offers.some(tool=>tool.name==='weave_ask')){
-        add('\n\n可用 weave_ask({to,question,context?}) 向获授权的目标咨询。'+consultationNotice+
+        add('\n\n可用 weave_ask({to,question,context?,artifacts?}) 向获授权的目标咨询。artifacts 可传本次运行的登记产物。'+consultationNotice+
           ' 提问成功后结束回合。若工具不可用，最终 JSON 可只返回 {"weave_ask":{"to":"目标节点 ID","question":"具体问题"}}。');
       }
       if(dispatch&&node&&offers.some(tool=>tool.name==='weave_ask_user')){

@@ -168,7 +168,7 @@ export class Channels {
   private delegateRequest(dispatch:DispatchRow):AgentRequest {
     const assignment=this.ctx.channels.assignment(dispatch.id);
     if(!assignment)throw Error('找不到委托任务。');
-    if(assignment.mode==='ask')return {inputs:{},round:1};
+    if(assignment.mode==='ask')return {inputs:{artifacts:(JSON.parse(assignment.task_json) as Data).artifacts??[]},round:1};
     return {inputs:(JSON.parse(assignment.task_json) as {inputs:Data}).inputs,round:1};
   }
 

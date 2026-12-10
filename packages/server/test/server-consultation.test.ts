@@ -4,7 +4,7 @@ import { expect, test, vi } from 'vitest';
 import { createRun } from '@weave/core';
 import type { AgentNode } from '@weave/core';
 import { startServer } from '../src/server.js';
-import { agent, api, app, channel, directory, fixtureRoot, launch, linear, replaceApp, runStatus, tool } from './server-fixture.js';
+import { agent, api, app, channel, directory, fixtureRoot, initArtifactRepo, launch, linear, replaceApp, runStatus, tool } from './server-fixture.js';
 
 const ask=(to:string,extra:Record<string,unknown>={})=>tool('weave_ask',{to,question:'检查范围？',context:{scope:'tests'},...extra});
 const asker=(prompt:string)=>agent('asker','codex',{permission:'read-only',prompt:'[node=asker] [consult-result] '+prompt});
@@ -43,6 +43,24 @@ test.each([
   expect(app.store.db.prepare('SELECT * FROM artifacts WHERE run_id=?').all(run.id)).toEqual([]);
   expect(app.store.db.prepare('SELECT status,mode,delivered FROM delegations WHERE run_id=?').all(run.id))
     .toEqual([{status:'done',mode:'ask',delivered:1}]);
+},16000);
+
+test('consultation reads the parent worktree and an explicitly supplied file artifact',async()=>{
+  await initArtifactRepo();
+  const source=agent('source','codex',{permission:'workspace-write',workspace:'worktree',
+    fields:[{name:'artifact',type:'artifact',artifactKind:'file'}],prompt:'[write=note.txt:report] [file-artifact]'});
+  const caller=agent('caller','codex',{permission:'workspace-write',workspace:'worktree',
+    inputs:[{name:'report',type:'artifact',source:'source.artifact',first:true,rework:true}],
+    prompt:'[write=candidate.txt:candidate] '+tool('weave_ask',{to:'target',question:'检查候选',artifactInputs:['report']})});
+  const target=consultant('codex','[consult-verify-checkout]');
+  const flow=linear('检查候选',source,caller);
+  flow.nodes.push(target);flow.channels=[channel('caller','target',['ask'])];
+  const run=await launch(flow);
+  const done=await runStatus(run.id,'done');
+  expect(done.consultations[0]).toMatchObject({status:'done',result:{answer:'先检查测试与边界条件'}});
+  const child=app.engine.sessions.get(done.consultations[0].sessionId);
+  const parent=app.store.dispatches(run.id).find(item=>item.node_key==='caller')!;
+  expect(child.cwd).toBe(app.engine.sessions.get(parent.session_id!).cwd);
 },16000);
 
 test('consultation strips test-review settings and does not read or consume a queued mailbox',async()=>{

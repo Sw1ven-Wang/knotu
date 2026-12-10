@@ -4,6 +4,7 @@ import type { DispatchRow } from './store.js';
 import { Store } from './store.js';
 import { askUserTool,canAskUser } from './human-requests.js';
 import { answerLimit,answerTool,consultationNotice,contextBytes,questionLimit } from './consultation.js';
+import type { Artifacts } from './artifacts.js';
 import { submitTool } from './agent-tools.js';
 import { supervisorTools, mergeArtifactsTool } from './supervisor.js';
 import type { Supervisor } from './supervisor.js';
@@ -15,7 +16,7 @@ export type Delegation = {id:string;parent_dispatch_id:string;from_node:string;t
 export type Mail = {id:string;from_node:string;to_node:string;body:string;hop:number;team_id:string|null};
 
 export class AgentChannels {
-  constructor(private store:Store,private supervisors:Supervisor) {}
+  constructor(private store:Store,private supervisors:Supervisor,private artifacts:Artifacts) {}
 
   private targets(graph:Graph, node:string, kind:Kind) {
     return (graph.channels??[]).filter(channel=>channel.from===node&&channel.kinds.includes(kind)).map(channel=>channel.to);
@@ -37,7 +38,8 @@ export class AgentChannels {
       if(!targets.length&&!owner)continue;
       list.push({name,description:(owner?'可以使用本团队的成员 ID。':'')+'已声明的静态目标：'+targets.join(', ')+(kind==='ask'?'。'+consultationNotice:''),
         inputSchema:{type:'object',properties:{to:{type:'string',...(owner?{}:{enum:targets})},[field]:{type:'string'},
-          ...(kind==='delegate'?{inputs:{type:'object'}}:kind==='ask'?{context:{type:'object'}}:{})},required:['to',field]}});
+          ...(kind==='delegate'?{inputs:{type:'object'}}:kind==='ask'?{context:{type:'object'},
+            artifacts:{type:'array',items:{type:'object'},maxItems:4}}:{})},required:['to',field]}});
     }
     if(dispatch.turn_kind==='delegate')list.push({name:'weave_reply',description:'提交当前委托的结果。当前委托 ID 随任务提供。',
       inputSchema:{type:'object',properties:{delegation_id:{type:'string'},result:{type:'object'},context_summary:{type:'string'}},required:['delegation_id','result']}});
@@ -90,8 +92,13 @@ export class AgentChannels {
     const context=args.context===undefined?{}:args.context;
     if(kind==='ask'&&(!context||typeof context!=='object'||Array.isArray(context)||
       Buffer.byteLength(JSON.stringify(context))>contextBytes||
-      Object.keys(args).some(key=>!['to','question','context'].includes(key))))
+      Object.keys(args).some(key=>!['to','question','context','artifacts'].includes(key))))
       return reject('咨询上下文须为最多 16 KiB 的对象。');
+    const requested=kind==='ask'?args.artifacts??[]:[];
+    if(!Array.isArray(requested)||requested.length>4)return reject('咨询最多接收 4 个本次运行的产物引用。');
+    const references=requested.map(value=>this.artifacts.reference(dispatch.run_id,value));
+    if(references.some(ref=>!ref)||new Set(references.flatMap(ref=>ref?.kind==='git-commit'?[ref.sha]:[])).size>1)
+      return reject('咨询只能接收本次运行登记的产物和一个 Git 版本。');
     if(!inputs||typeof inputs!=='object'||Array.isArray(inputs))return reject('inputs 必须为对象。');
     if(teamId&&Buffer.byteLength(JSON.stringify(inputs))>64*1024)return reject('inputs 对象上限为 64 KiB。');
     const links=this.store.db.prepare("SELECT from_node,to_node FROM delegations WHERE run_id=? AND status IN ('queued','running','interrupted')")
@@ -102,7 +109,7 @@ export class AgentChannels {
     if(this.fused(dispatch.run_id,channel.to))return reject('目标节点连续失败 3 次，委托已熔断。');
     if(!this.hasBudget(dispatch.run_id))return reject('已达到 Run 通信派发预算。');
     const target=dynamic||graph.nodes.find(node=>node.id===to);
-    const payload=kind==='ask'?{question:content,context,role:{name:target?.name,instructions:target?.prompt}}:{task:content,inputs};
+    const payload=kind==='ask'?{question:content,context,artifacts:references,role:{name:target?.name,instructions:target?.prompt}}:{task:content,inputs};
     this.store.db.prepare("INSERT INTO delegations(id,run_id,parent_dispatch_id,from_node,to_node,task_json,status,channel_id,depth,team_id,team_reserved,mode) VALUES(?,?,?,?,?,?,'queued',?,?,?,?,?)")
       .run(id,dispatch.run_id,dispatch.id,dispatch.node_key,channel.to,JSON.stringify(payload),channel.id,depth,teamId,Number(!!teamId),kind);
     this.log(dispatch,kind==='ask'?'发起咨询':'创建委托',channel.to+' · '+id);

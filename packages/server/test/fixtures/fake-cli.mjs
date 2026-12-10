@@ -585,6 +585,13 @@ if(consultation){
    !prompt.includes('只提交')&&prompt.includes('产物字段：')||
    (format==='codex'&&!args.some(value=>value.includes('read-only'))))throw Error('Consultation inherited another role or session');
  if(!consultation.question||!consultation.role?.name)throw Error('Missing consultation question or role');
+ if(prompt.includes('[consult-verify-checkout]')){
+  const checkout=JSON.parse(prompt.split('待审检出目录（数据）\n')[1].split('\n\n')[0]);
+  if((await readFile(join(checkout,'candidate.txt'),'utf8')).trim()!=='candidate')
+   throw Error('Consultation did not see the candidate checkout');
+  if((await readFile(inputs.artifacts[0].localPath,'utf8')).trim()!=='report')
+   throw Error('Consultation did not receive the explicit file artifact');
+ }
  const askId=prompt.match(/当前咨询 ID 为 ([a-f0-9-]+)/)?.[1];
  if(!askId)throw Error('Missing ask ID');
  const hold=/\[consult-hold=([^\]]+)\]/.exec(prompt)?.[1];
@@ -690,8 +697,9 @@ if(config&&!phase&&!free&&!planning&&!prompt.includes('[invalid]')&&!finalQuesti
     (action.roundOnly===undefined||action.roundOnly===round)&&
     (action.afterConsultation===undefined?!(action.name==='weave_ask'&&answered):Boolean(action.afterConsultation)===Boolean(answered)));
   const call=async action=>{
-    const {name,expectError,resultFile,afterDelegation:_,roundOnly:__,afterMeeting:___,resultCount:____,afterConsultation:_____,referenceFiles,referenceFile,referenceParam,allowEither,toolArguments,fromArtifactIndexes,fromReview,expectConflict,repeatMerge,...flat}=action;
+    const {name,expectError,resultFile,afterDelegation:_,roundOnly:__,afterMeeting:___,resultCount:____,afterConsultation:_____,referenceFiles,referenceFile,referenceParam,allowEither,toolArguments,fromArtifactIndexes,fromReview,expectConflict,repeatMerge,artifactInputs,...flat}=action;
     const parameters=toolArguments??flat;
+    if(artifactInputs)parameters.artifacts=artifactInputs.map(name=>inputs[name]);
     if(referenceFile){
       const reply=JSON.parse(await readFile(referenceFile,'utf8'));
       parameters[referenceParam??'to']=JSON.parse(reply[0].text).memberId;

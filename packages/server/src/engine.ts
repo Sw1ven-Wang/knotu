@@ -101,7 +101,7 @@ export class Engine {
     });
     this.supervisors = new Supervisor(store,cli=>this.clis.enabled.includes(cli)&&this.runner.available(cli),node=>this.assertPermission(node));
     this.meetings=new TeamMeetings(store,this.supervisors);
-    this.channels = new AgentChannels(store,this.supervisors);
+    this.channels = new AgentChannels(store,this.supervisors,this.artifacts);
     store.observationSecrets=()=>[...this.providers.allSecrets(),...managementSecrets(),
       ...Object.entries(process.env).flatMap(([name,value])=>value&&/(?:API_KEY|AUTH_TOKEN|OAUTH_TOKEN)$/i.test(name)?[value]:[])];
     this.eventLog=new EventLogStore(store,store.observationSecrets);

@@ -9,18 +9,35 @@ import type { EngineRuntime } from './runtime.js';
 type WorkspaceServices = Pick<EngineRuntime,'store'|'sessions'|'artifacts'|'supervisors'|'worktrees'|'workspace'>;
 
 export async function resolveTurnWorkspace(ctx:WorkspaceServices,options:{
-  node?:AgentNode; dispatch?:DispatchRow; overrideCwd?:string; inputs:Data; round:number; consultation?:boolean; poolWorker?:boolean;
+  node?:AgentNode; dispatch?:DispatchRow; overrideCwd?:string; inputs:Data; round:number; consultingParent?:string; poolWorker?:boolean;
 }){
   let {node}=options;
-  const {dispatch,overrideCwd,inputs,consultation}=options;
+  const {dispatch,overrideCwd,inputs,consultingParent}=options;
+  const consultation=Boolean(consultingParent);
   if(consultation&&node)node=consultationNode(node);
   if(node&&dispatch?.turn_kind==='delegate')node={...node,delivery:'single'};
   if(node&&dispatch?.turn_kind==='message')node={...node,permission:'read-only'};
   if(node?.team&&node.permission!=='read-only')throw new HttpError(422,'主管 Agent 必须使用只读权限。');
   const session = dispatch?.session_id ? ctx.sessions.get(dispatch.session_id) : undefined;
+  const knownCwd=session?.cwd;
   const row=dispatch?ctx.store.run(dispatch.run_id):undefined;
   const inbound=row?ctx.artifacts.references(row.id,inputs).filter(ref=>ref.kind==='git-commit'):[];
-  const knownCwd=session?.cwd;
+  let consultationCheckout:string|undefined;
+  if(consultingParent&&row&&dispatch&&node){
+    const parent=ctx.store.dispatch(consultingParent);
+    if(!parent||parent.run_id!==row.id||parent.process_clean!==1||parent.cleanup_error)
+      throw new HttpError(409,'咨询需等待提问回合完成清理。');
+    const parentCwd=parent.session_id?ctx.sessions.get(parent.session_id).cwd:undefined;
+    consultationCheckout=parentCwd?await ctx.worktrees.registeredCheckout(row.id,parentCwd):undefined;
+    if(!consultationCheckout&&inbound.length)
+      consultationCheckout=await ctx.worktrees.use(row,{id:dispatch.id,name:node.name,sessionPolicy:'fresh'},inbound[0].sha,true,'review');
+    if(consultationCheckout){
+      const cwd=await ctx.worktrees.cwd(consultationCheckout);
+      ctx.store.db.prepare('UPDATE agent_sessions SET cwd=? WHERE id=?').run(cwd,session!.id);
+      return {node,session,row,inbound,knownCwd,cwd,consultationCheckout,initialHead:null,memberConflicts:[],
+        member:false,writableMember:false,reviewing:false,memberRefs:[],isolated:undefined};
+    }
+  }
   const member=!consultation&&!options.poolWorker&&dispatch&&ctx.supervisors.member(dispatch.run_id,dispatch.node_key);
   const writableMember=Boolean(member&&node?.permission==='workspace-write');
   if(writableMember&&node?.workspace!=='worktree')throw new HttpError(422,'可写成员必须使用独立 worktree，禁止共享写入。');
@@ -62,5 +79,5 @@ export async function resolveTurnWorkspace(ctx:WorkspaceServices,options:{
     ctx.store.db.prepare('UPDATE dispatches SET initial_head=? WHERE id=?').run(initialHead,dispatch.id);
   if(knownCwd&&knownCwd!==cwd&&session)ctx.sessions.updateCliId(session.id,null);
   if(session)ctx.store.db.prepare('UPDATE agent_sessions SET cwd=? WHERE id=?').run(cwd,session.id);
-  return {node,session,row,inbound,knownCwd,member,writableMember,reviewing,memberRefs,isolated,cwd,initialHead,memberConflicts};
+  return {node,session,row,inbound,knownCwd,member,writableMember,reviewing,memberRefs,isolated,cwd,consultationCheckout,initialHead,memberConflicts};
 }
