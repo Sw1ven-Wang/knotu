@@ -10,7 +10,7 @@ async function refs(workspace:string,pattern:string):Promise<Ref[]>{
     .map(line=>{const [name,sha]=line.split('\0');return {name,sha};});
 }
 
-export async function collectHistory(store:Store,workspace:string,workflowId?:string,includeResults=false,options:{deleting?:boolean;blobsRoot?:string;retentionDays?:number;runId?:string}={}){
+export async function collectHistory(store:Store,workspace:string,workflowId?:string,includeResults=false,options:{deleting?:boolean;blobsRoot?:string;runId?:string}={}){
   if(workflowId)store.workflow(workflowId);
   const runs=store.db.prepare(
     "SELECT r.id,r.base_sha,coalesce((SELECT max(d.ended_at) FROM dispatches d WHERE d.run_id=r.id), r.started_at) AS finished FROM runs r WHERE (?=1 OR r.status='done') AND (? IS NULL OR r.workflow_id=?) "+
@@ -48,12 +48,22 @@ export async function collectHistory(store:Store,workspace:string,workflowId?:st
   }
   let removedBlobs:string[]=[];
   if(options.blobsRoot){
-    const cutoff=new Date(Date.now()-(options.retentionDays??7)*86400000).toISOString();
-    const purge=store.db.prepare("DELETE FROM artifacts WHERE run_id=? AND kind='file'");
-    for(const run of runs)if(String(run.finished)<=cutoff)purge.run(run.id);
+    pruneExpiredFiles(store,workflowId,options.runId);
     removedBlobs=await sweepOrphanBlobs(store,options.blobsRoot);
   }
   return {removed,skipped,removedBlobs};
+}
+
+function pruneExpiredFiles(store:Store,workflowId?:string,runId?:string,minimumDays=0){
+  const days=Math.max(store.retentionDays().effective,minimumDays);
+  const cutoff=new Date(Date.now()-days*86400000).toISOString();
+  store.db.prepare(`DELETE FROM artifacts WHERE kind='file' AND run_id IN (
+    SELECT r.id FROM runs r WHERE r.status='done' AND (? IS NULL OR r.workflow_id=?)
+    AND (? IS NULL OR r.id=?)
+    AND coalesce((SELECT max(d.ended_at) FROM dispatches d WHERE d.run_id=r.id),r.started_at)<=?
+    AND NOT EXISTS (SELECT 1 FROM dispatches d WHERE d.run_id=r.id
+      AND (d.process_clean=0 OR d.cleanup_error IS NOT NULL OR d.status IN ('running','waiting')))
+  )`).run(workflowId??null,workflowId??null,runId??null,runId??null,cutoff);
 }
 
 type Retention={worktreeDays:number;runDays:number;maxRuns:number;eventMiB:number};
@@ -141,7 +151,10 @@ export async function maintainStorage(store:Store,worktrees:Worktrees,blobsRoot:
   remove:(id:string)=>Promise<void>,workflowId?:string){
   const runs=await pruneStoredRuns(store,remove,workflowId);
   const removedWorktrees=await worktrees.cleanup();
-  const removedBlobs=await worktrees.withPath(blobsRoot,()=>sweepOrphanBlobs(store,blobsRoot));
+  const removedBlobs=await worktrees.withPath(blobsRoot,()=>{
+    pruneExpiredFiles(store,workflowId,undefined,worktrees.retentionDays);
+    return sweepOrphanBlobs(store,blobsRoot);
+  });
   if(runs.removedRuns.length||removedBlobs.length)compactStorage(store);
   return {...runs,removedWorktrees,removedBlobs};
 }

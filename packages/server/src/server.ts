@@ -334,7 +334,7 @@ export async function startServer(options: ServerOptions) {
         const data=await body(request);
         if(typeof data.includeResults!=='boolean')throw new HttpError(400,'请指定是否删除结果分支。');
         return send(response,200,await engine.worktrees.withPath(workspace,()=>engine.worktrees.withPath(engine.artifacts.blobsRoot,()=>
-          collectHistory(store,workspace,id,data.includeResults as boolean,{blobsRoot:engine.artifacts.blobsRoot,retentionDays:worktreeRetentionDays}))));
+          collectHistory(store,workspace,id,data.includeResults as boolean,{blobsRoot:engine.artifacts.blobsRoot}))));
       }
       if(id&&action==='preflight'&&!child&&method==='POST'){
         const result = await remedies.preflight(id,query.get('refresh')==='1');

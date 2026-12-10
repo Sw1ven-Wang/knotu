@@ -60,3 +60,21 @@ test('offline GC and the maintenance page apply the same limits to ended runs',a
   const {stdout}=await promisify(execFile)(process.execPath,[cli,'gc','--workspace',directory]);
   expect(JSON.parse(stdout).removedRuns).toEqual([seeds[1].id]);
 },20000);
+
+test('uses a hot-updated file retention window for workflow cleanup',async()=>{
+  const run=await launch(linear('动态保留期',agent('file','codex',{
+    fields:[{name:'artifact',type:'artifact',artifactKind:'file'}],
+    prompt:'[write=note.txt:retained] [file-artifact]',
+  })));
+  const done=await runStatus(run.id,'done');
+  const age=(days:number)=>app.store.db.prepare('UPDATE dispatches SET ended_at=? WHERE run_id=?')
+    .run(new Date(Date.now()-days*86400000).toISOString(),run.id);
+  const cleanup=()=>api('workflows/'+run.workflowId+'/collect-history','POST',{includeResults:false});
+  await api('settings/retention','PUT',{worktreeDays:30});
+  age(8);
+  expect((await cleanup()).removedBlobs).toEqual([]);
+  expect((await api('runs/'+run.id)).files).toHaveLength(1);
+  age(31);
+  expect((await cleanup()).removedBlobs).toContain(done.files[0].sha);
+  expect((await api('runs/'+run.id)).files).toEqual([]);
+});
