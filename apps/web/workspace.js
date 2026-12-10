@@ -78,6 +78,7 @@ function renderWorkspace(){
   zoomOut.onclick=()=>scaleBy(.85);zoomIn.onclick=()=>scaleBy(1.18);
   $('#tabs [data-view-logs]').onclick=()=>logs();
   $('#status').onclick=()=>logs();
+  renderAutoResumeStatus();
   if(typeof refreshRecovery==='function')refreshRecovery();
   paintPlanningBanner();transform();renderRunner();updateMobile();
   window.dispatchEvent(new Event('weave:workspace-render'));
@@ -157,6 +158,8 @@ function renderRunner(){
   if(currentRun?.conflict)renderArtifactConflict(body,currentRun);
   if(sideTab==='result'&&currentRun?.release)renderPublishedArtifact(body,currentRun);
   if(sideTab==='result'&&currentRun){
+    const scheduled=autoResumeCard(currentRun);
+    if(scheduled)body.prepend(scheduled);
     if(currentRun.files?.length)renderFiles(body,currentRun);
     if(currentRun.teamMerge)renderTeamMerge(body,currentRun);
     if(currentRun.rejectedReview)renderReviewRework(body,currentRun);

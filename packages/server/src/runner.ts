@@ -12,6 +12,7 @@ import type { Cli, Data, Field, Permission, WeaveEvent } from '@weave/core';
 import { randomUUID } from 'node:crypto';
 import { claudeEnvironment, cliEnvironment, redactSecrets } from './cli-environment.js';
 import { streamEvents } from './cli-events.js';
+import { normalizeStructuredPlan } from './planning-schema.js';
 import { providerLaunch } from './providers.js';
 import type { ProviderConfig } from './providers.js';
 export type { WeaveEvent } from '@weave/core';
@@ -46,6 +47,7 @@ export type TurnOptions = {
   signal: AbortSignal; planning?: boolean; timeoutMs?: number; idleTimeoutMs?: number; onProcess?: (identity: ProcessIdentity) => void; onCleanup?: (clean: boolean) => void;
   onPlanningAnswer?: (text:string) => void;
   launcher?: string[];
+  outputSchema?:Record<string,unknown>;
 };
 export interface CliAdapter {
   id: Cli;
@@ -97,7 +99,7 @@ export function invocation(id: Cli, prompt: string, output: string, planning = f
       : permission==='full'?['--dangerously-bypass-approvals-and-sandbox']
       : ['-c','sandbox_mode='+JSON.stringify(permission),'-c','approval_policy="never"',
         ...(permission==='workspace-write'?['-c','sandbox_workspace_write.network_access=false']:[])];
-    const base = planning ? [...limits, '--color', 'never', '--output-last-message', output]
+    const base = planning ? [...limits, '--json', '--color', 'never', '--output-last-message', output]
       : sessionId ? [...limits,'--json'] : [...limits,'--json', '--color', 'never'];
     return { args: ['exec', ...(sessionId ? ['resume', sessionId] : []), ...base, ...mcpArgs, ...modelArgs, '--skip-git-repo-check', '-'], input: prompt };
   }
@@ -153,7 +155,12 @@ export async function parseAnswer(id: Cli, stdout: string, messageFile: string, 
     answer = await readFile(messageFile, 'utf8');
   } else if (id === 'claude') {
     const packet = object(json(stdout));
-    if (packet?.is_error) throw Error(String(packet.result || 'Claude Code 执行失败。').slice(0, 1500));
+    const subtype=typeof packet?.subtype==='string'?packet.subtype:'';
+    if(packet?.is_error||subtype.startsWith('error_')){
+      const detail=[subtype,packet?.result,...(Array.isArray(packet?.errors)?packet.errors:[])].filter(Boolean)
+        .map(value=>typeof value==='string'?value:JSON.stringify(value)).join(' ');
+      throw Error(detail.slice(0,1500)||'Claude Code 执行失败。');
+    }
     answer = packet?.structured_output ?? packet?.result;
   } else {
     let result: Record<string, unknown> | undefined;
@@ -162,7 +169,10 @@ export async function parseAnswer(id: Cli, stdout: string, messageFile: string, 
       const event = object(json(line));
       if (event?.event === 'result') result = object(event.result);
     }
-    if (result?.status !== 'SUCCESS') throw Error(String(result?.error || 'Antigravity 未返回成功结果。').slice(0, 1500));
+    if(result?.status!=='SUCCESS'){
+      const detail=result?.error;
+      throw Error((typeof detail==='string'?detail:detail?JSON.stringify(detail):'Antigravity 未返回成功结果。').slice(0,1500));
+    }
     answer = result.structured_output ?? result.response;
   }
   if (answer !== undefined) onAnswer?.(answer);
@@ -190,9 +200,29 @@ function killTree(pid: number, fallback: () => void): void {
   }
 }
 
+const schemaHelp=new Map<string,Promise<boolean>>();
+const schemaFlag=(id:Cli)=>id==='codex'?'--output-schema':'--json-schema';
+export function invalidateSchemaSupport(){schemaHelp.clear();}
+function supportsSchema(id:Cli,command:string[],env:NodeJS.ProcessEnv) {
+  const key=JSON.stringify([id,command,env.PATH]);
+  let result=schemaHelp.get(key);
+  if(!result){
+    result=new Promise<boolean>(resolve=>execFile(command[0],[...command.slice(1),...(id==='codex'?['exec']:[]),'--help'],
+      {env,timeout:3500,maxBuffer:512*1024,windowsHide:true},(_error,stdout,stderr)=>{
+        resolve((stdout+'\n'+stderr).includes(schemaFlag(id)));
+      }));
+    schemaHelp.set(key,result);
+  }
+  return {key,result};
+}
+const unknownSchemaFlag=(reason:string)=> /(?:unknown|unexpected|unrecognized|unsupported|not recognized|not defined).{0,55}--(?:output|json)-schema|--(?:output|json)-schema.{0,55}(?:unknown|unexpected|unrecognized|unsupported|not recognized|not defined)/is.test(reason);
+const rejectedSchema=(reason:string)=>unknownSchemaFlag(reason)||
+  /invalid_json_schema|invalid schema for response_format|(?:invalid|unsupported|failed to (?:parse|validate)) (?:JSON |output |response )?schema|schema (?:is invalid|validation failed|was rejected)|(?:error_(?:max_structured_output_retries|invalid_schema))/i.test(reason);
+class SchemaRejected extends Error {}
+
 export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number, idleTimeout=300_000,turnTimeout=1_800_000): CliAdapter {
   const turns = new Set<AbortController>();
-  return {
+  const adapter:CliAdapter = {
     id,
     async detect() {
       const command = resolveCommand(id, workspace);
@@ -200,6 +230,22 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
     },
     capabilities: () => cliCapabilities(id),
     async *startTurn(options) {
+      const command=options.outputSchema&&resolveCommand(id,workspace);
+      if(!command){yield* run(options,false);return;}
+      const probe=supportsSchema(id,command,cliEnvironment(process.env));
+      const native=await probe.result;
+      try{yield* run(options,native);}
+      catch(error){
+        if(!(error instanceof SchemaRejected)||!native||options.signal.aborted)throw error;
+        if(unknownSchemaFlag(error.message))schemaHelp.set(probe.key,Promise.resolve(false));
+        yield* run(options,false);
+      }
+    },
+    async interrupt() { for (const turn of turns) turn.abort(); },
+  };
+  return adapter;
+
+  async function* run(options:TurnOptions,native:boolean):AsyncIterable<WeaveEvent> {
       const controller = new AbortController(), signal = AbortSignal.any([options.signal, controller.signal]);
       turns.add(controller);
       let temp: string | undefined;
@@ -268,7 +314,16 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
         if (secret) secrets.push(secret);
         secrets.push(...(options.secrets??[]));
         const redact = <T>(value:T) => redactSecrets(value,secrets);
-        const { args, input } = invocation(id, options.prompt, output, planning, options.sessionId, launch.args, options.permission, mcpArgs);
+        let prompt=options.prompt;
+        if(native&&options.outputSchema){
+          const schema=JSON.stringify(options.outputSchema);
+          const path=join(temp,'output-schema.json');
+          if(id!=='claude')await writeFile(path,schema,{flag:'wx',mode:0o600});
+          launch.args.push(schemaFlag(id),id==='claude'?schema:path);
+          prompt+='\n\n请遵循原生结构化输出 Schema。可选字段无值时填 null。字段绑定使用 bindings 数组，reducers 使用 {field,reducer} 数组。用 clearTeam、clearBindings、clearFieldMap、clearInputMap 表示明确清除，而 null 表示保留。';
+        }
+        signal.throwIfAborted();
+        const { args, input } = invocation(id, prompt, output, planning, options.sessionId, launch.args, options.permission, mcpArgs);
         const gate = fileURLToPath(new URL('./process-gate.js', import.meta.url));
         const cliArgs = [...(options.launcher??[]), ...command, ...args];
         const gated = options.onProcess && (process.platform === 'linux' || process.platform === 'win32');
@@ -320,7 +375,7 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
             pending = end ? '' : (fragments.pop() ?? '');
             for (const line of fragments) {
               if (!line) continue;
-              if (kind === 'stdout' && !planning) {
+              if (kind === 'stdout' && (!planning||id==='codex')) {
                 try {
                   const normalized = decoderState.accept(json(line));
                   if (normalized.answer !== undefined) answer = normalized.answer;
@@ -406,6 +461,7 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
             const reason=turnFailure??failure!.message, last=stderr.trim().split(/\r?\n/).at(-1);
             if(failure instanceof TurnFailure)throw failure;
             const detail=redact(last&&!reason.includes(last)?reason+' '+last:reason);
+            if(native&&rejectedSchema(detail))throw new SchemaRejected(detail);
             throw new TurnFailure(detail);
           }
           try {
@@ -414,9 +470,12 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
             })
               : options.structured === false ? { message: answer === undefined ? '' : typeof answer === 'string' ? answer : JSON.stringify(answer) }
               : parseFinal(answer);
-            yield { kind: 'result', output: redact(result) };
+            yield { kind: 'result', output: redact(native?normalizeStructuredPlan(result):result) };
           } catch (error) {
             const message = redact(error instanceof Error ? error.message : String(error));
+            if(native&&rejectedSchema(message))throw new SchemaRejected(message);
+            const kind=new TurnFailure(message);
+            if(planning&&kind.kind!=='other')throw kind;
             throw planning ? new PlanningAnswerError(message) : Error(message);
           }
         } finally {
@@ -430,7 +489,5 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
         turns.delete(controller);
         if (temp) await rm(temp, { recursive: true, force: true });
       }
-    },
-    async interrupt() { for (const turn of turns) turn.abort(); },
-  };
+  }
 }

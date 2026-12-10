@@ -58,7 +58,7 @@ export class Store {
     try {
       this.db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
       const version = Number(this.db.prepare('PRAGMA user_version').get()?.user_version);
-      if (version > 21) throw Error('此工作区数据库需要更新版本的 Weave。');
+      if (version > 22) throw Error('此工作区数据库需要更新版本的 Weave。');
       if (version === 0) this.transaction(() => this.db.exec(
         'CREATE TABLE workflows (id TEXT PRIMARY KEY, name TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);' +
         'CREATE TABLE workflow_versions (id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE, graph_json TEXT NOT NULL, created_at TEXT NOT NULL);' +
@@ -233,6 +233,13 @@ export class Store {
       if(version<21)this.transaction(()=>this.db.exec(`
         CREATE TABLE workspace_settings (key TEXT PRIMARY KEY,value TEXT NOT NULL);
         PRAGMA user_version=21;
+      `));
+      if(version<22)this.transaction(()=>this.db.exec(`
+        CREATE TABLE run_auto_resume (
+          run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+          at INTEGER,probes INTEGER NOT NULL,cancelled INTEGER NOT NULL
+        );
+        PRAGMA user_version=22;
       `));
     } catch (error) { this.db.close(); throw error; }
   }

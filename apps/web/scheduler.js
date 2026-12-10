@@ -31,6 +31,7 @@ function applyRun(run,show=false){
  const changed=JSON.stringify(currentRun?.conflict)!==JSON.stringify(run.conflict)||JSON.stringify(currentRun?.release)!==JSON.stringify(run.release)||
   JSON.stringify(currentRun?.meetings)!==JSON.stringify(run.meetings)||JSON.stringify(currentRun?.files)!==JSON.stringify(run.files)||
   currentRun?.teamMerge!==run.teamMerge||currentRun?.rejectedReview!==run.rejectedReview||
+  currentRun?.autoResumeAt!==run.autoResumeAt||
   currentRun?.id!==run.id||currentRun?.status!==run.status||currentRun?.cleanup?.length!==run.cleanup?.length;
  if(currentRun?.id!==run.id)runProgress.clear();
  const rosterChanged=(currentRun?.members?.length??0)!==(run.members?.length??0);
@@ -46,7 +47,7 @@ function applyRun(run,show=false){
   :run.missing?'本次输入已结束 · '+run.missing:'流程已结束 · 尚未到达目标';
  view.classList.toggle('running',running);
  if(changed||show){shell();window.dispatchEvent(new Event('weave:session-refresh'))}
- report(label);draw();if(rosterChanged&&run.members?.length&&canvasMode==='map')fit();paintPlannerRun();updatePlannerControls();
+ report(label);renderAutoResumeStatus();draw();if(rosterChanged&&run.members?.length&&canvasMode==='map')fit();paintPlannerRun();updatePlannerControls();
  const discussion=$('#discussionHistory');
  if(discussion&&find(discussion.dataset.node)){
   paintDiscussion(find(discussion.dataset.node));
@@ -73,6 +74,56 @@ function resumeRun(teamBudget){
  if(interrupted?.cleanup_error){report(interrupted.cleanup_error);return}
  if(interrupted&&!confirm('重试中断的 CLI 步骤会重新执行该任务。继续吗？'))return;
  changeRun('runs/'+run.id+(interrupted?'/retry/'+interrupted.id:'/continue'),teamBudget?.ownerNode?{teamBudget}:{});
+}
+function autoResumeText(at){
+ const seconds=Math.max(0,Math.ceil((at-Date.now())/1000));
+ if(!seconds)return '等待续跑';
+ const minutes=Math.floor(seconds/60),hours=Math.floor(minutes/60);
+ return (hours?hours+' 小时 ':'')+(minutes%60?minutes%60+' 分 ':'')+(seconds%60||!minutes?seconds%60+' 秒':'');
+}
+function updateAutoResumeTime(){
+ for(const item of document.querySelectorAll('[data-auto-resume-at]')){
+  item.textContent=autoResumeText(Number(item.dataset.autoResumeAt));
+ }
+}
+setInterval(updateAutoResumeTime,1000);
+function autoResumeCountdown(at){
+ const value=document.createElement('span');
+ value.dataset.autoResumeAt=String(at);
+ value.textContent=autoResumeText(at);
+ return value;
+}
+function renderAutoResumeStatus(){
+ const line=$('#toolbar');
+ if(!line)return;
+ line.querySelector('.autoResumeStatus')?.remove();
+ if(currentRun?.status!=='paused'||!currentRun.autoResumeAt)return;
+ const status=document.createElement('span');
+ status.className='autoResumeStatus';
+ const id=currentRun.id;
+ status.append(currentRun.quotaPaused?'额度暂停 · ':'','自动继续剩余 ',autoResumeCountdown(currentRun.autoResumeAt),
+  planButton('取消自动继续',()=>changeRun('runs/'+id+'/auto-resume',{at:null})));
+ line.append(status);
+}
+function autoResumeCard(run){
+ if(run.status!=='paused'||!run.autoResumeAt&&!run.quotaPaused)return;
+ const section=document.createElement('section');
+ section.className='artifactPanel autoResumeCard';
+ const title=document.createElement('h3');
+ title.textContent=run.quotaPaused?'提供方额度耗尽':'计划继续运行';
+ section.append(title);
+ if(run.autoResumeAt){
+  const countdown=document.createElement('p');
+  countdown.append('自动继续剩余 ',autoResumeCountdown(run.autoResumeAt));
+  const time=document.createElement('p');
+  time.textContent='计划继续时间 '+new Date(run.autoResumeAt).toLocaleString('zh-CN');
+  section.append(countdown,time,planButton('取消自动继续',()=>changeRun('runs/'+run.id+'/auto-resume',{at:null})));
+ }else{
+  for(const [minutes,label] of [[30,'30 分钟后自动继续'],[120,'2 小时后自动继续']]){
+   section.append(planButton(label,()=>changeRun('runs/'+run.id+'/auto-resume',{at:Date.now()+minutes*60000})));
+  }
+ }
+ return section;
 }
 function renderArtifactConflict(body,run){
  const conflict=run.conflict;

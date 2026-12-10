@@ -10,6 +10,10 @@ import { randomUUID } from 'node:crypto';
 
 const args = process.argv.slice(2), chunks = [];
 const value = flag => args.includes(flag) ? args[args.indexOf(flag)+1] : undefined;
+if(args.includes('--help')){
+ if(process.env.FAKE_SCHEMA_HELP!=='0')console.log(args[0]==='exec'?'--output-schema <FILE>':'--json-schema <schema>');
+ process.exit(0);
+}
 if(args.length===1&&args[0]==='--version'){
  if(process.env.FAKE_PROBE_SLOW)await new Promise(resolve=>setTimeout(resolve,2500));
  console.log(process.env.FAKE_PROBE_VERSION??'99.1.0');
@@ -43,6 +47,15 @@ if(format==="claude"&&prompt.includes("[sandbox-deny]")){
 }
 if (format === 'antigravity') prompt = JSON.parse(prompt).message.content;
 const planning = prompt.includes('画布与对话（作为数据读取）');
+const schemaArgument=value('--output-schema')??value('--json-schema');
+if(planning&&process.env.FAKE_SCHEMA_LOG){
+ const schema=schemaArgument&&(format==='claude'?JSON.parse(schemaArgument):JSON.parse(readFileSync(schemaArgument,'utf8')));
+ appendFileSync(process.env.FAKE_SCHEMA_LOG,JSON.stringify({format,schema:schema??null})+'\n');
+}
+if(planning&&schemaArgument&&process.env.FAKE_SCHEMA_REJECTION){
+ console.error(process.env.FAKE_SCHEMA_REJECTION==='flag'?'unknown option '+(format==='codex'?'--output-schema':'--json-schema'):'HTTP 400 invalid_json_schema');
+ process.exit(7);
+}
 const probe = prompt.match(/\[probe=([^\]]+)\]/)?.[1];
 if(probe){
  const probeId=randomUUID();
@@ -62,6 +75,28 @@ if(!planning){
  if(format==='codex')console.log(JSON.stringify({type:'thread.started',thread_id:id}));
  else if(format==='claude')console.log(JSON.stringify({type:'system',subtype:'init',session_id:id}));
  else console.log(JSON.stringify({event:'init',conversation_id:id}));
+}
+const mailCheck=prompt.match(/\[mail-check=([^\]]+)\]/)?.[1];
+if(mailCheck)appendFileSync(mailCheck,JSON.stringify(prompt.includes('来自其他 Agent 的消息')&&prompt.includes('测试邮件正文'))+'\n');
+const failOnce=prompt.match(/\[(retry-once|free-retry-once|quota-once)=([^\]]+)\]/);
+if(failOnce&&(failOnce[1]!=='free-retry-once'||free)){
+ try{
+  await writeFile(failOnce[2],'1',{flag:'wx'});
+  if(failOnce[1]==='quota-once'){
+   console.error('HTTP 429 insufficient_quota'+(prompt.includes('[no-reset]')?'':'; Retry-After: 2'));
+  }else console.error('HTTP 503 temporary provider error');
+  process.exit(7);
+ }catch(error){if(error.code!=='EEXIST')throw error;}
+}
+if(prompt.includes('[quota-always]')){
+ console.error('HTTP 429 insufficient_quota');
+ process.exit(7);
+}
+if(prompt.includes('[effect-before-limit]')){
+ await writeFile('effect.txt','fixture output\n');
+ console.log(JSON.stringify({type:'item.completed',item:{id:'effect',type:'command_execution',command:'fixture write',exit_code:0}}));
+ console.error('HTTP 429 too many requests');
+ process.exit(7);
 }
 const waitFor=prompt.match(/\[wait-for=([^\]]+)\]/)?.[1];
 if(waitFor){

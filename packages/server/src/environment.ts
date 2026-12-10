@@ -1,3 +1,4 @@
+import { invalidateSchemaSupport } from './runner.js';
 import { Agent as HttpAgent, get as httpGet } from 'node:http';
 import { Agent as HttpsAgent, get as httpsGet } from 'node:https';
 import { gitArgs, gitEnvironment } from './worktrees.js';
@@ -133,7 +134,7 @@ export class Environment {
   private readonly childStops=new Map<AbortController,number>();
   private waiting:(()=>void)[]=[];
   constructor(private workspace:string,private state:string,private providers:Providers,private maxCli:number,private timeoutMs=8000,private enabledClis:()=>Cli[]=()=>cliIds){}
-  invalidate(){this.cached=undefined;this.epoch++;invalidateSandboxCache();}
+  invalidate(){this.cached=undefined;this.epoch++;invalidateSandboxCache();invalidateSchemaSupport();}
   private async child<T>(fn:(signal:AbortSignal)=>Promise<T>,signal:AbortSignal){
     if(this.slots>=2)await new Promise<void>(resolve=>this.waiting.push(resolve));
     else this.slots++;

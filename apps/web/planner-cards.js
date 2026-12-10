@@ -138,6 +138,8 @@ function runCard(run){
     (summary?'<small>'+esc(summary)+'</small>':'')+'</li>';
   }).join('')+'</ul>'+
   (run.release?'<p class="planSha">已审核产物 <code>'+esc(run.release.sha.slice(0,12))+'</code></p>':''),'planRunCard');
+ const scheduled=autoResumeCard(run);
+ if(scheduled)card.append(scheduled);
  for(const meeting of run.meetings??[])card.append(teamMeetingCard(run,meeting));
  for(const team of run.teams??[])card.append(teamBudgetPanel(run,team));
  const actions=[];

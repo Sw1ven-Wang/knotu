@@ -1,9 +1,9 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { startServer } from '../src/server.js';
-import { classifyFailure, retryDelay } from '../src/turn-failure.js';
-import { agent, app, directory, launch, linear, replaceApp, runStatus } from './server-fixture.js';
+import { classifyFailure, parseQuotaResetAt, retryDelay } from '../src/turn-failure.js';
+import { agent,api,app,channel,directory,fixtureRoot,launch,linear,replaceApp,runStatus,tool } from './server-fixture.js';
 
 test('distinguishes quota, rate limits, and other CLI failures',()=>{
   expect(classifyFailure('HTTP 429: insufficient_quota')).toBe('quota_exhausted');
@@ -13,6 +13,14 @@ test('distinguishes quota, rate limits, and other CLI failures',()=>{
   expect(classifyFailure('connect ECONNRESET')).toBe('network');
   expect(classifyFailure('CLI timed out')).toBe('timeout');
   expect(classifyFailure('exited 7')).toBe('other');
+  expect(classifyFailure('socket ETIMEDOUT')).toBe('timeout');
+  expect(classifyFailure('HTTP 504: gateway timed out')).toBe('timeout');
+  expect(classifyFailure('ECONNABORTED')).toBe('network');
+  expect(classifyFailure('error at line 502')).toBe('other');
+  const now=Date.parse('2026-12-10T12:00:00Z');
+  expect(parseQuotaResetAt('quota exhausted, Retry-After: 120',now)).toBe(now+120000);
+  expect(parseQuotaResetAt('quota exhausted, resets at 2026-12-10T13:00:00Z',now)).toBe(now+3600000);
+  expect(parseQuotaResetAt('quota exhausted',now)).toBeUndefined();
 });
 
 test('caps cumulative rate backoff at thirty seconds even with a large base delay',()=>{
@@ -50,3 +58,79 @@ test.each([
   const run=await launch(linear('Timeout',agent('a','codex',{prompt:'[delay=8000]',timeoutSeconds,idleTimeoutSeconds})));
   expect((await runStatus(run.id,'paused')).reason).toContain(reason);
 },16000);
+
+async function reopen(options:Partial<Parameters<typeof startServer>[0]>={}){
+  await app.close();
+  replaceApp(await startServer({workspace:directory,database:join(directory,'weave.sqlite'),port:0,retryDelayMs:20,...options}));
+}
+
+test('delivers the same queued mail on both transient attempts',async()=>{
+  await reopen();
+  const mail=join(fixtureRoot,'mail.ndjson');
+  const sender=agent('sender','codex',{prompt:'[node=sender] '+tool('weave_send',{to:'receiver',body:'测试邮件正文'})});
+  const receiver=agent('receiver','codex',{prompt:'[node=receiver] [retry-once='+join(fixtureRoot,'retry')+'] [mail-check='+mail+']'});
+  const design=linear('邮件续试',sender,receiver);
+  design.channels=[channel('sender','receiver',['message'])];
+  const run=await launch(design);
+  await runStatus(run.id,'done');
+  expect((await readFile(mail,'utf8')).trim().split('\n')).toEqual(['true','true']);
+  expect(app.store.db.prepare('SELECT status FROM mailbox WHERE run_id=?').all(run.id)).toEqual([{status:'delivered'}]);
+});
+
+test('pauses after a write and command event before a transient error',async()=>{
+  await reopen();
+  const probe=join(fixtureRoot,'effect.ndjson');
+  const run=await launch(linear('保留写入现场',agent('writer','codex',{
+    prompt:'[effect-before-limit] [probe='+probe+']',permission:'workspace-write',
+  })));
+  const paused=await runStatus(run.id,'paused');
+  expect(paused.reason).toContain('已有副作用');
+  expect(await readFile(join(directory,'effect.txt'),'utf8')).toBe('fixture output\n');
+  expect((await readFile(probe,'utf8')).match(/"action":"start"/g)).toHaveLength(1);
+});
+
+test('retries a takeover before any side effect',async()=>{
+  await reopen();
+  const run=await launch(linear('接管续试',agent('worker','codex')));
+  await runStatus(run.id,'done');
+  const session=app.store.dispatches(run.id)[0].session_id;
+  const turn=await api('sessions/'+session+'/takeover','POST',{prompt:'继续 [retry-once='+join(fixtureRoot,'takeover')+']'},202);
+  await vi.waitFor(()=>expect(app.store.dispatch(turn.id)?.status).toBe('done'),{timeout:6500});
+  expect((await api('runs/'+run.id+'/logs')).some((record:{title:string})=>record.title==='限流退避')).toBe(true);
+});
+
+test('automatically continues after a reported quota reset',async()=>{
+  await reopen();
+  const run=await launch(linear('额度重置',agent('worker','codex',{prompt:'[quota-once='+join(fixtureRoot,'quota')+']'})));
+  const paused=await runStatus(run.id,'paused');
+  expect(paused.quotaPaused).toBe(true);
+  expect(paused.autoResumeAt).toBeGreaterThan(Date.now());
+  const done=await runStatus(run.id,'done');
+  expect(done.autoResumeAt).toBeNull();
+});
+
+test('persists cancellation and supports explicit scheduled continuation',async()=>{
+  await reopen();
+  const run=await launch(linear('取消等待',agent('worker','codex',{prompt:'[quota-once='+join(fixtureRoot,'quota')+']'})));
+  const paused=await runStatus(run.id,'paused');
+  await api('runs/'+run.id+'/auto-resume','POST',{at:null});
+  await reopen();
+  await new Promise(resolve=>setTimeout(resolve,Math.max(0,paused.autoResumeAt-Date.now())+250));
+  expect(await api('runs/'+run.id)).toMatchObject({status:'paused',autoResumeAt:null});
+  const at=Date.now()+900;
+  expect(await api('runs/'+run.id+'/auto-resume','POST',{at})).toMatchObject({autoResumeAt:at});
+  await reopen();
+  await runStatus(run.id,'done');
+},16000);
+
+test('bounds exponential quota probes without a reported time',async()=>{
+  await reopen({workspace:directory,quotaDelayMs:180,quotaProbes:2});
+  const probe=join(fixtureRoot,'quota-probes.ndjson');
+  const run=await launch(linear('逐次额度探测',agent('worker','codex',{
+    prompt:'[quota-always] [probe='+probe+']',
+  })));
+  await vi.waitFor(async()=>{
+    expect(await api('runs/'+run.id)).toMatchObject({status:'paused',autoResumeAt:null});
+    expect((await readFile(probe,'utf8')).match(/"action":"start"/g)).toHaveLength(3);
+  },{timeout:9500});
+});

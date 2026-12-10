@@ -11,7 +11,7 @@ import type { Cli } from '@weave/core';
 import { startServer } from '../src/server.js';
 import { Store } from '../src/store.js';
 import { memberIsolationCommand } from '../src/member-isolation.js';
-import { app, directory, api, browserAuth, start, end, link, agent, graph, linear, channel, launch, runStatus, initArtifactRepo, replaceApp } from './server-fixture.js';
+import { app, directory, fixtureRoot, api, browserAuth, start, end, link, agent, graph, linear, channel, launch, runStatus, initArtifactRepo, replaceApp } from './server-fixture.js';
 
 const artifactField={name:'artifact',type:'artifact'} as const;
 const reviewer=agent('judge','claude',{permission:'read-only',prompt:'[node=judge] [approve-artifact]',
@@ -50,7 +50,10 @@ test('snapshots parallel writes, reviews exact merge, and publishes without touc
 
 test('pauses on a join conflict and lets a selected Agent resolve in the original merge worktree',async()=>{
   const base=await initArtifactRepo();
-  const run=await launch(artifactGraph(true));
+  const design=artifactGraph(true);
+  const resolver=design.nodes.find(node=>node.id==='a');
+  if(resolver?.type==='agent')resolver.prompt+=' [free-retry-once='+join(fixtureRoot,'conflict-retry')+']';
+  const run=await launch(design);
   const paused=await runStatus(run.id,'paused');
   expect(paused.conflict.files).toEqual(['common.txt']);
   expect(head(directory)).toBe(base);
@@ -64,6 +67,7 @@ test('pauses on a join conflict and lets a selected Agent resolve in the origina
   await api('runs/'+run.id+'/continue','POST',{});
   const result=await runStatus(run.id,'done');
   expect(git(directory,['show',result.release.sha+':common.txt'])).toBe('resolved\n');
+  expect(result.records.some((record:{title:string})=>record.title==='限流退避')).toBe(true);
   await writeFile(join(directory,'common.txt'),'other\n');
   git(directory,['add','common.txt']);
   git(directory,['-c','user.name=Test','-c','user.email=test@localhost','commit','-m','different']);

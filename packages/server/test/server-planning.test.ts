@@ -1,8 +1,8 @@
-import { writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, test, vi } from 'vitest';
 import { startServer } from '../src/server.js';
-import { agent, api, app, connect, directory, event, linear, replaceApp, runStatus } from './server-fixture.js';
+import { agent, api, app, connect, directory, fixtureRoot, event, linear, replaceApp, runStatus } from './server-fixture.js';
 
 type Session = ReturnType<typeof app.engine.planning.create>;
 const revision = (session: Session) => ({ sessionId: session.id, expectedRevision: session.revision });
@@ -351,4 +351,55 @@ test('replays the recorded Claude draft and keeps its join error if the repair C
   expect(response.turns.at(-1).diagnostics).toMatchObject({
     initial:{text:expect.stringContaining('"deliver": "synthesize.report"')},repair:null,
   });
+});
+
+function strictObjects(schema:unknown):number {
+  if(!schema||typeof schema!=='object')return 0;
+  if(Array.isArray(schema))return schema.reduce((count,item)=>count+strictObjects(item),0);
+  const node=schema as Record<string,unknown>;
+  for(const key of ['patternProperties','if','then','else','allOf','oneOf','dependentSchemas'])
+    expect(node).not.toHaveProperty(key);
+  let count=0;
+  if(node.type==='object'){
+    expect(node.additionalProperties).toBe(false);
+    expect(node.properties).toBeTypeOf('object');
+    expect([...(node.required as string[])].sort()).toEqual(Object.keys(node.properties as object).sort());
+    count++;
+  }
+  return Object.entries(node).filter(([key])=>key!=='properties').reduce((sum,[,child])=>sum+strictObjects(child),
+    count+Object.values(node.properties??{}).reduce((sum,child)=>sum+strictObjects(child),0));
+}
+test.each(['codex','claude','antigravity'])('sends strict schemas for each %s planning turn',async cli=>{
+  const log=join(fixtureRoot,'schema.ndjson');
+  vi.stubEnv('FAKE_SCHEMA_LOG',log);
+  const {url,session}=await begin();
+  await api(url+'/turns','POST',{...revision(session),requestKey:'ask-schema',text:'看项目',cli},202);
+  const clarify=await finished(url,'ask-schema');
+  await api(url+'/turns','POST',{...revision(clarify),requestKey:'schema-restate',text:'只读调查并输出报告',skipClarify:true},202);
+  const restated=await finished(url,'schema-restate');
+  await accept(url,restated,'schema-plan');
+  expect((await finished(url,'schema-plan')).stage).toBe('awaiting_structure');
+  const calls=(await readFile(log,'utf8')).trim().split('\n').map(line=>JSON.parse(line));
+  expect(calls.map(call=>call.format)).toEqual([cli,cli,cli]);
+  expect(calls.map(call=>call.schema.properties.stage.enum)).toEqual([['clarify','restate'],['restate'],['plan']]);
+  for(const call of calls)expect(strictObjects(call.schema)).toBeGreaterThan(2);
+},16000);
+
+test.each(['flag','schema','help'])('falls back to text planning when native support fails (%s)',async kind=>{
+  const log=join(fixtureRoot,'fallback.ndjson');
+  vi.stubEnv('FAKE_SCHEMA_LOG',log);
+  if(kind==='help')vi.stubEnv('FAKE_SCHEMA_HELP','0');
+  else vi.stubEnv('FAKE_SCHEMA_REJECTION',kind);
+  const {url,session}=await begin();
+  const restated=await say(url,session,'fallback','只读调查');
+  expect(restated.stage).toBe('awaiting_intent');
+  const calls=(await readFile(log,'utf8')).trim().split('\n').map(line=>JSON.parse(line).schema);
+  expect(calls.at(-1)).toBeNull();
+  expect(calls.length).toBe(kind==='help'?1:2);
+});
+
+test('retries a transient planning error within the same planning turn',async()=>{
+  const {url,session}=await begin();
+  const value=await say(url,session,'planning-retry','只读调查 [retry-once='+join(fixtureRoot,'planning')+']');
+  expect(value.stage).toBe('awaiting_intent');
 });

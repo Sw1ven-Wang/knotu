@@ -1,3 +1,4 @@
+import { planningSchema } from './planning-schema.js';
 import { randomUUID } from 'node:crypto';
 import { compilePlan, diffGraphs, dynamicTeamGraph, PlanPatchError, samePlanValue, validatePlan } from '@weave/core';
 import type { Cli, CompilePlanEnv, Data, Graph, Json } from '@weave/core';
@@ -350,7 +351,7 @@ export class Planning {
                 'UPDATE planning_turns SET repair_answer_json=? WHERE id=?';
               this.store.db.prepare(statement).run(JSON.stringify(excerpt),turn.id);
             },
-          });
+          },planningSchema(allowed));
         } catch (error) {
           if (!(error instanceof PlanningAnswerError)) {
             if (repair) throw new Error(repair.message+'。自动修正未完成。'+detail(error));

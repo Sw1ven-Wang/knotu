@@ -19,7 +19,7 @@ import { databasePath, HttpError, lockWorkspace, prepareDatabase, removeLegacyWo
 
 const defaultWeb = fileURLToPath(new URL('../../../apps/web/', import.meta.url));
 const maxBody = 2 * 1024 * 1024;
-export type ServerOptions = { workspace: string; port?: number; maxCli?: number; database?: string; webRoot?: string; timeoutOverride?: number; environmentTimeout?: number; turnTimeoutSeconds?:number; idleTimeoutSeconds?:number; rateRetries?:number; retryDelayMs?:number; bootstrapTtlMs?:number; worktreeRetentionDays?:number };
+export type ServerOptions = { workspace: string; port?: number; maxCli?: number; database?: string; webRoot?: string; timeoutOverride?: number; environmentTimeout?: number; turnTimeoutSeconds?:number; idleTimeoutSeconds?:number; rateRetries?:number; retryDelayMs?:number; quotaProbes?:number; quotaDelayMs?:number; bootstrapTtlMs?:number; worktreeRetentionDays?:number };
 
 function secured(response: ServerResponse) {
   response.setHeader('Cache-Control', 'no-store');
@@ -102,8 +102,8 @@ export async function startServer(options: ServerOptions) {
   const workspace = await realpath(options.workspace);
   if (!(await stat(workspace)).isDirectory()) throw Error('请选择存在的工作区目录。');
   const maxCli = options.maxCli ?? 2;
-  const {turnTimeoutSeconds=1800,idleTimeoutSeconds=300,rateRetries=2,retryDelayMs=1000}=options;
-  for(const [value,min,max] of [[turnTimeoutSeconds,1,86400],[idleTimeoutSeconds,0,86400],[rateRetries,0,6],[retryDelayMs,1,60000]])
+  const {turnTimeoutSeconds=1800,idleTimeoutSeconds=300,rateRetries=2,retryDelayMs=1000,quotaProbes=4,quotaDelayMs=60_000}=options;
+  for(const [value,min,max] of [[turnTimeoutSeconds,1,86400],[idleTimeoutSeconds,0,86400],[rateRetries,0,6],[retryDelayMs,1,60000],[quotaProbes,0,12],[quotaDelayMs,1,86400000]])
     if(!Number.isSafeInteger(value)||value<min||value>max)throw Error('回合超时、空闲超时或限流重试上限无效。');
   if (!Number.isSafeInteger(maxCli) || maxCli < 1) throw Error('并发上限必须为正整数。');
   const worktreeRetentionDays=options.worktreeRetentionDays??7;
@@ -155,7 +155,7 @@ export async function startServer(options: ServerOptions) {
       if (socket.bufferedAmount > 8 * 1024 * 1024) socket.terminate();
       else socket.send(payload);
     }
-  }, providers, turnFiles, options.timeoutOverride,join(stateDirectory,basename(defaultDatabase)+'.work'),protectedPaths,()=>[...sessions.values()].flatMap(({cookie,key})=>[cookie,key]),{turnTimeoutMs:turnTimeoutSeconds*1000,idleTimeoutMs:idleTimeoutSeconds*1000,rateRetries,retryDelayMs},worktreeRetentionDays);
+  }, providers, turnFiles, options.timeoutOverride,join(stateDirectory,basename(defaultDatabase)+'.work'),protectedPaths,()=>[...sessions.values()].flatMap(({cookie,key})=>[cookie,key]),{turnTimeoutMs:turnTimeoutSeconds*1000,idleTimeoutMs:idleTimeoutSeconds*1000,rateRetries,retryDelayMs,quotaProbes,quotaDelayMs},worktreeRetentionDays);
   const environment=new Environment(workspace,dirname(database===':memory:'?defaultDatabase:resolve(database)),providers,maxCli,
     options.environmentTimeout,()=>engine.clis.enabled);
   const remedies=new Remedies(environment,engine,database,options.database===undefined?dirname(database):undefined);
@@ -348,6 +348,11 @@ export async function startServer(options: ServerOptions) {
       if(action==='merge-result'&&!child&&method==='POST')return send(response,200,await engine.mergeRelease(id,(await body(request)).mode));
       if (action === 'logs' && !child && method === 'GET') { store.run(id); return send(response, 200, store.logs(id, true)); }
       if (action === 'dispatches' && !child && method === 'GET') { store.run(id); return send(response, 200, store.dispatches(id)); }
+      if(action==='auto-resume'&&!child&&method==='POST'){
+        const data=await body(request);
+        if(Object.keys(data).length!==1||!Object.hasOwn(data,'at'))throw new HttpError(400,'请指定自动继续时间或取消。');
+        return send(response,200,engine.setAutoResume(id,data.at));
+      }
       if (action === 'pause' && !child && method === 'POST') return send(response, 200, engine.pause(id));
       if ((action === 'continue' && !child || action === 'retry' && child) && method === 'POST') {
         const data = await body(request), limit = data.limit;

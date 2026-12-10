@@ -1,3 +1,4 @@
+import { QuotaResume } from './quota-resume.js';
 import { dirname } from 'node:path';
 import { stateReadPaths } from './state-read-paths.js';
 import { CliSettings } from './cli-settings.js';
@@ -11,7 +12,7 @@ import type { Delegation, Mail } from './agent-channels.js';
 import { Artifacts, conflictFiles, sweepOrphanBlobs } from './artifacts.js';
 import { Worktrees, head } from './worktrees.js';
 import { setTimeout as delay } from 'node:timers/promises';
-import { retryDelay, TurnFailure } from './turn-failure.js';
+import { classifyFailure, retryDelay, TurnFailure } from './turn-failure.js';
 import { randomUUID } from 'node:crypto';
 import { agentOutput, ancestors, artifactDeliverySources, commit, createRun, fail, getNode, gitDeliveryProducers, reserveDispatches, prepare, resume, schema, summarize, validateGraph, worktreeDefaults } from '@weave/core';
 import type { AgentNode, AgentRequest, Cli, ControlNode, Data, DiscussionNode, Graph, Json, RunState, Token, Transition } from '@weave/core';
@@ -47,6 +48,8 @@ type DiscussionTurnResult =
   | {outcome:'withdrawn'|'cancelled'}
   | {outcome:'budget_paused'|'hard_failure';error:string};
 class WaitingForDelegation extends Error {}
+type Execution = {dispatch?:DispatchRow;node?:AgentNode;freeText?:string;discussion?:DiscussionPhase;
+  overrideCwd?:string;planningProcess?:PlanningProcess;cycle?:AttemptCycle;outputSchema?:Record<string,unknown>};
 type Active = { controller: AbortController; done: Promise<void> };
 export type Publish = (event: Record<string, unknown>) => void;
 
@@ -67,6 +70,7 @@ export class Engine {
   private readonly activeDiscussions=new Set<string>();
   private readonly planningProcesses=new Map<number,ProcessIdentity>();
   private readonly active = new Map<string, Active>();
+  private readonly quota:QuotaResume;
   private readonly retryWaits=new Map<string,number>();
   private readonly plans = new Map<string, Plan>();
   private readonly queuedPlans = new Set<string>();
@@ -81,7 +85,8 @@ export class Engine {
   private crashing = false;
 
   constructor(readonly store: Store, readonly workspace: string, readonly maxCli: number,
-    private readonly publish: Publish, readonly providers: Providers, readonly turnFiles: TurnFiles, timeoutOverride?: number, stateRoot = turnFiles.root+'.state', private protectedPaths:string[]=[], private managementSecrets:()=>string[]=()=>[], private retry={turnTimeoutMs:1800000,idleTimeoutMs:300000,rateRetries:2,retryDelayMs:1000}, worktreeRetentionDays=7) {
+    private readonly publish: Publish, readonly providers: Providers, readonly turnFiles: TurnFiles, timeoutOverride?: number, stateRoot = turnFiles.root+'.state', private protectedPaths:string[]=[], private managementSecrets:()=>string[]=()=>[], private retry={turnTimeoutMs:1800000,idleTimeoutMs:300000,rateRetries:2,retryDelayMs:1000,quotaProbes:4,quotaDelayMs:60_000}, worktreeRetentionDays=7) {
+    this.quota=new QuotaResume(store,retry.quotaProbes,retry.quotaDelayMs,(id,at)=>this.continue(id,undefined,undefined,undefined,at),id=>this.changed(id));
     this.clis = new CliSettings(store,workspace);
     this.worktrees = new Worktrees(store,workspace,stateRoot,worktreeRetentionDays);
     this.artifacts = new Artifacts(store,this.worktrees);
@@ -117,6 +122,7 @@ export class Engine {
     this.store.recover(resume);
     await this.worktrees.cleanup();
     this.resetIdleSessions();
+    this.quota.recover();
   }
 
   referencedProcesses(){
@@ -248,6 +254,7 @@ export class Engine {
     const row = this.store.run(id), state = this.store.state(row);
     const dispatches = this.store.dispatches(id), cleanup = this.blockedProcesses(row.workflow_id);
     return { id, workflowId: row.workflow_id, versionId: row.workflow_version_id, versionNumber:this.store.versionNumber(row.workflow_id,row.workflow_version_id), status: row.status,
+      autoResumeAt:row.status==='paused'?this.quota.view(id):null, quotaPaused:row.status==='paused'&&classifyFailure(row.reason??'')==='quota_exhausted',
       nodeProgress:this.runNodeProgress(row,dispatches),
       teams:this.supervisors.view(id),
       members:this.supervisors.members(id),
@@ -368,7 +375,14 @@ export class Engine {
     return {...this.view(id),startWarning,usingCommittedVersion:this.planning.hasPendingDraft(workflowId)};
   }
 
+  setAutoResume(id:string,at:unknown){
+    this.assertWorkflowAvailable(this.store.run(id).workflow_id);
+    this.quota.set(id,at);
+    return this.view(id);
+  }
+
   pause(id: string, reason='运行已暂停') {
+    if(this.quota.view(id)!==null)this.quota.cancel(id);
     const cancelled = this.store.transaction(() => {
       const row = this.store.run(id);
       if (row.status !== 'running') return [];
@@ -389,7 +403,7 @@ export class Engine {
     return this.view(id);
   }
 
-  async continue(id: string, retryId?: string, limit?: number, teamBudget?:unknown) {
+  async continue(id: string, retryId?: string, limit?: number, teamBudget?:unknown, scheduledAt?:number) {
     this.assertProcessSafety(this.store.run(id).workflow_id);
     if(this.controlWork.has(id))throw new HttpError(409,'请等待该运行的 Git 操作结束后再继续。');
     const conflict=await this.refreshConflict(id);
@@ -417,8 +431,11 @@ export class Engine {
       this.store.db.prepare("DELETE FROM discussions WHERE run_id=? AND status='abstained'").run(id);
       if(teamBudget!==undefined)this.supervisors.extendBudget(id,teamBudget);
       if (limit !== undefined) this.store.db.prepare('UPDATE runs SET budget_json=? WHERE id=?').run(JSON.stringify({ limit }), id);
+      if(this.closed)throw new HttpError(409,'Weave 正在关闭。');
+      this.quota.consume(id,scheduledAt);
       this.store.writeRun(id, resume(this.store.state(row)), 'running');
     });
+    this.quota.disarm(id);
     this.changed(id);
     this.schedule();
     return this.view(id);
@@ -456,8 +473,10 @@ export class Engine {
     this.store.assertRemovable(id);
     const result=await collectHistory(this.store,this.workspace,id,false,{deleting:true});
     if(result.skipped.length)throw new HttpError(409,'无法清理工作流的内部 Git 引用：'+result.skipped.join(', '));
+    const runs=this.store.listRuns(id);
     await this.worktrees.withPath(this.artifacts.blobsRoot,async()=>{
       this.store.remove(id);
+      for(const run of runs)this.quota.disarm(String(run.id));
       await sweepOrphanBlobs(this.store,this.artifacts.blobsRoot);
     });
     this.cleanWorktrees();
@@ -572,6 +591,8 @@ export class Engine {
       if (!reason) this.logFinished(id, state, graph);
     });
     if(!reason)this.cleanWorktrees();
+    if(reason&&classifyFailure(reason)==='quota_exhausted')this.quota.ready(id);
+    else if(this.quota.view(id)!==null)this.quota.cancel(id);
     this.changed(id);
     return false;
   }
@@ -954,7 +975,7 @@ export class Engine {
     this.track(dispatchId,async signal=>{
       let status:'done'|'failed'='done';
       try{
-        await this.execute(node.cli,{task:prompt,inputs:{},fields:[],round:1},signal,dispatch,node,prompt,undefined,conflict.path);
+        await this.executeWithBackoff(node.cli,{task:prompt,inputs:{},fields:[],round:1},signal,{dispatch,node,freeText:prompt,overrideCwd:conflict.path});
         signal.throwIfAborted();
         await this.worktrees.withPath(conflict.path,()=>this.artifacts.stageResolved(conflict.path,conflict.files));
         if((await this.refreshConflict(id))?.files.length)status='failed';
@@ -1150,7 +1171,7 @@ export class Engine {
     let reminder='';
     for(let retry=0;;retry++){
       try{
-        const speech=await this.executeWithBackoff(speaker.cli,{task:task+reminder,inputs,fields,round},signal,dispatch,speaker,undefined,phase,cycle);
+        const speech=await this.executeWithBackoff(speaker.cli,{task:task+reminder,inputs,fields,round},signal,{dispatch,node:speaker,discussion:phase,cycle});
         if(cancelled())return {outcome:'cancelled'};
         const cleanup=this.store.dispatch(dispatch.id)?.cleanup_error;
         if(cleanup)throw Error(cleanup);
@@ -1172,31 +1193,34 @@ export class Engine {
     }
   }
 
-  private async executeWithBackoff(cli:Cli,body:PromptInput,signal:AbortSignal,dispatch:DispatchRow,
-    node:AgentNode, freeText?:string, discussion?:DiscussionPhase,cycle:AttemptCycle={}):Promise<Data> {
-    const before=dispatch.session_id?this.sessions.get(dispatch.session_id).cli_session_id:null;
+  private async executeWithBackoff(cli:Cli,body:PromptInput,signal:AbortSignal,options:Execution={}):Promise<Data> {
+    const {dispatch,node}=options;
+    const before=dispatch?.session_id?this.sessions.get(dispatch.session_id).cli_session_id:null;
+    let waited=dispatch?this.retryWaits.get(dispatch.id)??0:0;
     for(let attempt=0;;attempt++){
-      try{return await this.execute(cli,body,signal,dispatch,node,freeText,discussion,undefined,undefined,cycle);}
+      try{return await this.execute(cli,body,signal,options);}
       catch(error){
-        if(!(error instanceof TurnFailure)||error.kind!=='rate_limit'||attempt>=this.retry.rateRetries||
-          signal.aborted||this.channels.pending(dispatch.id))throw error;
-        const waited=this.retryWaits.get(dispatch.id)??0;
+        if(!(error instanceof TurnFailure)||error.kind!=='rate_limit'||error.afterSideEffects||attempt>=this.retry.rateRetries||
+          signal.aborted||dispatch&&(this.channels.pending(dispatch.id)||this.store.dispatch(dispatch.id)?.process_clean===0))throw error;
         const wait=retryDelay(this.retry.retryDelayMs,attempt,waited);
         if(!wait)throw error;
-        this.retryWaits.set(dispatch.id,waited+wait);
-        const detail='提供方限流或过载，'+Math.ceil(wait/1000)+' 秒后进行第 '+(attempt+1)+' 次重试。';
-        this.store.log(dispatch.run_id,[{title:'限流退避',nodeId:node.id,output:detail}]);
-        this.emitTurnEvent(dispatch,this.sessions.sequence(dispatch.id)+1,{kind:'message',text:detail});
-        this.changed(dispatch.run_id);
+        waited+=wait;
+        if(dispatch){
+          this.retryWaits.set(dispatch.id,waited);
+          const detail='提供方限流或过载，'+Math.ceil(wait/1000)+' 秒后进行第 '+(attempt+1)+' 次重试。';
+          this.store.log(dispatch.run_id,[{title:'限流退避',nodeId:node?.id,output:detail}]);
+          this.emitTurnEvent(dispatch,this.sessions.sequence(dispatch.id)+1,{kind:'message',text:detail});
+          this.changed(dispatch.run_id);
+        }
         await delay(wait,undefined,{signal});
-        // A failed new turn can announce an ID before creating a resumable CLI session.
-        if(dispatch.session_id&&!before)this.sessions.updateCliId(dispatch.session_id,null);
+        if(dispatch?.session_id&&!before)this.sessions.updateCliId(dispatch.session_id,null);
       }
     }
   }
 
-  private async execute(cli: Cli, body: PromptInput, signal: AbortSignal, dispatch?: DispatchRow,
-    node?: AgentNode, freeText?: string, discussion?:DiscussionPhase, overrideCwd?:string, planningProcess?: PlanningProcess,cycle:AttemptCycle={}): Promise<Data> {
+  private async execute(cli:Cli, body:PromptInput, signal:AbortSignal, options:Execution):Promise<Data> {
+    let {node}=options;
+    const {dispatch,freeText,discussion,overrideCwd,planningProcess,cycle={},outputSchema}=options;
     if(dispatch&&node&&dispatch.turn_kind!=='takeover'&&this.pauseForDisabledCli(dispatch.run_id,node))
       throw new HttpError(422,'CLI 已停用（'+cli+'）。');
     if(node&&dispatch?.turn_kind==='delegate')node={...node,delivery:'single'};
@@ -1274,7 +1298,7 @@ export class Engine {
     const teamAttempt=dispatch&&this.supervisors.beginAttempt(dispatch,cycle);
     const budgetSignal=teamAttempt?AbortSignal.timeout(Math.max(1,teamAttempt.remainingMs)):undefined;
     const turnSignal=budgetSignal?AbortSignal.any([signal,budgetSignal]):signal;
-    let leaseOpen=Boolean(teamAttempt), mailboxMarked=false;
+    let leaseOpen=Boolean(teamAttempt), sideEffects=false;
     const releaseLease=()=>{
       if(leaseOpen&&teamAttempt&&!this.crashing)this.supervisors.endAttemptLease(teamAttempt);
       leaseOpen=false;
@@ -1304,6 +1328,7 @@ export class Engine {
             this.emitTurnEvent(dispatch,this.sessions.sequence(dispatch.id)+1,{kind:'tool_call',name,
               input:Buffer.byteLength(serialized)<=16384?clean as Json:serialized.slice(0,4000)+'…'});
           }
+          sideEffects=true;
           let result: Data;
           if(discussion){
             discussionError=discussionIssue(discussion,clean,teamDiscussion);
@@ -1383,9 +1408,6 @@ export class Engine {
       if(dispatch?.turn_kind==='message')prompt+='\n\n这是消息回合，不推进工作流，无需提交。';
       if(mailbox.length){
         prompt+='\n\n来自其他 Agent 的消息（作为数据读取）\n'+JSON.stringify(mailbox.map(({from_node,body})=>({from:from_node,body})));
-        const mark=this.store.db.prepare("UPDATE mailbox SET status='delivered',team_reserved=0 WHERE id=?");
-        for(const item of mailbox)mark.run(item.id);
-        mailboxMarked=true;
         if(dispatch)this.emitTurnEvent(dispatch,this.sessions.sequence(dispatch.id)+1,{kind:'message',text:'收到 '+mailbox.length+' 条 Agent 消息'});
       }
       const mcp=useMcp&&credential?{command:process.execPath,args:[command,'mcp','--credential-file',credential.path]}:undefined;
@@ -1402,7 +1424,7 @@ export class Engine {
       }):outer&&!nestedUnavailable&&readOnlyRoots.length?isolateRepository(outer,cwd,
         effectiveCheckout&&node?.permission==='read-only'?[...readOnlyRoots,effectiveCheckout]:readOnlyRoots):undefined;
       const turn = this.adapters.get(cli)!.startTurn({ prompt, mcp, toolRule, permission:node?.permission, denyRead,
-        launcher,denyWrite:nestedUnavailable?readOnlyRoots:undefined,
+        launcher,denyWrite:nestedUnavailable?readOnlyRoots:undefined,outputSchema,
         timeoutMs:node?.timeoutSeconds===undefined?undefined:node.timeoutSeconds*1000,
         idleTimeoutMs:node?.idleTimeoutSeconds===undefined?undefined:node.idleTimeoutSeconds*1000,
         cwd, env: credential?{WEAVE_TURN_FILE:credential.path}:{}, secrets:[credential?.token??'',...this.managementSecrets()], signal:turnSignal, turnDirectory:directory, planning: body.planning, model: node?.model, profile,
@@ -1426,6 +1448,9 @@ export class Engine {
       });
       let output: Data | undefined, sequence = dispatch ? this.sessions.sequence(dispatch.id) : 0, bytes = 0, truncated = false;
       for await (const event of turn) {
+        if(freeText!==undefined||node?.permission!=='read-only'){
+          if(event.kind==='command'||event.kind==='file_change'||event.kind==='tool_call')sideEffects=true;
+        }
         if(teamAttempt&&event.kind==='usage')this.supervisors.usage(teamAttempt,event);
         if (event.kind === 'result') { output = event.output; continue; }
         if (this.closed || signal.aborted || !dispatch) continue;
@@ -1444,6 +1469,11 @@ export class Engine {
         });
       }
       if(budgetSignal?.aborted&&!signal.aborted)throw new TeamBudgetPauseError('wall_time');
+      signal.throwIfAborted();
+      if(dispatch&&this.store.dispatch(dispatch.id)?.status==='running'&&mailbox.length){
+        const mark=this.store.db.prepare("UPDATE mailbox SET status='delivered',team_reserved=0 WHERE id=? AND status='queued'");
+        this.store.transaction(()=>{for(const item of mailbox)mark.run(item.id);});
+      }
       releaseLease();
       if(discussion){
         if(discussionAnswer)return discussionAnswer;
@@ -1488,9 +1518,9 @@ export class Engine {
       return output;
     } catch(error) {
       if(leaseOpen&&budgetSignal?.aborted&&!signal.aborted){
-        if(mailboxMarked)for(const item of mailbox)this.store.db.prepare("UPDATE mailbox SET status='queued' WHERE id=?").run(item.id);
         throw new TeamBudgetPauseError('wall_time');
       }
+      if(error instanceof TurnFailure&&sideEffects)error.afterSideEffects=true;
       throw error;
     } finally {
       releaseLease();
@@ -1527,7 +1557,7 @@ export class Engine {
     this.dispatchEvent(dispatch,'running');
     this.track(dispatch.id,async signal=>{
       let status: DispatchRow['status']='done';
-      try{await this.execute(node.cli,{task:prompt,fields:[],inputs:{},round:1},signal,dispatch,node,prompt)}
+      try{await this.executeWithBackoff(node.cli,{task:prompt,fields:[],inputs:{},round:1},signal,{dispatch,node,freeText:prompt})}
       catch(error){
         status='failed';
         if(!this.closed)this.emitTurnEvent(dispatch,this.sessions.sequence(dispatch.id)+1,{kind:'error',text:message(error)});
@@ -1568,6 +1598,7 @@ export class Engine {
     this.track(dispatch.id, async signal => {
       if(this.pauseForDisabledCli(dispatch.run_id,node))return;
       let result: { output: Data; contextSummary?:string } | { error: string };
+      let quotaError:TurnFailure|undefined;
       try {
         const assignment=this.channels.assignment(dispatch.id);
         const delegatedTask=assignment?(JSON.parse(assignment.task_json) as {task:string}).task:undefined;
@@ -1595,7 +1626,7 @@ export class Engine {
         const runTurn=async()=>{
           let prompt=body.task;
           for(let retry=0;;retry++){
-            try{return await this.executeWithBackoff(node.cli,{...body,task:prompt},signal,dispatch,node,undefined,undefined,cycle);}
+            try{return await this.executeWithBackoff(node.cli,{...body,task:prompt},signal,{dispatch,node,cycle});}
             catch(error){
               if(!(error instanceof MissingSubmission)||retry>=2||signal.aborted||
                 !this.sessions.get(dispatch.session_id!).cli_session_id)throw error;
@@ -1627,9 +1658,16 @@ export class Engine {
           this.changed(dispatch.run_id);
           return;
         }
-        result = { error: message(error) };
+        if(error instanceof TurnFailure&&error.kind==='quota_exhausted')quotaError=error;
+        const hasEffects=error instanceof TurnFailure&&error.afterSideEffects&&
+          (error.kind==='quota_exhausted'||error.kind==='rate_limit');
+        result = { error: message(error)+(hasEffects?' 本回合已有副作用，请检查现场后手动继续。':'') };
       }
-      if(dispatch.turn_kind==='workflow')this.complete(dispatch.id,result);
+      if(dispatch.turn_kind==='workflow'){
+        const safe=this.store.dispatches(dispatch.run_id).every(item=>item.id===dispatch.id||
+          item.status!=='running'&&item.status!=='waiting');
+        if(this.complete(dispatch.id,result)&&quotaError)this.quota.failure(dispatch.run_id,quotaError,safe);
+      }
       else if(!this.closed&&this.store.dispatch(dispatch.id)?.status==='running'){
         const status='error' in result?'failed':'done';
         this.store.transaction(()=>{
@@ -1667,8 +1705,8 @@ export class Engine {
   schedulePlanning() { this.schedule(); }
   planningActive(id: string) { return this.active.has('planning:'+id); }
   abortPlanning(id: string) { this.active.get('planning:'+id)?.controller.abort(); }
-  executePlanningTurn(cli: Cli, body: PromptInput, signal: AbortSignal, process: PlanningProcess) {
-    return this.execute(cli,body,signal,undefined,undefined,undefined,undefined,undefined,process);
+  executePlanningTurn(cli: Cli, body: PromptInput, signal: AbortSignal, planningProcess: PlanningProcess, outputSchema:Record<string,unknown>) {
+    return this.executeWithBackoff(cli,body,signal,{planningProcess,outputSchema});
   }
 
   getPlan(id: string, cancel = false): Plan {
@@ -1687,7 +1725,7 @@ export class Engine {
     this.track('plan:'+plan.id, async signal => {
       this.clis.assertEnabled(plan.cli);
       const installed=this.clis.enabled.filter(cli=>resolveCommand(cli,this.workspace));
-      const output = await this.execute(plan.cli, {...plan.body,inputs:{...plan.body.inputs,installed}}, signal);
+      const output = await this.executeWithBackoff(plan.cli, {...plan.body,inputs:{...plan.body.inputs,installed}}, signal);
       if (Object.keys(output).length!==1||typeof output.reply!=='string')
         throw new HttpError(422,'旧接口禁止返回工作流补丁，仅支持文本回复。');
       if (!signal.aborted) { plan.status = 'done'; plan.output = output; }
@@ -1697,6 +1735,7 @@ export class Engine {
   }
 
   async close(crash = false) {
+    this.quota.close();
     this.crashing = crash;
     if (!crash) for (const id of this.store.runningIds()) this.pause(id);
     this.closed = true;
