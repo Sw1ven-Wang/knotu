@@ -230,14 +230,15 @@ export class Engine {
     return this.view(id);
   }
 
-  pause(id: string) {
+  pause(id: string, reason='运行已暂停') {
     const cancelled = this.store.transaction(() => {
       const row = this.store.run(id);
       if (row.status !== 'running') return [];
       const dispatches = this.store.dispatches(id).filter(item => item.status === 'running'||item.status==='waiting');
       this.store.db.prepare("UPDATE dispatches SET status='cancelled',ended_at=? WHERE run_id=? AND status IN ('running','waiting')").run(this.store.timestamp(), id);
       this.cancelChannels(id);
-      this.store.writeRun(id, resume(this.store.state(row)), 'paused', '运行已暂停');
+      for(const dispatch of dispatches)this.sessions.idle(dispatch.session_id);
+      this.store.writeRun(id, resume(this.store.state(row)), 'paused', reason);
       return dispatches;
     });
     for (const dispatch of cancelled) {
@@ -737,6 +738,8 @@ export class Engine {
 
   private async execute(cli: Cli, body: PromptInput, signal: AbortSignal, dispatch?: DispatchRow,
     node?: AgentNode, freeText?: string, discussion?:DiscussionPhase, overrideCwd?:string): Promise<Data> {
+    if(dispatch&&node&&dispatch.turn_kind!=='takeover'&&this.pauseForDisabledCli(dispatch.run_id,node))
+      throw new HttpError(422,'CLI 已停用（'+cli+'）。');
     if(node&&dispatch?.turn_kind==='delegate')node={...node,delivery:'single'};
     const session = dispatch?.session_id ? this.sessions.get(dispatch.session_id) : undefined;
     const row=dispatch?this.store.run(dispatch.run_id):undefined;
@@ -956,8 +959,15 @@ export class Engine {
     this.active.set(id, { controller, done });
   }
 
+  private pauseForDisabledCli(runId:string,node:AgentNode){
+    if(this.clis.enabled.includes(node.cli))return false;
+    this.pause(runId,node.name+' 使用的 CLI 已停用（'+node.cli+'）。重新启用后可继续运行。');
+    return true;
+  }
+
   private launchDispatch(dispatch: DispatchRow, node: AgentNode, request: AgentRequest, resuming=false) {
     this.track(dispatch.id, async signal => {
+      if(this.pauseForDisabledCli(dispatch.run_id,node))return;
       let result: { output: Data; contextSummary?:string } | { error: string };
       try {
         const assignment=this.channels.assignment(dispatch.id);

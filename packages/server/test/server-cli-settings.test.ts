@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { writeFile, stat } from 'node:fs/promises';
+import { writeFile, stat, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, test, vi } from 'vitest';
 import { startServer } from '../src/server.js';
@@ -77,3 +77,25 @@ test('flags references to disabled CLI and enables it on confirmation without mo
   expect((await api('workflows/'+flow.id)).versionId).toBe(checked.versionId);
   expect((await api('workflows/'+flow.id+'/preflight','POST')).blocked).toBe(false);
 },15000);
+
+
+test('pauses an active run before dispatching to a newly disabled CLI and can continue after re-enabling it',async()=>{
+  const probe=join(directory,'first-probe'),barrier=join(directory,'release-first'),blocked=join(directory,'second-probe');
+  const graph=linear('Pause after disabling',agent('first','codex',{prompt:'[node=first] [probe='+probe+'] [wait-for='+barrier+']'}),
+    agent('second','claude',{permission:'read-only',prompt:'[node=second] [probe='+blocked+']'}));
+  const flow=await api('workflows','POST',{graph},201);
+  const run=await api('workflows/'+flow.id+'/runs','POST',undefined,201);
+  await vi.waitFor(async()=>expect(await readFile(probe,'utf8')).toContain('"action":"start"'),{timeout:7000});
+  await api('settings/clis','PUT',{cli:'claude',enabled:false});
+  expect((await api('runs/'+run.id)).status).toBe('running');
+  await writeFile(barrier,'release');
+  await vi.waitFor(async()=>expect(await api('runs/'+run.id)).toMatchObject({
+    status:'paused',reason:expect.stringContaining('CLI 已停用（claude）'),
+  }),{timeout:7000});
+  await expect(stat(blocked)).rejects.toMatchObject({code:'ENOENT'});
+  await api('runs/'+run.id+'/continue','POST',{},422);
+  await api('settings/clis','PUT',{cli:'claude',enabled:true});
+  await api('runs/'+run.id+'/continue','POST',{});
+  await vi.waitFor(async()=>expect((await api('runs/'+run.id)).status).toBe('done'),{timeout:7000});
+  expect(await readFile(blocked,'utf8')).toContain('"action":"start"');
+},22000);
