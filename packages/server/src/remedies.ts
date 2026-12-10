@@ -252,7 +252,7 @@ export class Remedies {
       const previous=this.store.db.prepare(
         'SELECT row_id,result,summary FROM remedy_audit WHERE action=? AND target=? AND trigger=? ORDER BY at DESC,row_id DESC LIMIT 1'
       ).get(id,target,trigger);
-      if(status==='failed'&&previous?.result===status&&previous.summary===summary)
+      if(previous?.result===status&&previous.summary===summary)
         this.store.db.prepare('UPDATE remedy_audit SET occurrences=occurrences+1,at=? WHERE row_id=?').run(at,previous.row_id);
       else this.store.db.prepare('INSERT INTO remedy_audit(at,action,tier,result,summary,trigger,target) VALUES(?,?,?,?,?,?,?)')
         .run(at,id,tier,status,summary,trigger,target);

@@ -95,6 +95,19 @@ test('deduplicates automatic PATH repair and only schedules related checks',asyn
   expect(remedies.history().filter(row=>row.action==='refresh-cli-paths')).toHaveLength(1);
 });
 
+test.skipIf(process.platform==='win32')('merges seven successful path refresh audits when a CLI stays missing',async()=>{
+  vi.stubEnv('PATH','/no-weave-tools');
+  vi.stubEnv('HOME',directory);
+  vi.stubEnv('WEAVE_TEST_CLI_CODEX',undefined);
+  for(let attempt=0;attempt<7;attempt++){
+    const scan=await api('environment?refresh=1');
+    expect(scan.checks.find((item:Item)=>item.id==='codex.install').status).toBe('fail');
+  }
+  expect((await api('environment/repairs')).filter((row:{action:string})=>row.action==='refresh-cli-paths')).toEqual([
+    expect.objectContaining({target:'codex',result:'done',occurrences:7}),
+  ]);
+},20000);
+
 test('releases only expired free probe leases through their abort controller',async()=>{
   const environment=new Environment(directory,directory,app.engine.providers,2,100);
   const parent=new AbortController();
