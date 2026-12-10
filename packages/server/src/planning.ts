@@ -498,7 +498,7 @@ export class Planning {
       if (this.store.workflow(workflowId).version_id !== session.base_version_id) throw new HttpError(409,'正式画布已更新，草稿已保留。');
       const draft = parse<Graph>(session.draft_graph_json);
       this.assertDraft(draft,this.store.version(session.base_version_id),parse(session.intent_json),this.environment(gitWorkspace));
-      const { versionId } = this.store.saveWorkflowInTransaction(draft,workflowId,false,session.base_version_id);
+      const { versionId } = this.store.saveWorkflowInTransaction(draft,workflowId,false,session.base_version_id,true);
       this.store.db.prepare(`UPDATE planning_sessions SET stage='confirmed',confirmed_version_id=?,confirmed_from_revision=?,
         revision=revision+1,updated_at=? WHERE id=?`).run(versionId,session.revision,this.store.timestamp(),session.id);
       return this.requireSession(workflowId,session.id);

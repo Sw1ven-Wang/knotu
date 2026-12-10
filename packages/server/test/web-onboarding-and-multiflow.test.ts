@@ -1,0 +1,108 @@
+import type { Graph } from '@weave/core';
+import { expect,test,vi } from 'vitest';
+import { loadWeb,webGraph,webRun } from './web-harness.js';
+
+const findButton=(root:ParentNode,label:string)=>[...root.querySelectorAll('button')].find(button=>button.textContent?.trim()===label)!;
+
+test.each([{ready:['claude']},{ready:['antigravity']},{ready:['codex','claude']}])('maps every template role to the ready CLIs $ready',async({ready})=>{
+  const web=await loadWeb({claudeSandbox:false});
+  const designs=web.evaluate<Graph[]>(`cliHost.enabledClis=${JSON.stringify(ready)};cliHost.tools=Object.fromEntries(cliHost.enabledClis.map(id=>[id,true]));
+    ['code-audit','code-review','code-parallel','discussion','leader','dynamic-read','dynamic-write'].map(id=>newPlannerWorkspace(id))`);
+  for(const design of designs){
+    for(const item of design.nodes)if(item.type==='agent'){
+      expect(ready).toContain(item.cli);
+      if(item.team)expect(item.team.allowedClis.every(cli=>ready.includes(cli))).toBe(true);
+    }
+  }
+  const [writer,reviewer]=designs[1].nodes.filter(node=>node.type==='agent');
+  expect(reviewer.permission).toBe('read-only');
+  if(ready.length===2)expect(writer.cli).not.toBe(reviewer.cli);
+  if(ready[0]==='claude')expect(writer.permission).toBe('workspace-write-no-shell');
+  web.select('#newFlow').click();
+  expect(web.select('.templateMore').textContent).toContain('试卷');
+  expect(web.select('.templateMore').textContent).toContain('知识点');
+  expect(web.document.querySelector('#historyList [data-starter-id]')).toBeNull();
+});
+
+test('guides a single read-only sample through free detection, directory confirmation and paid consent',async()=>{
+  const web=await loadWeb({handle:request=>{
+    if(request.path==='/api/environment?refresh=1')return {checks:[{id:'codex.login',status:'ok'},{id:'claude.login',status:'fail'}]};
+    if(request.path==='/api/workflows'&&request.method==='POST')return {id:'quick',versionId:'v-quick'};
+    if(request.path==='/api/workflows/quick/preflight')return {blocked:false,versionId:'v-quick'};
+    if(request.path==='/api/workflows/quick/runs?preflight=v-quick')return {id:'quick-run'};
+  }});
+  const guide=()=>web.select('.onboardingCard');
+  expect(guide().textContent).toContain('1 次模型调用');
+  findButton(guide(),'检测环境').click();
+  await vi.waitFor(()=>expect(guide().textContent).toContain('/fixture/project'),{interval:5});
+  findButton(guide(),'确认项目目录').click();
+  expect(web.requests.some(request=>request.method==='POST')).toBe(false);
+  findButton(guide(),'运行只读项目速览').click();
+  await vi.waitFor(()=>expect(web.window.sessionStorage.getItem('weave.selectedWorkflow')).toBe('quick'),{interval:5});
+  const create=web.requests.find(request=>request.path==='/api/workflows'&&request.method==='POST')!;
+  expect((create.body as {graph:Graph}).graph.nodes.filter(node=>node.type==='agent')).toMatchObject([{cli:'codex',permission:'read-only'}]);
+  expect(web.requests.filter(request=>request.path.includes('/runs?')&&request.method==='POST')).toHaveLength(1);
+});
+
+test('persists skipping and restarts the guide from workspace settings',async()=>{
+  const first=await loadWeb();
+  findButton(first.select('.onboardingCard'),'跳过引导').click();
+  const stored=first.window.localStorage.getItem('weave.onboarding.v1./fixture/project')!;
+  const fresh=await loadWeb({storedOnboarding:stored,handle:request=>request.path==='/api/settings/isolation'?{staticIsolation:true}:undefined});
+  expect(fresh.document.querySelector('.onboardingCard')).toBeNull();
+  fresh.select('#workspaceSettings').click();
+  fresh.select('#restartOnboarding').click();
+  expect(fresh.select('.onboardingCard').textContent).toContain('检测环境');
+});
+
+test('leaves running workflows navigable and scopes delayed output and badges to the correct flow',async()=>{
+  const a=await loadWeb({handle:request=>{
+    if(request.path==='/api/settings/isolation')return {staticIsolation:true};
+    if(request.method==='PUT')return {versionId:'v-a-edited'};
+  }});
+  a.socket.receive({type:'run',run:{...webRun('run-a','a'),status:'running'},workflowActiveRunStatus:'running'});
+  for(const query of ['#workspaceSettings','#newFlow','#sidebarNew','[data-section=templates]'])
+    expect(a.select<HTMLButtonElement>(query).disabled).toBe(false);
+  expect(a.select<HTMLButtonElement>('#workspaceAddStep').disabled).toBe(true);
+  expect(a.select('#copyWorkflow').textContent).toContain('复制');
+  a.select('#workspaceSettings').click();
+  expect(a.select('#dlg').textContent).toContain('提供方配置');
+  a.socket.receive({type:'run',run:{...webRun('run-a','a'),status:'paused',revision:2}});
+  a.evaluate("graph.goal='A 刚输入的目标';queueTaskSave();");
+  expect(await a.evaluate<Promise<boolean>>("openSavedDesign('b')")).toBe(true);
+  expect(a.requests.find(request=>request.method==='PUT')).toMatchObject({
+    path:'/api/workflows/a',body:{graph:{uid:'a',goal:'A 刚输入的目标'}},
+  });
+  expect(a.window.sessionStorage.getItem('weave.selectedWorkflow')).toBe('b');
+  const b=await loadWeb({workflow:'b',handle:request=>request.method==='PUT'?{versionId:'v-b-edited'}:undefined});
+  const output=vi.fn();
+  b.window.addEventListener('weave:turn-event',output);
+  b.evaluate("graph.goal='B 新目标';queueTaskSave();");
+  b.socket.receive({type:'output',workflowId:'a',runId:'run-a',nodeId:'worker',seq:1,event:{kind:'message',text:'A 延迟事件'}});
+  expect(output).not.toHaveBeenCalled();
+  b.socket.receive({type:'run',run:{...webRun('run-a','a'),status:'paused'},workflowActiveRunStatus:'paused'});
+  b.select('#historyToggle').click();
+  expect(b.select('[data-history-id=a] .historyRunBadge').textContent).toBe('已暂停');
+  expect(b.evaluate('running')).toBe(false);
+  await b.evaluate("flushWorkflow()");
+  expect(b.requests.find(request=>request.method==='PUT')).toMatchObject({
+    path:'/api/workflows/b',body:{graph:{uid:'b',goal:'B 新目标'}},
+  });
+  expect(b.evaluate('graph.uid')).toBe('b');
+});
+
+test('freezes the selected canvas on the run graph and restores its draft after execution',async()=>{
+  const web=await loadWeb({handle:request=>request.path==='/api/runs/run-a/graph'?{versionId:'old',graph:{...webGraph('a'),name:'冻结版本'}}:undefined});
+  web.evaluate("graph.name='仍在编辑';canvasDraft={id:'draft',diff:{}}");
+  web.socket.receive({type:'run',run:{...webRun('run-a','a'),status:'running',versionId:'old'}});
+  await vi.waitFor(()=>expect(web.select('#workflowName').textContent).toBe('冻结版本'),{interval:5});
+  web.socket.receive({type:'run',run:{...webRun('run-a','a'),revision:2,versionId:'old'}});
+  expect(web.select('#workflowName').textContent).toBe('仍在编辑');
+});
+
+test('opens an unrun or draft Agent in the editor with access to its session panel',async()=>{
+  const web=await loadWeb();
+  web.evaluate("editNode(find('worker'))");
+  expect(web.select('#dlg').textContent).toContain('编辑 CLI 步骤');
+  expect(findButton(web.select('#dlg'),'查看会话')).toBeDefined();
+});

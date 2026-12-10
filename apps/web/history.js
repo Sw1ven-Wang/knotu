@@ -62,29 +62,26 @@
       group.append(row,favorite);items.append(group);
       rows.set(entry.id,row);refreshRow(entry.id);
     }
-    for(const [id,starter] of Object.entries(cliStarters)){
-      if(!starter.workflowName||entries.some(d=>d.starterId===id||d.name===starter.workflowName))continue;
-      const item=document.createElement('button');
-      item.type='button';item.className='starterEntry';item.dataset.starterId=id;
-      item.innerHTML=icon('workflows')+'<span></span>';item.querySelector('span').textContent=starter.workflowName;
-      item.title='从模板创建「'+starter.workflowName+'」';item.setAttribute('aria-description',item.title);
-      items.append(item);
-    }
     list.replaceChildren(items);
     if(focused?.historyId)rows.get(focused.historyId)?.focus({preventScroll:true});
     if(focused?.pinId)rows.get(focused.pinId)?.nextElementSibling.focus({preventScroll:true});
-    if(focused?.starterId)list.querySelector('[data-starter-id="'+CSS.escape(focused.starterId)+'"]')?.focus({preventScroll:true});
-    updateActions();
   }
   function refreshRow(id){
     const row=rows.get(id);
     if(panel.hidden||panel.inert||!row)return;
-    const detail=preview(id);
-    row.title=detail?row.textContent+' · '+detail:row.textContent;
-    row.setAttribute('aria-description',detail);
-  }
-  function updateActions(){
-    for(const item of [nav.querySelector('[data-section=templates]'),newButton,...list.querySelectorAll('[data-starter-id]')])item.disabled=running;
+    const entry=readDesigns().find(item=>item.id===id);
+    const status={running:'运行中',paused:'已暂停'}[entry?.activeRunStatus];
+    const description=[status,preview(id)].filter(Boolean).join(' · ');
+    row.querySelector('.historyRunBadge')?.remove();
+    if(status){
+      const badge=document.createElement('small');
+      badge.className='historyRunBadge';
+      badge.dataset.state=entry.activeRunStatus;
+      badge.textContent=status;
+      row.append(badge);
+    }
+    row.title=[entry?.name,description].filter(Boolean).join(' · ');
+    row.setAttribute('aria-description',description);
   }
   function selectSection(section){
     for(const item of nav.children){
@@ -195,12 +192,11 @@
     if(section==='workflows')closeAndDesign();
   });
   dlg.addEventListener('close',()=>{if(!dlg.open)selectSection('workflows')});
-  newButton.onclick=()=>{if(!running){leaveOverlay();activateDesign(newPlannerWorkspace('blank'))}};
+  newButton.onclick=()=>{leaveOverlay();activateDesign(newPlannerWorkspace('blank'));};
   list.addEventListener('click',e=>{
     const button=e.target.closest('button');if(!button||button.disabled)return;
-    const {pinId,historyId,starterId}=button.dataset;
+    const {pinId,historyId}=button.dataset;
     if(pinId){toggleWorkflowPin(pinId);return}
-    if(starterId&&!running){leaveOverlay();activateDesign(newPlannerWorkspace(starterId));return}
     if(historyId){leaveOverlay();if(historyId===graph.uid)closeAndDesign();else openSavedDesign(historyId)}
   });
   function dismissOutside(e){
@@ -211,7 +207,6 @@
   document.addEventListener('keydown',e=>{
     if(e.key==='Escape'&&!dlg.open&&slot.classList.contains('floating')){e.preventDefault();setDesktop(false,false,opener)}
   });
-  window.addEventListener('weave:workspace-render',updateActions);
   window.addEventListener('weave:history-change',e=>{
     if(e.detail.indexChanged)render();else refreshRow(e.detail.id);
   });

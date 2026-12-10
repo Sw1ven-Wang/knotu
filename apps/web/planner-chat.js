@@ -26,7 +26,7 @@ function updatePlanningSession(session,{fromSave=false}={}){
  planningSession=session;
  if(last?.id!==session?.id){olderTurns=[];if(session?.driverCli)plannerDriverChoice=session.driverCli}
  if(fromSave){paintPlanningBanner();paintPlannerMessages();return}
- if(drag||(dlg.open&&dlg.querySelector('form'))){planningDeferred=true;paintPlannerMessages();return}
+ if(running||drag||(dlg.open&&dlg.querySelector('form'))){planningDeferred=true;paintPlannerMessages();return}
  if(canvasDraft?.unsaved){paintPlanningBanner();paintPlannerMessages();return}
  if(shouldShowDraft(session)){
   if(canvasDraft?.id!==session.id||canvasDraft.draftRevision!==session.draftRevision){
@@ -72,7 +72,7 @@ function updatePlanningSession(session,{fromSave=false}={}){
 async function refreshCommittedPlanningGraph(session){
  try{
   const saved=await cliApi('workflows/'+graph.uid);
-  if(planningSession?.id!==session.id||planningSession.revision!==session.revision||canvasDraft?.unsaved)return;
+  if(running||planningSession?.id!==session.id||planningSession.revision!==session.revision||canvasDraft?.unsaved)return;
   webState.workflow=saved;
   if(drag||(dlg.open&&dlg.querySelector('form'))){planningDeferred=true;return}
   canvasDraft=null;previousDesigns.length=0;graph=structuredClone(saved.graph);
@@ -116,6 +116,7 @@ async function changePlanning(task){
  finally{plannerBusy=false;paintPlanningBanner();paintPlannerMessages()}
 }
 function planningAction(action,payload={},method='POST'){
+ if(running&&action!=='active-turn')return;
  return changePlanning(async()=>{
   if(!planningSession)return;
   if(action!=='active-turn')await flushWorkflow();
@@ -135,7 +136,7 @@ function extractTeamTemplate(run){
 }
 function sendPlannerMessage(text,skipClarify=false){
  const message=text.trim();
- if((!message&&!skipClarify)||planningSession?.activeTurnId)return;
+ if(running||(!message&&!skipClarify)||planningSession?.activeTurnId)return;
  return changePlanning(async()=>{
   await flushWorkflow();
   if(!isOpenPlan(planningSession)){
@@ -260,14 +261,16 @@ function paintPlannerMessages(){
  const list=$('#chatMessages');if(!list)return;
  const scroll=list.scrollTop,follow=list.scrollHeight-list.clientHeight-scroll<45;
  const focus=list.contains(document.activeElement), priorCard=focus&&list.querySelector('.planningCard:focus-within');
- if(priorCard&&priorCard.matches('.restateCard,.clarifyCard')&&!plannerBusy&&priorCard.dataset.revision===String(planningSession?.revision))return;
+ if(!running&&priorCard&&priorCard.matches('.restateCard,.clarifyCard')&&!plannerBusy&&priorCard.dataset.revision===String(planningSession?.revision))return;
  const turns=[...olderTurns,...(planningSession?.turns||[])],last=turns.at(-1);
  list.replaceChildren();
+ const onboarding=onboardingCard();
+ if(onboarding)list.append(onboarding);
  if(planningSession?.previousSessionId)list.append(planButton('查看上一轮规划',()=>openPreviousPlanning(planningSession.previousSessionId)));
  if(!turns.length){
   const welcome=document.createElement('section');welcome.className='chatWelcome';
-  welcome.innerHTML='<span class="chatMark">'+I.workflow+'</span><h2>你想搭建怎样的流程？</h2><p>描述目标，确认分工，再在画布上检查流程。</p><div class="chatExamples"></div>';
-  for(const id of ['question-review','parallel'])welcome.querySelector('.chatExamples').append(planButton(cliStarters[id].title,()=>sendPlannerMessage(cliStarters[id].request)));
+  welcome.innerHTML='<span class="chatMark">'+I.workflow+'</span><h2>编排编码 Agent</h2><p>描述要审查的代码或要修复的问题，在画布上确认分工与交付。</p><div class="chatExamples"></div>';
+  for(const id of codingExamples)welcome.querySelector('.chatExamples').append(planButton(cliStarters[id].title,()=>openTemplate(id)));
   list.append(welcome);
  }
  if(planningSession?.beforeTurnId){
@@ -277,7 +280,7 @@ function paintPlannerMessages(){
    olderTurns=[...session.turns,...olderTurns];olderTurns.before=session.beforeTurnId;paintPlannerMessages();list.scrollTop=0;
   }));
  }
- const idle=!plannerBusy&&!planningSession?.activeTurnId;
+ const idle=!running&&!plannerBusy&&!planningSession?.activeTurnId;
  const currentRestate=turns.findLast(turn=>turn.output?.stage==='restate');
  const currentOutline=turns.findLast(turn=>turn.output?.stage==='plan'&&turn.status==='done');
  for(const turn of turns){
@@ -315,7 +318,7 @@ function paintPlannerMessages(){
   const state=document.createElement('p');state.className='planError';state.setAttribute('role','alert');state.textContent=plannerError;list.append(state);
  }
  const runArea=document.createElement('div');runArea.id='plannerRunCard';list.append(runArea);paintPlannerRun();
- list.scrollTop=follow?list.scrollHeight:scroll;
+ list.scrollTop=onboarding&&!currentRun?0:follow?list.scrollHeight:scroll;
  updatePlannerControls();
 }
 function paintPlannerRun(){
@@ -339,7 +342,7 @@ function receivePlanningOutput(update){
 function updatePlannerControls(){
  const input=$('#chatInput'),send=$('#chatSend'),launchButton=$('#plannerLaunch');if(!input)return;
  const busy=plannerBusy||planningSession?.activeTurnId;
- send.disabled=!!busy||!input.value.trim();$('#plannerDriver').disabled=!!busy;
+ input.readOnly=running;send.disabled=running||!!busy||!input.value.trim();$('#plannerDriver').disabled=running||!!busy;
  launchButton.textContent=canvasDraft?'运行正式版本':planningSession?.stage==='confirmed'?'检查并运行':'运行工作流';
  launchButton.disabled=running||plannerBusy;
 }
@@ -361,13 +364,21 @@ function renderPlannerPanel(){
  updatePlannerEngine();paintPlannerMessages();
 }
 function newPlannerWorkspace(id){
+  const available=readyTemplateClis();
+  if(id==='code-audit')return createReadOnlyAuditDesign(available);
   if(id==='discussion')return createDiscussionDesign();
   if(id==='leader')return createLeaderDesign();
   if(id==='code-review')return createCodeReviewDesign(false);
   if(id==='code-parallel')return createCodeReviewDesign(true);
+  if(id==='dynamic-read'||id==='dynamic-write'){
+   const writable=id==='dynamic-write';
+   const [supervisor,reviewer]=pickRoleClis(available,2,{preferDistinctReviewer:writable});
+   const goal=writable?'根据任务材料修复指定问题，通过独立审核后交付结果分支。':'只读梳理项目的入口、模块边界和测试策略，交付综合报告。';
+   return {...WeaveCore.dynamicTeamGraph({goal,supervisor,reviewer:writable?reviewer:undefined,allowedClis:available,limit:60}),uid:key()};
+  }
   const flow=createCliDesign(),starter=cliStarters[id];
   if(starter?.request)flow.starterId=id;
-  if(starter?.workflowName)flow.name=starter.workflowName;
+  if(starter?.name)flow.name=starter.name;
   sessionStorage.setItem('weave.panel.'+flow.uid,'chat');
   return flow;
 }

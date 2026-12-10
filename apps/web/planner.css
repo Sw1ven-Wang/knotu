@@ -86,3 +86,5 @@ svg path.planRemoved{stroke-dasharray:4 7;opacity:.62;pointer-events:none}
 
 .planningCard.teamMeetingCard { margin-top:10px; border-left:2px solid var(--wire); }
 .teamMeetingCard .teamConclusion { margin-top:8px; white-space:pre-line; }
+.onboardingCard .onboardingDirectory{display:block;overflow-wrap:anywhere;line-height:1.5}
+.onboardingCard .planActions{flex-wrap:wrap}

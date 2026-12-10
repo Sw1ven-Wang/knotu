@@ -4,7 +4,7 @@ const isTaskNode=n=>n?.type==='agent'
 function node(id,type,name,x,y,prompt=''){return {id,type,name,x,y,prompt}}
 function edge(from,to,op='always',value=''){return {id:key(),from,to,op,value}}
 const openingDesign={id:webState.workflow?.id,resumeView:true};
-let graph=webState.workflow?.graph;
+let graph=webState.workflow?structuredClone(webState.workflow.graph):undefined;
 let zoom=1,pan={x:0,y:0},active=new Set(),waiting=new Set(),running=false,records=[],message='就绪',drag=null
 const find=id=>graph.nodes.find(n=>n.id===id)
 const dims=n=>['start','end'].includes(n.type)?[110,48]:['loop','branch','join'].includes(n.type)?[132,60]:[170,93]
@@ -226,15 +226,17 @@ const area=(name,title,value)=>'<label>'+title+'<textarea name="'+name+'">'+esc(
 const select=(name,title,choices,value)=>'<label>'+title+'<select name="'+name+'">'+Object.entries(choices).map(([k,v])=>'<option value="'+k+'" '+(k===value?'selected':'')+'>'+esc(v)+'</option>').join('')+'</select></label>'
 function form(title,body,onSave,onDelete){
  dlg.scrollTop=0;
- dlg.innerHTML='<form><div class=flex><h2 class=grow>'+title+'</h2><button type=button class=round aria-label="关闭" data-close-dialog>'+I.x+'</button></div>'+body+'<footer>'+(onDelete?'<button type=button id=del>'+I['trash-2']+'删除</button>':'')+'<span class=grow></span><button class=dark>保存</button></footer></form>';
+ dlg.innerHTML='<form class="workflowEdit"><div class=flex><h2 class=grow>'+title+'</h2><button type=button class=round aria-label="关闭" data-close-dialog>'+I.x+'</button></div>'+body+'<footer>'+(onDelete?'<button type=button id=del>'+I['trash-2']+'删除</button>':'')+'<span class=grow></span><button class=dark>保存</button></footer></form>';
  dlg.querySelector('[data-close-dialog]').onclick=()=>dlg.close();
  if(!dlg.open)dlg.showModal();
  const finish=async()=>{try{await save();dlg.close();shell();draw()}catch{/* Save feedback is shown in the status line. */}};
  dlg.querySelector('form').onsubmit=e=>{
   e.preventDefault();
+  if(running)return;
   if(onSave(Object.fromEntries(new FormData(e.target)))!==false)finish();
  };
  if(onDelete)$('#del').onclick=()=>{
+  if(running)return;
   const undo=structuredClone(graph),previous={nodes:[...graph.nodes],edges:[...graph.edges]};
   if(!guardedEdit(onDelete,()=>Object.assign(graph,previous)))return;
   previousDesigns.push(undo);finish();

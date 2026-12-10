@@ -358,6 +358,10 @@ export async function startServer(options: ServerOptions) {
       }
     }
     if (resource === 'runs' && id) {
+      if(action==='graph'&&!child&&method==='GET'){
+        const run=store.run(id);
+        return send(response,200,{versionId:run.workflow_version_id,graph:store.version(run.workflow_version_id)});
+      }
       if(!action&&method==='DELETE'){await engine.removeRun(id);return send(response,200,{id});}
       if (!action && method === 'GET') {await engine.refreshConflict(id);return send(response,200,engine.view(id));}
       if(action==='team-template'&&!child&&method==='POST')return send(response,201,engine.planning.extractTeam(id));

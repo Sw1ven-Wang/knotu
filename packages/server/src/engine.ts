@@ -87,6 +87,7 @@ export class Engine {
   private readonly controlWork=new Map<string,Promise<void>>();
   private cleanupRequested=false;
   private lastLaunch: 'work' | 'plan' = 'work';
+  private nextRun?:string;
   private closed = false;
   private crashing = false;
 
@@ -503,9 +504,12 @@ export class Engine {
     return graph;
   }
 
-  private changed(id: string) { this.publish({ type: 'run', run: this.view(id) }); }
+  private changed(id: string) {
+    const run=this.view(id);
+    this.publish({type:'run',run,workflowActiveRunStatus:this.store.workflowActiveRunStatus(run.workflowId)});
+  }
   private dispatchEvent(dispatch: DispatchRow, status: DispatchRow['status']) {
-    this.publish({ type: 'dispatch', dispatch: { ...dispatch, status } });
+    this.publish({type:'dispatch',workflowId:this.store.run(dispatch.run_id).workflow_id,dispatch:{...dispatch,status}});
   }
   private assertWorkflowAvailable(id:string){
     if(this.removingWorkflows.has(id))throw new HttpError(409,'正在清理此工作流。');
@@ -584,13 +588,20 @@ export class Engine {
 
   private async pump() {
     if (this.lastLaunch !== 'plan') this.launchNextPlan();
-    let operations = 0;
+    const ids=this.store.runningIds();
+    let operations=0, idle=0, cursor=Math.max(0,ids.indexOf(this.nextRun??''));
     const status=this.store.db.prepare('SELECT status FROM runs WHERE id=?');
-    for (const id of this.store.runningIds()) {
-      if(this.closed)return;
+    while(!this.closed&&operations<100&&idle<ids.length){
+      const id=ids[cursor];
+      cursor=(cursor+1)%ids.length;
+      idle++;
       if(status.get(id)?.status!=='running')continue;
       this.sharedWaitInPass=false;
-      while (!this.closed&&operations++ < 100 && await this.advance(id)) {}
+      if(await this.advance(id)){
+        operations++;
+        idle=0;
+        this.nextRun=ids[cursor];
+      }
       if(this.closed)return;
       const waiting=this.sharedWaitInPass&&status.get(id)?.status==='running';
       if(waiting!==this.waitingShared.has(id)){
@@ -598,8 +609,8 @@ export class Engine {
         else this.waitingShared.delete(id);
         this.changed(id);
       }
-      if (operations >= 100) { this.schedule(); break; }
     }
+    if(operations===100)this.schedule();
     while (this.launchNextPlan()) {}
   }
 
@@ -1256,7 +1267,8 @@ export class Engine {
 
   private emitTurnEvent(dispatch: DispatchRow, seq: number, event: WeaveEvent) {
     event=this.eventLog.append(dispatch, seq, event);
-    this.publish({ type: 'output', runId:dispatch.run_id, nodeId:dispatch.node_key,dispatchId:dispatch.id,sessionId:dispatch.session_id,seq,event });
+    this.publish({type:'output',workflowId:this.store.run(dispatch.run_id).workflow_id,
+      runId:dispatch.run_id,nodeId:dispatch.node_key,dispatchId:dispatch.id,sessionId:dispatch.session_id,seq,event});
   }
 
   private async executeDiscussionTurn({dispatch,speaker,phase,round,topic,background,history,signal}:{

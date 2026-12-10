@@ -184,7 +184,7 @@ test('only changes the selected Claude node permission and rejects approvals for
   const flow=await api('workflows','POST',{graph},201), path='workflows/'+flow.id;
   const first=await api(path+'/preflight','POST');
   const request=approval(first.issues,'main.claude.permission.workspace-write','use-no-shell');
-  await api(path,'PUT',{graph,versionId:first.versionId});
+  await api(path,'PUT',{graph:{...graph,name:'确认前已改名'},versionId:first.versionId});
   await api('environment/repair','POST',request,409);
   const refreshed=await api(path+'/preflight','POST');
   const repair=approval(refreshed.issues,'main.claude.permission.workspace-write','use-no-shell');

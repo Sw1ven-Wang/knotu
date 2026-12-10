@@ -56,7 +56,7 @@ test('preflight batch rejects tampered or stale versions and enables its CLI on 
   const select=(versionId:string)=>({scope:'preflight',workflowId:created.id,versionId});
   await api('environment/batches','POST',select('different'),409);
   const first=await preview(select(created.versionId));
-  const saved=await api('workflows/'+created.id,'PUT',{graph,versionId:created.versionId});
+  const saved=await api('workflows/'+created.id,'PUT',{graph:{...graph,name:'预检后已改名'},versionId:created.versionId});
   await execute(first,first.steps,409);
   const next=await preview(select(saved.versionId));
   const only=step(next,'a.claude.disabled');

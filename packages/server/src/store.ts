@@ -4,6 +4,7 @@ import { closeSync, mkdirSync, openSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { isDeepStrictEqual } from 'node:util';
 import type { Graph, RunLog, RunState } from '@weave/core';
 import { redactObservability } from './cli-environment.js';
 
@@ -298,8 +299,18 @@ export class Store {
 
   timestamp(): string { return new Date().toISOString(); }
   listWorkflows() {
-    return this.db.prepare('SELECT id,name,pinned,updated_at, (SELECT json_extract(graph_json,\'$.goal\') FROM workflow_versions WHERE workflow_id=workflows.id ORDER BY rowid DESC LIMIT 1) AS goal, (SELECT json_extract(graph_json,\'$.starterId\') FROM workflow_versions WHERE workflow_id=workflows.id ORDER BY rowid DESC LIMIT 1) AS starterId FROM workflows ORDER BY updated_at DESC,rowid DESC')
-      .all().map(row => ({ ...row, pinned: Boolean(row.pinned) }));
+    return this.db.prepare(`SELECT id,name,pinned,updated_at,
+      (SELECT json_extract(graph_json,'$.goal') FROM workflow_versions WHERE workflow_id=workflows.id ORDER BY rowid DESC LIMIT 1) AS goal,
+      (SELECT json_extract(graph_json,'$.starterId') FROM workflow_versions WHERE workflow_id=workflows.id ORDER BY rowid DESC LIMIT 1) AS starterId,
+      EXISTS(SELECT 1 FROM runs WHERE workflow_id=workflows.id) AS hasRuns,
+      (SELECT status FROM runs WHERE workflow_id=workflows.id AND status IN ('running','paused')
+        ORDER BY status='running' DESC,rowid DESC LIMIT 1) AS activeRunStatus
+      FROM workflows ORDER BY updated_at DESC,rowid DESC`)
+      .all().map(row => ({ ...row, pinned:Boolean(row.pinned),hasRuns:Boolean(row.hasRuns) }));
+  }
+  workflowActiveRunStatus(id:string){
+    return this.db.prepare(`SELECT status FROM runs WHERE workflow_id=? AND status IN ('running','paused')
+      ORDER BY status='running' DESC,rowid DESC LIMIT 1`).get(id)?.status??null;
   }
   workflow(id: string): WorkflowRow {
     const row = this.db.prepare('SELECT w.id,w.name,w.pinned,v.id AS version_id,v.graph_json FROM workflows w JOIN workflow_versions v ON v.workflow_id=w.id WHERE w.id=? ORDER BY v.rowid DESC LIMIT 1')
@@ -319,15 +330,17 @@ export class Store {
   saveWorkflow(graph: Graph, id: string, create = false, expected?: string) {
     return this.transaction(() => this.saveWorkflowInTransaction(graph, id, create, expected));
   }
-  saveWorkflowInTransaction(graph: Graph, id: string, create = false, expected?: string) {
+  saveWorkflowInTransaction(graph: Graph, id: string, create = false, expected?: string,forceVersion=false) {
     const now = this.timestamp(), versionId = randomUUID();
+    const normalized=JSON.stringify({...graph,uid:id});
     if (create) this.db.prepare('INSERT INTO workflows (id,name,created_at,updated_at) VALUES (?,?,?,?)').run(id, graph.name, now, now);
     else {
       const previous = this.workflow(id);
       if (expected && expected !== previous.version_id) throw new HttpError(409, '工作流已在另一页面保存，请重新加载。');
+      if(!forceVersion&&isDeepStrictEqual(JSON.parse(previous.graph_json),JSON.parse(normalized)))return {id,versionId:previous.version_id};
       this.db.prepare('UPDATE workflows SET name=?,updated_at=? WHERE id=?').run(graph.name, now, id);
     }
-    this.db.prepare('INSERT INTO workflow_versions VALUES (?,?,?,?)').run(versionId, id, JSON.stringify({ ...graph, uid: id }), now);
+    this.db.prepare('INSERT INTO workflow_versions VALUES (?,?,?,?)').run(versionId, id, normalized, now);
     return { id, versionId };
   }
   pin(id: string, value: boolean) {

@@ -4,7 +4,7 @@ function enabledCliIds(){return cliHost?.enabledClis??[];}
 function enabledCliEntries(){return enabledCliIds().map(cli=>[cli,cliTools[cli]]);}
 function cliConnectionCard(){
   const pending=graph.nodes.filter(n=>n.type==='agent'&&!cliTools[n.cli]).length;
-  return '<button class="workspaceLink '+(cliHost?'connected':'')+'" '+(running?'disabled':'')+'>'+I['folder-open']+'<span><b>'+esc(cliHost?cliHost.workspace.split(/[\\/]/).filter(Boolean).at(-1)||cliHost.workspace:'连接本机工作区')+'</b><small>'+esc(cliHost?cliHost.workspace:pending?'有 '+pending+' 个步骤待选择 CLI':'选择保存项目的电脑目录')+'</small></span>'+I['chevron-right']+'</button>';
+  return '<button class="workspaceLink '+(cliHost?'connected':'')+'">'+I['folder-open']+'<span><b>'+esc(cliHost?cliHost.workspace.split(/[\\/]/).filter(Boolean).at(-1)||cliHost.workspace:'连接本机工作区')+'</b><small>'+esc(cliHost?cliHost.workspace:pending?'有 '+pending+' 个步骤待选择 CLI':'选择保存项目的电脑目录')+'</small></span>'+I['chevron-right']+'</button>';
 }
 function paintCliConnection(){
   window.dispatchEvent(new Event('weave:cli-status'));
@@ -19,6 +19,7 @@ function paintCliConnection(){
   if(typeof updatePlannerEngine==='function')updatePlannerEngine();
 }
 function editCliStep(n){
+  if(running)return;
   const choices=Object.fromEntries(enabledCliIds().map(cli=>[cli,cliChoices[cli]]));
   if(n.cli&&cliChoices[n.cli]&&!choices[n.cli])choices[n.cli]=cliChoices[n.cli]+' · 已停用';
   const body='<div class="cliToolSelect"><span id="cliMark">'+roleBadge(cliBadge(n.cli))+'</span>'+select('cli','执行工具',{'':'选择 CLI',...choices},n.cli)+'</div>'+
@@ -53,6 +54,8 @@ function editCliStep(n){
     graph.channels=(graph.channels||[]).filter(c=>c.to!==n.id&&c.from!==n.id);
   });
   const inputs=mountInputPicker(n),outputs=mountOutputFields(n),controls=dlg.querySelector('form').elements;
+  const session=planButton('查看会话',()=>openNodeSession(n));
+  dlg.querySelector('h2').after(session);
   function updateAgentCapabilities(provider=n.providerProfile){
     const cli=controls.cli.value, caps=cliHost?.capabilities?.[cli];
     const allow=caps?.resume===true, kind=providerKindFor(cli);
@@ -146,14 +149,11 @@ async function inspectCliHost(){
  finally{paintCliConnection()}
 }
 function cliSettings(note=''){
- if(running)return;
  const status='<div class="workspaceStatus"><div><b>本机工作区</b><button type="button" id="openEnvSettings">环境检测</button></div><code>'+esc(cliHost?.workspace||'')+'</code></div>';
- form('本机工作区',status+'<button type=button id="providerSettings">提供方配置</button>'+'<label><input type="checkbox" id="staticIsolation" disabled> 静态受限节点外层隔离</label><p id="cliStatusMessage" class="checkMessage" role="status">'+esc(note)+'</p>'+
-  select('dispatch','步骤执行方式',{pipeline:'允许不同步骤并行执行',serial:'一次执行一个步骤'},graph.dispatch||'pipeline')+
-  field('limit','每次最多执行步数（0 为不限）',graph.limit,'number'),v=>{
-   const limit=Number(v.limit);if(!v.limit.trim()||!Number.isSafeInteger(limit)||limit<0){$('#cliStatusMessage').textContent='请输入有效的步数上限。';return false}
-   graph.dispatch=v.dispatch;graph.limit=limit;return true;
-  });
+ openDialog('全局与工作区设置',status+'<div class="flex"><button type="button" id="providerSettings">提供方配置</button>'+
+  '<button type="button" id="restartOnboarding">重新打开上手引导</button></div>'+
+  '<label><input type="checkbox" id="staticIsolation" disabled> 静态受限节点外层隔离</label>'+
+  '<p id="cliStatusMessage" class="checkMessage" role="status">'+esc(note)+'</p>');
  const isolation=$('#staticIsolation');
  cliApi('settings/isolation').then(state=>{
   isolation.checked=state.staticIsolation;
@@ -170,4 +170,14 @@ function cliSettings(note=''){
  };
  $('#providerSettings').onclick=configureProviders;
  $('#openEnvSettings').onclick=openEnvironment;
+ $('#restartOnboarding').onclick=restartOnboarding;
+}
+function editWorkflowExecution(){
+ if(running)return;
+ form('流程执行参数',select('dispatch','步骤执行方式',{pipeline:'允许不同步骤并行执行',serial:'一次执行一个步骤'},graph.dispatch||'pipeline')+
+  field('limit','每次最多执行步数（0 为不限）',graph.limit,'number')+'<p id="executionError" role="alert"></p>',v=>{
+   const limit=Number(v.limit);
+   if(!v.limit.trim()||!Number.isSafeInteger(limit)||limit<0){$('#executionError').textContent='请输入有效的步数上限。';return false}
+   graph.dispatch=v.dispatch;graph.limit=limit;return true;
+  });
 }

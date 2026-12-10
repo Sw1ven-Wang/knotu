@@ -1,4 +1,39 @@
 let currentRun=null,runSocket=null,runAction=false;
+let editCanvas,canvasRunVersion,frozenRun=webState.frozenRun,frozenRequest;
+function alignRunCanvas(run){
+ if(run.status!=='running'){
+  if(editCanvas){
+   ({graph,canvasDraft}=editCanvas);editCanvas=undefined;canvasRunVersion=undefined;
+   queueMicrotask(()=>{if(!running){planningDeferred=false;updatePlanningSession(planningSession);}});
+  }
+  return true;
+ }
+ if(!editCanvas){
+  if(drag){
+   if(drag.n&&drag.origin)Object.assign(drag.n,drag.origin);
+   clearDrag();
+  }
+  void flushWorkflow().catch(()=>{});
+  editCanvas={graph,canvasDraft};canvasDraft=null;
+  if(dlg.open&&dlg.querySelector('.workflowEdit'))dlg.close();
+ }
+ const version=run.versionId??webState.workflow.versionId;
+ const snapshot=version===webState.workflow.versionId?webState.workflow.graph:
+  frozenRun?.versionId===version?frozenRun.graph:undefined;
+ if(snapshot){
+  if(canvasRunVersion!==version){graph=structuredClone(snapshot);canvasRunVersion=version;}
+  return true;
+ }
+ if(frozenRequest!==run.id){
+  frozenRequest=run.id;
+  cliApi('runs/'+run.id+'/graph').then(value=>{
+   if(currentRun?.id!==run.id||!running||currentRun.versionId!==value.versionId)return;
+   frozenRun=value;applyRun(currentRun);
+  }).catch(error=>{if(currentRun?.id===run.id)report(error.message);})
+   .finally(()=>{if(frozenRequest===run.id)frozenRequest=undefined;});
+ }
+ return false;
+}
 const pausedRun=()=>currentRun?.status==='paused'?currentRun:null;
 function refreshRecovery(){
  $('#recovery')?.remove();
@@ -36,10 +71,12 @@ function applyRun(run,show=false){
   currentRun?.id!==run.id||currentRun?.status!==run.status||currentRun?.cleanup?.length!==run.cleanup?.length;
  if(currentRun?.id!==run.id)runProgress.clear();
  const rosterChanged=(currentRun?.members?.length??0)!==(run.members?.length??0);
- currentRun=run;running=run.status==='running';active=new Set(run.active);waiting=new Set(run.waiting);
+ currentRun=run;running=run.status==='running';
+ const previousCanvasVersion=canvasRunVersion, aligned=alignRunCanvas(run);
+ active=new Set(aligned?run.active:[]);waiting=new Set(aligned?run.waiting:[]);
  records=run.records.map(displayRecord);
  badgesDone.clear();
- for(const entry of records)if(entry.nodeId&&entry.round!==undefined)badgesDone.set(entry.nodeId,(badgesDone.get(entry.nodeId)||0)+1);
+ if(aligned)for(const entry of records)if(entry.nodeId&&entry.round!==undefined)badgesDone.set(entry.nodeId,(badgesDone.get(entry.nodeId)||0)+1);
  lastResult=run.outputs.length?{items:run.outputs,goal:run.goal,material:run.material,partial:!!run.missing}:null;
  if(show){sideTab='result';mobilePane='task'}
  const label=running?(run.waitingSharedWorkspace?'等待共享工作区 · ':run.startWarning?run.startWarning+' · ':'本机 CLI 运行 · ')+'已完成 '+run.count+' 步'
@@ -47,7 +84,7 @@ function applyRun(run,show=false){
   :run.reviewRejected?run.reason:run.outputs.length?(run.missing?'已收到部分交付 · '+run.missing:'已达成目标 · '+run.count+' 步')
   :run.missing?'本次输入已结束 · '+run.missing:'流程已结束 · 尚未到达目标';
  view.classList.toggle('running',running);
- if(changed||show){shell();window.dispatchEvent(new Event('weave:session-refresh'))}
+ if(changed||show||previousCanvasVersion!==canvasRunVersion){shell();window.dispatchEvent(new Event('weave:session-refresh'))}
  report(label);renderAutoResumeStatus();draw();if(rosterChanged&&run.members?.length&&canvasMode==='map')fit();paintPlannerRun();updatePlannerControls();
  const discussion=$('#discussionHistory');
  if(discussion&&find(discussion.dataset.node)){
@@ -228,15 +265,23 @@ function listenRuns(){
  runSocket=socket;
  socket.onmessage=event=>{
   const update=JSON.parse(event.data);
-  if(update.type==='run')applyRun(update.run);
+  if(update.type==='run'){
+   updateWorkflowActivity(update.run.workflowId,Object.hasOwn(update,'workflowActiveRunStatus')?update.workflowActiveRunStatus:
+    ['paused','running'].includes(update.run.status)?update.run.status:null);
+   applyRun(update.run);
+  }
   if(update.type==='planning'&&update.workflowId===graph.uid)syncPlanning();
   if(update.type==='output')receivePlanningOutput(update);
-  if(update.type==='dispatch'||update.type==='output')window.dispatchEvent(new CustomEvent('weave:turn-event',{detail:update}));
+  if(update.type==='dispatch'||update.type==='output'){
+   const runId=update.runId??update.dispatch?.run_id;
+   if(update.workflowId?update.workflowId===graph.uid:!runId||runId===currentRun?.id)
+    window.dispatchEvent(new CustomEvent('weave:turn-event',{detail:update}));
+  }
   if(update.type==='error'&&update.runId===currentRun?.id)report(update.message);
  };
  socket.onopen=async()=>{
   try{
-   await syncPlanning();
+   await Promise.all([syncPlanning(),refreshDesigns()]);
    const runs=await cliApi('workflows/'+graph.uid+'/runs');
    const run=runs.find(item=>item.status==='running')||runs[0];
    if(run)applyRun(await cliApi('runs/'+run.id));

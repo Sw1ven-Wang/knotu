@@ -54,8 +54,23 @@ function arrange(workflow) {
   });
 }
 function readDesigns(){return webState.designs}
+let activityClock=0;
+const activityUpdates=new Map();
+function updateWorkflowActivity(id,status){
+ const entry=readDesigns().find(item=>item.id===id);
+ activityUpdates.set(id,{clock:++activityClock,status});
+ if(!entry)return;
+ entry.hasRuns=true;
+ if(entry.activeRunStatus===status)return;
+ entry.activeRunStatus=status;
+ window.dispatchEvent(new CustomEvent('weave:history-change',{detail:{id}}));
+}
 async function refreshDesigns(){
- webState.designs=await cliApi('workflows');
+ const clock=activityClock;
+ webState.designs=(await cliApi('workflows')).map(entry=>{
+  const update=activityUpdates.get(entry.id);
+  return update?.clock>clock?{...entry,activeRunStatus:update.status,hasRuns:true}:entry;
+ });
  window.dispatchEvent(new CustomEvent('weave:history-change',{detail:{indexChanged:true}}));
 }
 let saveChain=Promise.resolve(), pendingSave, saveTimer, saveConflict;
@@ -108,7 +123,6 @@ function queueTaskSave(){
 function flushWorkflow(){return pendingSave?save():saveChain}
 async function openSavedDesign(id){
  if(id===graph.uid){dlg.close();return true}
- if(running){alert('请先暂停当前运行，再切换工作流。');return false}
  try{
   await flushWorkflow();
   sessionStorage.setItem(selectedWorkflowKey,id);
@@ -116,7 +130,6 @@ async function openSavedDesign(id){
  }catch(error){report(error.message);return false}
 }
 async function activateDesign(flow){
- if(running)return;
  try{
   await flushWorkflow();
   const created=await cliApi('workflows','POST',{graph:flow});
@@ -124,6 +137,12 @@ async function activateDesign(flow){
   sessionStorage.setItem(selectedWorkflowKey,created.id);
   location.reload();
  }catch(error){report(error.message)}
+}
+function copyWorkflowForEditing(){
+ const copy=structuredClone(graph);
+ delete copy.uid;delete copy.starterId;
+ copy.name=graph.name+'（副本）';
+ return activateDesign(copy);
 }
 async function toggleWorkflowPin(id){
  try{

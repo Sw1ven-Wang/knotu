@@ -26,7 +26,8 @@ export function webGraph(uid='a'){
 export const webRun=(id='run-b',workflowId='b')=>({id,workflowId,revision:1,versionNumber:3,status:'done',
   active:[],waiting:[],records:[],outputs:[],interrupted:[],count:0,nodeProgress:[]});
 
-export async function loadWeb({workflow='a',handle,claudeSandbox=true}:{workflow?:string;handle?:Handler;claudeSandbox?:boolean}={}){
+export async function loadWeb({workflow='a',handle,claudeSandbox=true,storedOnboarding}:{workflow?:string;handle?:Handler;
+  claudeSandbox?:boolean;storedOnboarding?:string}={}){
   const errors:Error[]=[];
   const virtualConsole=new VirtualConsole();
   virtualConsole.on('jsdomError',error=>{ if(!error.message.includes('navigation'))errors.push(error); });
@@ -76,6 +77,7 @@ export async function loadWeb({workflow='a',handle,claudeSandbox=true}:{workflow
   window.HTMLDialogElement.prototype.showModal=function(){this.open=true;};
   window.HTMLDialogElement.prototype.close=function(){this.open=false;this.dispatchEvent(new window.Event('close'));};
   window.localStorage.setItem('weave.managementSession','test-session');
+  if(storedOnboarding)window.localStorage.setItem('weave.onboarding.v1.'+status.workspace,storedOnboarding);
   window.sessionStorage.setItem('weave.selectedWorkflow',workflow);
 
   function evaluate<T=unknown>(source:string):T{return new Script(source).runInContext(context);}

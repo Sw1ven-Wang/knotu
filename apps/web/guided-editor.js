@@ -1,6 +1,7 @@
 function editNode(n){
   if(n?.type==='discussion')return openDiscussion(n);
-  if(n?.type==='agent')return openNodeSession(n);
+  if(n?.type==='agent')return !running&&(canvasDraft||!currentRun&&!webState.designs.some(entry=>entry.id===graph.uid&&entry.hasRuns))?
+    editCliStep(n):openNodeSession(n);
   if(running||!n)return;
   const meta=appearance(n);
   let options='';

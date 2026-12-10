@@ -54,14 +54,14 @@ function paintQuickRoles(){
 function renderWorkspace(){
   $('.logo').innerHTML='<span class="appMark">'+I.layers+'</span><span>Weave</span>';
   $('#tabs').innerHTML='<button class="navTab current" id="workspaceTab">'+I.workflow+'工作台</button><button class="navTab" data-view-logs>'+I.history+'运行记录</button>';
-  $('#headerTools').innerHTML='<button class="quiet" aria-label="我的工作流" id="workspaceLibrary">'+I['folder-open']+'<span>我的工作流</span></button><button class="quiet" aria-label="设置" id="workspaceSettings" '+(running?'disabled':'')+'>'+I['sliders-horizontal']+'<span>设置</span></button>';
+  $('#headerTools').innerHTML='<button class="quiet" aria-label="我的工作流" id="workspaceLibrary">'+I['folder-open']+'<span>我的工作流</span></button><button class="quiet" aria-label="设置" id="workspaceSettings">'+I['sliders-horizontal']+'<span>设置</span></button>';
   const team=graph.nodes.filter(isTaskNode);
-  $('#toolbar').innerHTML='<div class="crumb">工作空间 <span>/</span> CLI 编排</div><div class="teamStrip">'+team.slice(0,4).map(n=>roleBadge(appearance(n))).join('')+'<span>'+team.length+' 个 CLI 步骤'+'</span></div><button type="button" class="outline" id="workspacePreflight">运行前检查</button><button id="newFlow" class="outline" '+(running?'disabled':'')+'>'+I.plus+'新建工作流</button>';
+  $('#toolbar').innerHTML='<div class="crumb">工作空间 <span>/</span> 编码 Agent 编排</div><div class="teamStrip">'+team.slice(0,4).map(n=>roleBadge(appearance(n))).join('')+'<span>'+team.length+' 个 CLI 步骤'+'</span></div><button type="button" class="outline" id="workspacePreflight">运行前检查</button><button id="newFlow" class="outline">'+I.plus+'新建工作流</button>';
   const toggle='<div class="segmented"><button aria-label="流程画布" class="'+(canvasMode==='map'?'on':'')+'" id="canvasMap">'+I.workflow+'</button><button aria-label="步骤清单" class="'+(canvasMode==='list'?'on':'')+'" id="canvasList">'+I['layout-list']+'</button></div>';
   const name=esc(graph.name||'未命名工作流');
   const title='<h1 class="workflowTitle" aria-labelledby="workflowName"><button type="button" class="titleBtn" id="renameWorkflow" title="'+name+'" aria-label="重命名工作流，'+name+'" '+(running?'disabled':'')+'><span id="workflowName" dir="auto">'+name+'</span>'+I['pencil-line']+'</button></h1>';
-  palette.innerHTML='<div class="canvasHeading"><div class="paneHeading">'+I.workflow+'协作流程</div>'+title+'</div><div class="canvasActions">'+toggle+'<button class="addStep" id="workspaceAddStep" '+(running?'disabled':'')+'>'+I.plus+'添加步骤</button></div>';
-  bottom.innerHTML='<button class="undo" title="撤销最近一次结构修改" aria-label="撤销最近一次结构修改" id="workspaceUndo" '+(!previousDesigns.length||running?'disabled':'')+'>'+I['undo-2']+'</button><span class="footHint">'+(canvasMode==='map'?'拖空白处平移，点节点或连线编辑':'按步骤查看输入、交付和走向')+'</span><span class=grow></span><div class="zoomTools">'+btn('缩小','minus','round')+'<span id=percent></span>'+btn('放大','plus','round')+'<button class="fitView" aria-label="适应画布" title="显示完整工作流" id="workspaceFit">'+I.maximize+'<span>全图</span></button>'+'</div>';
+  palette.innerHTML='<div class="canvasHeading"><div class="paneHeading">'+I.workflow+'协作流程</div>'+title+'</div><div class="canvasActions">'+toggle+(running?'<button class="outline" id="copyWorkflow">复制为新工作流编辑</button>':'<button class="outline" id="workflowExecution">执行参数</button>')+'<button class="addStep" id="workspaceAddStep" '+(running?'disabled':'')+'>'+I.plus+'添加步骤</button></div>';
+  bottom.innerHTML='<button class="undo" title="撤销最近一次结构修改" aria-label="撤销最近一次结构修改" id="workspaceUndo" '+(!previousDesigns.length||running?'disabled':'')+'>'+I['undo-2']+'</button><span class="footHint">'+(running?'本次运行使用冻结版本，结束后可编辑。':canvasMode==='map'?'拖空白处平移，点节点或连线编辑':'按步骤查看输入、交付和走向')+'</span><span class=grow></span><div class="zoomTools">'+btn('缩小','minus','round')+'<span id=percent></span>'+btn('放大','plus','round')+'<button class="fitView" aria-label="适应画布" title="显示完整工作流" id="workspaceFit">'+I.maximize+'<span>全图</span></button>'+'</div>';
   view.hidden=canvasMode!=='map';$('#stepList').hidden=canvasMode!=='list';$('.zoomTools').hidden=canvasMode!=='map';
   paintQuickRoles();
   $('#statusLine').innerHTML='<button id=status data-view-logs>'+I['circle-dot']+esc(message)+'</button>';
@@ -74,6 +74,9 @@ function renderWorkspace(){
   $('#canvasList').onclick=()=>switchCanvas('list');
   $('#renameWorkflow').onclick=projectInfo;
   $('#workspaceAddStep').onclick=cliStepLibrary;
+  const copy=$('#copyWorkflow'),execution=$('#workflowExecution');
+  if(copy)copy.onclick=copyWorkflowForEditing;
+  if(execution)execution.onclick=editWorkflowExecution;
   $('#workspaceUndo').onclick=undoDesign;
   $('#workspaceFit').onclick=fit;
   const [zoomOut,zoomIn]=$('.zoomTools').querySelectorAll('.round');
@@ -124,7 +127,7 @@ function renderRunner(){
   if(panelView==='chat')return renderPlannerPanel();
   panel.classList.remove('chatPanel');panel.setAttribute('aria-label','任务与结果');
   const ready=!!lastResult, paused=pausedRun();
-  panel.innerHTML='<div class="runnerHead"><span class="paneHeading">'+I['clipboard-list']+'运行面板</span><button class="engineLabel" '+(running?'disabled':'')+'><i></i>'+esc(engineName())+'</button></div><div class="runnerTabs"><button data-pane="task" class="'+(sideTab==='task'?'on':'')+'">任务</button><button data-pane="result" class="'+(sideTab==='result'?'on':'')+'">结果'+(ready?' <i></i>':'')+'</button></div><div class="runnerBody" id="runnerBody"></div><div class="runnerFoot" id="runnerFoot"></div>';
+  panel.innerHTML='<div class="runnerHead"><span class="paneHeading">'+I['clipboard-list']+'运行面板</span><button class="engineLabel"><i></i>'+esc(engineName())+'</button></div><div class="runnerTabs"><button data-pane="task" class="'+(sideTab==='task'?'on':'')+'">任务</button><button data-pane="result" class="'+(sideTab==='result'?'on':'')+'">结果'+(ready?' <i></i>':'')+'</button></div><div class="runnerBody" id="runnerBody"></div><div class="runnerFoot" id="runnerFoot"></div>';
   for(const tab of panel.querySelectorAll('[data-pane]'))tab.onclick=()=>{sideTab=tab.dataset.pane;renderRunner()};
   const head=panel.querySelector('.runnerHead .paneHeading');
   head.innerHTML='<button id="returnChat" class="tryFlow">'+I['chevron-right']+'编排对话</button><span class="runCrumb">/</span>试运行';
@@ -132,7 +135,7 @@ function renderRunner(){
   panel.querySelector('.engineLabel').onclick=()=>cliSettings();
   const body=$('#runnerBody'),foot=$('#runnerFoot');
   if(sideTab==='task'){
-    body.innerHTML=cliConnectionCard()+'<label for="taskGoal">希望完成什么？</label><textarea id="taskGoal" maxlength="3000" '+(running?'readonly':'')+'></textarea><div class="materialLabel"><label for="taskMaterial">任务输入</label><small id="charCount"></small></div><textarea id="taskMaterial" maxlength="24000" placeholder="填入这次要处理的任务内容" '+(running?'readonly':'')+'></textarea><div class="privacy">'+I['arrow-right']+'使用项目电脑上各 CLI 的登录与权限。运行时请保持此页打开。'+'</div>';
+    body.innerHTML=cliConnectionCard()+'<label for="taskGoal">希望完成什么？</label><textarea id="taskGoal" maxlength="3000" '+(running?'readonly':'')+'></textarea><div class="materialLabel"><label for="taskMaterial">任务输入</label><small id="charCount"></small></div><textarea id="taskMaterial" maxlength="24000" placeholder="填入这次要处理的任务内容" '+(running?'readonly':'')+'></textarea><div class="privacy">'+I['arrow-right']+'使用项目电脑上各 CLI 的登录与权限。可在运行期间查看其他工作流。'+'</div>';
     body.querySelector('.workspaceLink').onclick=()=>cliSettings();
     $('#taskGoal').value=graph.goal;$('#taskMaterial').value=graph.material??'';
     const sync=()=>{
@@ -205,17 +208,27 @@ function library(recent=false){
  };
 }
 
-function templates(title='新建工作流'){
- if(running)return;
- openDialog(title,'<p>从空白画布开始，或选一条示例需求交给模型。</p><div class="templateMenu">'+Object.entries(cliStarters).map(([id,t])=>'<button class="templateCard" data-template="'+id+'">'+roleBadge(t)+'<span><b>'+t.title+'</b><small>'+t.description+'</small></span>'+I['chevron-right']+'</button>').join('')+'</div>');
+function openTemplate(id){
+ if(!['blank',...Object.keys(cliStarters).filter(key=>cliStarters[key].category==='more')].includes(id)&&!readyTemplateClis().length){
+  openEnvironment();return;
+ }
+ return activateDesign(newPlannerWorkspace(id));
+}
+function templates(title='编码 Agent 模板'){
+ const ready=readyTemplateClis(),all=Object.entries(cliStarters);
+ const button=([id,t])=>'<button class="templateCard" data-template="'+id+'">'+roleBadge(t)+'<span><b>'+esc(t.title)+
+  '</b><small>'+esc(t.description)+'</small></span>'+I['chevron-right']+'</button>';
+ const current=all.filter(([id])=>codingExamples.includes(id)).sort(([a],[b])=>codingExamples.indexOf(a)-codingExamples.indexOf(b));
+ const others=all.filter(([id,t])=>!codingExamples.includes(id)&&!t.category);
+ const more=all.filter(([,t])=>t.category==='more');
+ const claudeLimited=ready.length===1&&defaultCliPermission(ready[0])==='workspace-write-no-shell';
+ openDialog(title,'<p class="templateCliSummary">'+(ready.length?'可用 CLI · '+ready.map(id=>esc(cliTools[id].title)).join('、'):
+  '请先在环境检测中启用至少一款已安装的 CLI。')+'</p><div class="templateMenu">'+current.map(button).join('')+
+  others.map(button).join('')+'</div><details class="settingsDetails templateMore"><summary>更多示例</summary><div class="templateMenu">'+more.map(button).join('')+'</div></details>'+
+  '<small>代码发布需要 Git。可写动态团队需要 Linux 外层隔离。'+
+  (claudeLimited?'当前 Claude 缺少终端沙箱，静态写入步骤会使用无终端档。可写动态团队需要另一个支持的写入 CLI。':'运行前检查会显示权限或隔离限制。')+'</small>');
  for(const b of dlg.querySelectorAll('[data-template]'))b.onclick=()=>{
-  const id=b.dataset.template;
-  if(id==='dynamic-read'||id==='dynamic-write'){
-   const allowedClis=enabledCliIds().filter(cli=>cliHost?.tools[cli]);
-   if(!allowedClis.length){report('请先启用并安装至少一个 CLI。');return}
-   const supervisor=allowedClis[0],reviewer=id==='dynamic-write'?allowedClis[1]||supervisor:undefined;
-   activateDesign({...WeaveCore.dynamicTeamGraph({goal:'',supervisor,reviewer,allowedClis,limit:60}),uid:key()});
-  }else activateDesign(newPlannerWorkspace(id));
+  openTemplate(b.dataset.template);
  };
 }
 async function presentLogs(){
