@@ -26,6 +26,9 @@ function editCliStep(n){
     select('permission','权限级别',{'read-only':'只读','workspace-write':'工作区内可写','workspace-write-no-shell':'可改工作区（无终端沙箱）',full:'完全访问'},n.permission||'workspace-write')+
     select('workspace','执行工作区',{auto:'按流程默认',shared:'共享项目目录',worktree:'独立 Git worktree'},n.workspace||'auto')+
     '<small id="worktreeHint"></small>'+
+    '<details class="settingsDetails" '+(n.team?'open':'')+'><summary>主管团队</summary>'+
+    select('team','成员权限上限',{off:'不招募成员','read-only':'只读','workspace-write':'工作区内可写'},n.team?.permissionCeiling||(n.team?'read-only':'off'))+
+    '<small>可写成员默认使用独立 worktree。交付 Git 产物需要下游静态只读审核节点。</small></details>'+
     '<small id="sandboxPermissionHint" class="sandboxPermissionHint" hidden></small>'+
     '<small class="fullPermissionWarning" '+(n.permission==='full'?'':'hidden')+'>完全访问允许 Agent 读写工作区外文件，并跳过 CLI 权限确认。</small>'+
     (cliHost?.turnPeerVerified===false?'<small>当前平台使用回合令牌认证，同一系统用户的其他进程可能读取令牌。</small>':'')+
@@ -99,7 +102,10 @@ function editCliStep(n){
       (idleTimeoutSeconds!==undefined&&(!Number.isInteger(idleTimeoutSeconds)||idleTimeoutSeconds<0||idleTimeoutSeconds>86400))){
       $('#cliEditIssue').textContent='回合时限须在 1–86400 秒之间，无输出时限须在 0–86400 秒之间。';return false;
     }
-    return applyNodeChanges(n,{timeoutSeconds,idleTimeoutSeconds,workspace:v.workspace==='auto'?undefined:v.workspace??n.workspace,shareContext:v.shareContext,summaryLimit,cli:v.cli,name:v.name.trim(),prompt:v.task.trim(),delivery:v.delivery,permission:v.permission,sessionPolicy:v.sessionPolicy||'fresh',resumeFailure:v.resumeFailure||'fail',providerProfile:v.providerProfile||'',model:v.model.trim(),inputs:declared,fields});
+    const team=v.team==='off'?undefined:{...(n.team??{allowedClis:enabledCliIds(),maxConcurrent:2,maxAgents:4,
+      budget:{maxDispatches:20,maxWallTimeSeconds:1800}}),permissionCeiling:v.team};
+    if(team&&v.permission==='full'){$('#cliEditIssue').textContent='主管 Agent 不能使用完全访问权限。';return false}
+    return applyNodeChanges(n,{team,timeoutSeconds,idleTimeoutSeconds,workspace:v.workspace==='auto'?undefined:v.workspace??n.workspace,shareContext:v.shareContext,summaryLimit,cli:v.cli,name:v.name.trim(),prompt:v.task.trim(),delivery:v.delivery,permission:v.permission,sessionPolicy:v.sessionPolicy||'fresh',resumeFailure:v.resumeFailure||'fail',providerProfile:v.providerProfile||'',model:v.model.trim(),inputs:declared,fields});
   }
   if($('#connectStep'))$('#connectStep').onclick=()=>{const v=Object.fromEntries(new FormData(dlg.querySelector('form')));if(apply(v)){save();connectNodes(n,find(v.connectTo))}};
 }

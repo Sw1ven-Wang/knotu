@@ -93,10 +93,14 @@ function updateMobile(){
 }
 function renderStepList(){
   if(canvasMode!=='list')return;
+  const members=runMemberLayout();
   const sorted=[...graph.nodes].sort((a,b)=>a.x-b.x||a.y-b.y);
   $('#stepList').innerHTML=sorted.map(n=>{
     const targets=graph.edges.filter(e=>e.from===n.id);
-    return '<div class="listStep"><button class="listNode '+planningMark('nodes',n.id)+'" data-node="'+n.id+'">'+roleBadge(appearance(n))+'<span><b>'+esc(n.name)+'</b><small>'+esc(nodeSub(n))+'</small></span>'+I['chevron-right']+'</button><div class="listLinks">'+targets.map(e=>'<button class="'+planningMark('edges',e.id)+'" data-route="'+e.id+'">'+esc(friendlyRule(e))+' · '+esc(find(e.to).name)+'</button>').join('')+'</div></div>';
+    return '<div class="listStep"><button class="listNode '+planningMark('nodes',n.id)+'" data-node="'+n.id+'">'+roleBadge(appearance(n))+'<span><b>'+esc(n.name)+'</b><small>'+esc(nodeSub(n))+'</small></span>'+I['chevron-right']+'</button><div class="listLinks">'+targets.map(e=>'<button class="'+planningMark('edges',e.id)+'" data-route="'+e.id+'">'+esc(friendlyRule(e))+' · '+esc(find(e.to).name)+'</button>').join('')+'</div>'+
+      members.filter(member=>member.ownerId===n.id).map(member=>'<button class="listNode dynamicMember '+(member.status==='dismissed'?'dismissed':'')+
+        '" data-member="'+esc(member.id)+'">'+roleBadge(cliBadge(member.cli))+'<span><b>'+esc(member.name)+'</b><small>动态 · '+
+        (member.status==='dismissed'?'已解散':active.has(member.id)?'执行中':'查看会话')+'</small></span>'+I['chevron-right']+'</button>').join('')+'</div>';
   }).join('');
 }
 function progressView(){

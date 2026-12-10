@@ -7,7 +7,7 @@ const controlRoles = {
   loop:{title:'退回修改',action:'带上意见再做一轮',icon:'repeat',color:'rose'}
 };
 function appearance(n){
-  if(n.type==='agent')return {...cliBadge(n.cli),action:n.cli?agentCardAction(n):'选择执行工具'};
+  if(n.type==='agent')return {...cliBadge(n.cli),action:n.team?'主管 Agent':n.cli?agentCardAction(n):'选择执行工具'};
   return controlRoles[n.type];
 }
 function roleBadge(meta){

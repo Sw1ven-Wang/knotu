@@ -40,9 +40,9 @@ export class Artifacts {
     visit(value,0);
     return [...result.values()];
   }
-  private async commitRef(row:RunRow,node:string,dispatch:string|null,cwd:string,parent:string):Promise<Artifact> {
-    const sha=await head(cwd);
-    const tree=(await git(cwd,['rev-parse','HEAD^{tree}'])).trim();
+  private async commitRef(row:RunRow,node:string,dispatch:string|null,cwd:string,parent:string,commitSha?:string):Promise<Artifact> {
+    const sha=commitSha??await head(cwd);
+    const tree=(await git(cwd,['rev-parse',sha+'^{tree}'])).trim();
     const artifact=this.record(row.id,node,dispatch,{kind:'git-commit',sha,tree,parent});
     await git(this.trees.workspace,['update-ref','refs/weave/artifacts/'+artifact.id,sha,'0'.repeat(sha.length)]);
     const checkout=(await git(cwd,['rev-parse','--show-toplevel'])).trim();
@@ -102,6 +102,17 @@ export class Artifacts {
     if(initialHead&&node.workspace==='worktree')this.store.log(row.id,[{title:'产物快照',nodeId:node.id,
       output:snapshot?JSON.stringify(snapshot):'本回合没有 Git 改动。'}]);
     return stream?{...output,item:fields}:fields;
+  }
+  async captureSharedMember(row:RunRow,dispatch:DispatchRow,cwd:string,output:Data,initialHead:string,currentHead:string){
+    if(currentHead===initialHead)return {...output,artifact:null};
+    for(const base of [row.base_sha,initialHead]){
+      try{await git(cwd,['merge-base','--is-ancestor',base!,currentHead]);}
+      catch{throw Error('共享成员的提交必须基于本次运行及回合起始的 Git 提交。');}
+    }
+    const raw=await git(cwd,['diff','--raw','--no-renames','--ignore-submodules=none','-z',row.base_sha!,currentHead,'--']);
+    if(raw.split('\0').some((part,index)=>index%2===0&&/^:(?:160000 [0-7]+|[0-7]+ 160000) /.test(part)))
+      throw Error('产物包含 Git 子模块或嵌套仓库变更，拒绝登记。');
+    return {...output,artifact:await this.commitRef(row,dispatch.node_key,dispatch.id,cwd,initialHead,currentHead)};
   }
   async diff(row:RunRow,sha:string,stat=false){
     if(!row.base_sha)throw new HttpError(409,'运行没有 Git 基准。');

@@ -8,7 +8,7 @@ export type NodeBase = { id: string; name: string; x?: number; y?: number; promp
 export type Permission = 'read-only' | 'workspace-write' | 'workspace-write-no-shell' | 'full';
 export type TeamPolicy = {
   allowedClis: Cli[]; maxConcurrent:number; maxAgents:number;
-  permissionCeiling?:'read-only'; defaultWorkspace?:'shared';
+  permissionCeiling?:'read-only'|'workspace-write'; defaultWorkspace?:'shared'|'worktree';
   budget:{maxDispatches:number;maxWallTimeSeconds:number};
 };
 export type AgentNode = NodeBase & {

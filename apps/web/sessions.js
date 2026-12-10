@@ -21,7 +21,7 @@ function renderSessionControls(panel,session){
  controls.replaceChildren();
  const editing=document.createElement('button');editing.type='button';editing.textContent='编辑步骤';editing.disabled=running;
  editing.onclick=()=>editCliStep(panel.node);
- controls.append(editing);
+ if(!panel.node.dynamic)controls.append(editing);
  const info=panel.root.querySelector('.sessionIdentity');
  if(!session){info.textContent='尚无执行回合';return}
  info.textContent=(policyLabels[session.policy]||session.policy)+' · '+(session.cli_session_id||'等待 CLI 会话 ID');

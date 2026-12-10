@@ -4,6 +4,7 @@ import type { AgentNode, Cli, Graph, TeamPolicy, WeaveEvent } from '@weave/core'
 import { providerForCli } from './providers.js';
 import type { DispatchRow, Store } from './store.js';
 import type { Tool } from './agent-tools.js';
+import { memberIsolationCommand, memberIsolationIssue, memberSlots } from './member-isolation.js';
 
 type Args = Record<string,unknown>;
 type Reply = Record<string,string>;
@@ -13,9 +14,9 @@ type Member = {run_id:string;member_id:string;owner_node:string;owner_activation
 export type TeamAttempt = { id:number; final:boolean; deadline:number };
 
 export const supervisorTools:Tool[] = [
-  { name:'weave_spawn',description:'招募一个只读成员并立刻排队首个委托。重发同一 requestKey 不会重新执行。',
+  { name:'weave_spawn',description:'招募成员并立刻排队首个委托。默认只读，可根据团队策略请求工作区可写。重发同一 requestKey 不会重新执行。',
     inputSchema:{type:'object',properties:{requestKey:{type:'string'},name:{type:'string'},cli:{type:'string'},prompt:{type:'string'},
-      task:{type:'string'},inputs:{type:'object'},permission:{type:'string',enum:['read-only']},workspace:{type:'string',enum:['shared']}},
+      task:{type:'string'},inputs:{type:'object'},permission:{type:'string',enum:['read-only','workspace-write']},workspace:{type:'string',enum:['shared','worktree']}},
     required:['requestKey','name','cli','prompt','task']} },
   { name:'weave_dismiss',description:'解散当前团队中的空闲成员。',inputSchema:{type:'object',
     properties:{memberId:{type:'string'}},required:['memberId']} },
@@ -28,16 +29,23 @@ const text = (value:unknown,max:number):value is string =>
 const inputsWithin = (value:unknown) => !!value&&typeof value==='object'&&!Array.isArray(value)&&
   Buffer.byteLength(JSON.stringify(value))<=64*1024;
 
-export function memberResultIssue(value:unknown):string {
+export function memberResultIssue(value:unknown,writable:boolean):string {
   if (!value||typeof value!=='object'||Array.isArray(value)) return '成员结果需要 JSON 对象。';
   const result=value as Args;
-  if (!Object.keys(result).every(key=>key==='summary'||key==='data')||!text(result.summary,6000)||
+  if (!Object.keys(result).every(key=>key==='summary'||key==='data'||writable&&key==='artifact')||!text(result.summary,6000)||
       (result.data!==undefined&&!inputsWithin(result.data))) return '成员只可提交最多 6000 字的 summary 和可选的 64 KiB data 对象。';
+  if (writable&&result.artifact!==undefined&&result.artifact!==null) return '请将 artifact 留空，Git 产物由服务端从本回合的工作区生成。';
   return '';
 }
 
+export function savedMember(store:Store,runId:string,nodeId:string):AgentNode|undefined{
+  const row=store.db.prepare('SELECT node_json FROM run_members WHERE run_id=? AND member_id=?').get(runId,nodeId);
+  return row&&JSON.parse(String(row.node_json)) as AgentNode;
+}
+
 export class Supervisor {
-  constructor(private readonly store:Store, private readonly usable:(cli:Cli)=>boolean) {}
+  constructor(private readonly store:Store, private readonly usable:(cli:Cli)=>boolean,
+    private readonly assertPermission:(node:AgentNode)=>void) {}
 
   private activation(id:string) {
     return this.store.db.prepare('SELECT * FROM team_activations WHERE id=?').get(id) as Activation;
@@ -146,10 +154,15 @@ export class Supervisor {
     const { requestKey,name,cli,prompt,task,inputs={} }=args;
     if (!text(requestKey,100)||!text(name,60)||!text(prompt,12000)||!text(task,16000)||!inputsWithin(inputs))
       return {error:'招募需要 requestKey、名称、角色说明和首个任务。输入对象上限为 64 KiB，角色说明和任务上限为 12000/16000 字。'};
-    if ((args.permission!==undefined&&args.permission!=='read-only')||(args.workspace!==undefined&&args.workspace!=='shared'))
-      return {error:'团队成员仅可使用共享工作区的只读权限。'};
-    const candidate={name:name.trim(),cli,prompt,task,inputs,permission:'read-only',workspace:'shared'};
     const teamId=dispatch.team_id!;
+    const policy=this.policy(this.activation(teamId));
+    const permission=args.permission??'read-only';
+    const workspace=args.workspace??policy.defaultWorkspace??(permission==='workspace-write'?'worktree':'shared');
+    if ((permission!=='read-only'&&permission!=='workspace-write')||
+        (permission==='workspace-write'&&policy.permissionCeiling!=='workspace-write')||
+        (workspace!=='shared'&&workspace!=='worktree'))
+      return {error:policy.permissionCeiling==='workspace-write'?'团队仅支持只读或工作区可写权限，以及共享或独立工作区。':'当前团队成员仅支持只读权限。'};
+    const candidate={name:name.trim(),cli,prompt,task,inputs,permission,workspace};
     try {
       return this.store.transaction(():Reply=>{
         const existing=this.store.db.prepare('SELECT * FROM run_members WHERE team_id=? AND request_key=?').get(teamId,requestKey) as Member|undefined;
@@ -157,19 +170,24 @@ export class Supervisor {
           if(samePlanValue(JSON.parse(existing.request_json),candidate))return {memberId:existing.member_id,delegationId:existing.delegation_id};
           return {error:'此 requestKey 已绑定不同的招募参数。'};
         }
-        const policy=this.policy(this.activation(teamId));
         if (!policy.allowedClis.includes(cli as Cli)||!this.usable(cli as Cli)) return {error:'所选 CLI 未获团队允许、已停用或未安装。'};
+        if (permission==='workspace-write'||workspace==='worktree'){
+          if(!this.store.run(dispatch.run_id).base_sha)return {error:'独立工作区或可写成员需要本次运行有 Git 基线。'};
+          if(!memberIsolationCommand())return {error:memberIsolationIssue};
+        }
         const count=this.store.db.prepare(`SELECT count(*) AS total,
           coalesce(sum(owner_node=?),0) AS owned FROM run_members WHERE run_id=?`).get(owner.id,dispatch.run_id)!;
-        if (Number(count.owned)>=policy.maxAgents||Number(count.total)>=100) return {error:'已达到本次运行的累计招募上限。'};
+        if (Number(count.owned)>=policy.maxAgents||Number(count.total)>=memberSlots) return {error:'已达到本次运行的累计招募上限。'};
         const issue=this.reserveIssue(teamId);
         if (issue) return {error:issue};
         let memberId:string;
         do { memberId='member-'+randomUUID(); }
         while (graph.nodes.some(node=>node.id===memberId)||this.member(dispatch.run_id,memberId));
-        const node:AgentNode={id:memberId,type:'agent',name:name.trim(),cli:cli as Cli,prompt,permission:'read-only',
-          workspace:'shared',sessionPolicy:'run',resumeFailure:'fresh',fields:[{name:'summary',type:'string'}],
+        const node:AgentNode={id:memberId,type:'agent',name:name.trim(),cli:cli as Cli,prompt,permission,
+          workspace,sessionPolicy:'run',resumeFailure:'fresh',fields:[{name:'summary',type:'string'},
+            ...(permission==='workspace-write'?[{name:'artifact',type:'artifact' as const}]:[])],
           ...(providerForCli(cli as Cli)===providerForCli(owner.cli)&&owner.providerProfile?{providerProfile:owner.providerProfile}:{})};
+        this.assertPermission(node);
         this.store.db.prepare(`INSERT INTO run_members VALUES (?,?,?,?,?,?,'available',?,?,?,'')`)
           .run(dispatch.run_id,memberId,owner.id,dispatch.token_id,teamId,JSON.stringify(node),requestKey,JSON.stringify(candidate),dispatch.id);
         const queued=enqueue(memberId);
@@ -212,5 +230,13 @@ export class Supervisor {
       (SELECT sum(input_tokens) FROM team_attempts t WHERE t.team_id=a.id) AS inputTokens,
       (SELECT sum(output_tokens) FROM team_attempts t WHERE t.team_id=a.id) AS outputTokens
       FROM team_activations a WHERE run_id=? ORDER BY rowid`).all(runId);
+  }
+
+  members(runId:string){
+    return (this.store.db.prepare('SELECT * FROM run_members WHERE run_id=? ORDER BY rowid').all(runId) as Member[]).map(member=>{
+      const node=JSON.parse(member.node_json) as AgentNode;
+      return {id:node.id,name:node.name,cli:node.cli,permission:node.permission,workspace:node.workspace,
+        ownerId:member.owner_node,status:member.status};
+    });
   }
 }

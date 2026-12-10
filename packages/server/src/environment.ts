@@ -11,6 +11,7 @@ import { ancestors, schema, validateGraph, worktreeDefaults } from '@weave/core'
 import { claudeEnvironment, cliEnvironment, redactSecrets } from './cli-environment.js';
 import { claudeSandbox, cliIds, commands, resolveCommand, verifiedVersions } from './runner.js';
 import { isLoopbackHost, providerForCli, Providers } from './providers.js';
+import { teamReleaseIssues } from './team-release.js';
 
 export type CheckStatus='ok'|'warn'|'fail'|'skip'|'na';
 export type Check={id:string;label:string;status:CheckStatus;summary:string;detail?:string;condition?:'head-missing';fix?:{text:string;command?:string};durationMs:number};
@@ -382,6 +383,9 @@ export class Environment {
         schema(source).some(field=>field.name==='approved'&&field.type==='boolean')))
         issues.push({id:node.id+'.artifact-review',label:node.name+' · Git 产物',nodeId:node.id,status:'fail',
           summary:'发布 Git 产物需要上游只读 Agent 审核同一个产物，并填写 approved 布尔字段。',durationMs:0});
+    }
+    for(const [index,item] of teamReleaseIssues(resolved,byId.get('host.head')?.status==='ok').entries()){
+      issues.push({...item,id:item.nodeId+'.team-release.'+index,label:'可写主管团队',status:'fail',durationMs:0});
     }
     for(const channel of graph.channels??[]){
       const source=graph.nodes.find(node=>node.id===channel.from);

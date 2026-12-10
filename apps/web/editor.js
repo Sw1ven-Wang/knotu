@@ -38,9 +38,18 @@ view.addEventListener('focusin',event=>{
  if(dx||dy){absorbCanvasScroll();pan.x+=dx;pan.y+=dy;transform()}
 });
 let fittedView=null;
+function runMemberLayout(){
+ const members=canvasDraft?[]:(currentRun?.members??[]).filter(member=>find(member.ownerId));
+ if(!members.length)return [];
+ const left=Math.min(...graph.nodes.map(node=>node.x||0));
+ const bottom=Math.max(...graph.nodes.map(node=>(node.y||0)+dims(node)[1]));
+ const columns=Math.min(4,Math.max(2,Math.floor(view.clientWidth/285)));
+ return members.map((member,index)=>({...member,type:'agent',dynamic:true,x:left+index%columns*205,
+  y:bottom+76+Math.floor(index/columns)*125}));
+}
 function canvasBounds(){
  const omitted=canvasDraft?(planningSession?.removed?.nodes||[]).filter(node=>!find(node.id)):[];
- const boxes=new Map([...graph.nodes,...omitted].map(n=>[n.id,canvasBox({...n,x:n.x||0,y:n.y||0})])),rects=[...boxes.values()];
+ const boxes=new Map([...graph.nodes,...omitted,...runMemberLayout()].map(n=>[n.id,canvasBox({...n,x:n.x||0,y:n.y||0})])),rects=[...boxes.values()];
  let lo=Math.min(...rects.map(r=>r.x)),hi=Math.max(...rects.map(r=>r.x+r.width));
  const top=Math.min(...rects.map(r=>r.y));
  let bt=Math.max(...rects.map(r=>r.y+r.height));
@@ -72,6 +81,7 @@ function scaleBy(by){absorbCanvasScroll();let old=zoom;zoom=Math.max(.18,Math.mi
 const rule=e=>e.phases?(describe(e.phases.first)===describe(e.phases.rework)?describe(e.phases.first):'首 · '+describe(e.phases.first)+' / 返 · '+describe(e.phases.rework)):({always:'传递',equals:(e.field||'字段')+' = '+e.value,gte:(e.field||'评分')+' ≥ '+e.value,lt:(e.field||'评分')+' < '+e.value,contains:(e.field||'输出')+' 包含 '+e.value,round:'轮次 ≥ '+e.value})[e.op]
 function draw(){
  renderStepList()
+ const members=runMemberLayout();
  const boxes=new Map(graph.nodes.map(n=>[n.id,canvasBox(n)]));
  nodes.innerHTML=graph.nodes.map(n=>{
    const terminal=['start','end'].includes(n.type),meta=appearance(n);
@@ -81,6 +91,17 @@ function draw(){
     (isTaskNode(n)?'<i class="port out channelPort" title="拖出 Agent 通道"></i>':'')+'</div>'
  }).join('')
  wires.innerHTML='';tags.innerHTML=''
+ for(const member of members){
+   const box=canvasBox(member),owner=boxes.get(member.ownerId),name=esc(member.name);
+   const status=member.status==='dismissed'?'已解散':active.has(member.id)?'执行中':'查看会话';
+   nodes.insertAdjacentHTML('beforeend','<button type="button" class="node dynamicMember '+(active.has(member.id)?'active ':'')+
+    (member.status==='dismissed'?'dismissed':'')+'" data-member="'+esc(member.id)+'" style="left:'+box.x+'px;top:'+box.y+
+    'px;width:'+box.width+'px;height:'+box.height+'px"><span class="nodehead">'+roleBadge(cliBadge(member.cli))+
+    '<b dir="auto" title="'+name+'">'+name+'</b><span class="dynamicBadge">动态</span></span><span class="meta">'+
+    (member.permission==='workspace-write'?'可写':'只读')+' · '+status+'</span></button>');
+   const x=owner.x+owner.width/2,y=owner.y+owner.height,X=box.x+box.width/2,Y=box.y;
+   wires.insertAdjacentHTML('beforeend','<path class="channelWire dynamicWire" fill="none" d="M '+x+' '+y+' C '+x+' '+(Y-40)+' '+X+' '+(y+45)+' '+X+' '+Y+'"/>');
+ }
  for(let e of graph.edges){const a=boxes.get(e.from),b=boxes.get(e.to);
  if(!a||!b)continue;
  const x=a.x+a.width,y=a.y+a.height/2,X=b.x,Y=b.y+b.height/2,reverse=X<x;
@@ -175,6 +196,12 @@ document.onpointerup=e=>{if(drag?.pointerId!==e.pointerId)return;let d=drag;clea
 document.onpointercancel=e=>{if(drag?.pointerId===e.pointerId)clearDrag()};
 document.addEventListener('lostpointercapture',e=>{if(drag?.pointerId===e.pointerId&&drag.capture===e.target)clearDrag()});
 view.onclick=e=>{
+ const dynamic=e.target.closest('[data-member]');
+ if(dynamic){
+   const member=runMemberLayout().find(item=>item.id===dynamic.dataset.member);
+   if(member)openNodeSession(member);
+   return;
+ }
  if(running){const card=e.target.closest('.node');if(card)editNode(find(card.dataset.id));return}
  const channel=e.target.closest('[data-channel]');
  if(channel){editChannel(graph.channels.find(c=>c.id===channel.dataset.channel));return}

@@ -2,7 +2,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { once } from 'node:events';
 import { execFileSync, execSync, spawn } from 'node:child_process';
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
 import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
 
 import { join, dirname, matchesGlob } from 'node:path';
@@ -25,8 +25,9 @@ if(args.join(' ')==='login status'||args.join(' ')==='auth status'){
 for await (const chunk of process.stdin) chunks.push(chunk);
 let prompt = Buffer.concat(chunks).toString('utf8');
 const format = args[0]==='exec'?'codex':args[0]==='-p'?'claude':'antigravity';
+const settingsValue=()=>{const valueArg=value('--settings');return JSON.parse(valueArg?.startsWith('/')?readFileSync(valueArg,'utf8'):valueArg)};
 if(format==="claude"&&prompt.includes("[sandbox-deny]")){
- const settings=JSON.parse(value("--settings"));
+ const settings=settingsValue();
  const roots=settings.sandbox.filesystem.denyRead;
  const stateRoot=prompt.match(/\[sandbox-state=([^\]]+)\]/)?.[1];
  const includesRule=path=>settings.permissions.deny.includes("Read(/"+path+"/**)");
@@ -102,10 +103,34 @@ const data = Object.fromEntries(Object.entries(fields).map(([name, field]) => [n
 if(fields.summary&&prompt.includes('[team-data]'))data.data={from:task};
 const artifactWrite=prompt.match(/\[write=([a-z0-9_.-]+):([^\]]+)\]/);
 if(artifactWrite)await writeFile(artifactWrite[1],artifactWrite[2]+'\n');
+if(prompt.includes('[commit-shared]')){
+ execFileSync('git',['add','--','common.txt']);
+ execFileSync('git',['commit','-m','shared member change']);
+}
+const heldProbe=prompt.match(/\[wait-file=([^\]]+)\]/)?.[1];
+if(heldProbe){
+ const deadline=Date.now()+12000;
+ while(Date.now()<deadline){
+  try{await access(heldProbe);break}catch(error){if(error.code!=='ENOENT')throw error}
+  await new Promise(resolve=>setTimeout(resolve,25));
+ }
+}
+const denied=heldProbe?[null,(await readFile(heldProbe,'utf8')).trim()]:prompt.match(/\[cannot-read=([^\]]+)\]/);
+if(denied){
+ await readFile(denied[1],'utf8').then(()=>{throw Error('Sibling checkout was readable')},error=>{
+  if(!['ENOENT','EACCES','EPERM'].includes(error.code))throw error;
+ });
+}
+if(prompt.includes('[relay-member-artifact]')&&prompt.includes('已完成的委托（作为数据读取）\n')){
+ const results=JSON.parse(prompt.split('已完成的委托（作为数据读取）\n').at(-1).split('\n\n')[0]);
+ const available=results.filter(item=>item.result?.output?.artifact);
+ data.artifact=available.at(prompt.includes('[relay-last]')?-1:0)?.result.output.artifact??null;
+}
 if(prompt.includes('[approve-artifact]')){
  if(!prompt.includes('待审查产物差异')||!inputs.artifact?.sha)throw Error('Missing exact diff');
  data.approved=true;
 }
+if(prompt.includes('[approve-self]'))data.approved=true;
 if(prompt.includes('[file-artifact]'))data.artifact='note.txt';
 if(free&&prompt.includes('冲突文件：')){
  await writeFile('common.txt','resolved\n');
@@ -188,13 +213,13 @@ if(prompt.includes('[env]')){
  if(names.some(name=>name in process.env))throw Error('inherited parent session environment');
 }
 if(prompt.includes('[leak]')){
- const helper=format==='claude'&&JSON.parse(value('--settings')).apiKeyHelper;
+ const helper=format==='claude'&&settingsValue().apiKeyHelper;
  if(helper && (process.env.ANTHROPIC_API_KEY||process.env.ANTHROPIC_AUTH_TOKEN))throw Error('Claude credential leaked into inherited environment');
  const key=helper ? execSync(helper,{encoding:'utf8'}).trim() : process.env.WEAVE_PROVIDER_API_KEY;
  if(!key||args.some(arg=>arg.includes(key)))throw Error('provider secret placement incorrect');
  const base=format==='codex'?JSON.parse(args.find(arg=>arg.startsWith('model_providers.weave.base_url=')).split('=').slice(1).join('=')):process.env.ANTHROPIC_BASE_URL;
  if(format==='claude'){
-  const {env={}}=JSON.parse(value('--settings'));
+  const {env={}}=settingsValue();
   if(process.env.CLAUDE_CODE_OAUTH_TOKEN||env.ANTHROPIC_API_KEY!==''||env.ANTHROPIC_AUTH_TOKEN!==''||
     env.CLAUDE_CODE_OAUTH_TOKEN!==''||env.ANTHROPIC_BASE_URL!==base)throw Error('OAuth isolation missing');
  }

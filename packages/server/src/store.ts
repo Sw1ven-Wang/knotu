@@ -48,6 +48,10 @@ export function removeLegacyWorkspaceToken(database:string) {
 }
 
 export class Store {
+  databasePaths(){
+    const main=this.db.prepare('PRAGMA database_list').all().find(row=>row.name==='main')?.file;
+    return typeof main==='string'&&main?['','-wal','-shm','-journal','.token','.owner','.owner.lock'].map(suffix=>main+suffix):[];
+  }
   readonly db: DatabaseSync;
   constructor(path: string) {
     this.db = new DatabaseSync(path);

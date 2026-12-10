@@ -112,3 +112,20 @@ dialog .providerSelect select{margin-top:0;padding-left:43px}
 .discussionPerson{display:flex;gap:6px;align-items:center}
 .discussionPerson input{width:auto}
 .artifactPanel{margin:0 0 1rem;padding:1rem;border:1px solid var(--line);border-radius:.65rem}.artifactPanel code,.artifactPanel pre,.artifactPanel li{overflow-wrap:anywhere}.artifactPanel pre,.artifactDiff{white-space:pre-wrap;max-height:55vh;overflow:auto}.artifactPanel button{margin:.4rem .4rem .4rem 0}
+
+.node.dynamicMember {
+  display:block;
+  border-color:#788bb0;
+  border-style:dashed;
+  text-align:left;
+}
+.listNode.dynamicMember { border-style:dashed; margin-top:5px; }
+.dynamicMember .nodehead b { min-width:0; flex:1; }
+.dynamicMember .meta { display:block; }
+.dynamicMember.dismissed { opacity:.55; }
+.dynamicBadge {
+  color:#506078;
+  font-size:11px;
+  white-space:nowrap;
+}
+.channelWire.dynamicWire { opacity:.55; }

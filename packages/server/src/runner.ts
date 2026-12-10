@@ -43,6 +43,7 @@ export type TurnOptions = {
   mcp?: { command: string; args: string[] }; permission?: Permission; denyRead?: string[]; toolRule?: string; secrets?: string[]; profile?: ProviderConfig; model?: string; structured?: boolean; turnDirectory?: string;
   signal: AbortSignal; planning?: boolean; timeoutMs?: number; idleTimeoutMs?: number; onProcess?: (identity: ProcessIdentity) => void; onCleanup?: (clean: boolean) => void;
   onPlanningAnswer?: (text:string) => void;
+  launcher?: string[];
 };
 export interface CliAdapter {
   id: Cli;
@@ -227,8 +228,14 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
             const target='/'+path.replaceAll('\\','/');
             return ['Read','Edit','Write','Glob','Grep'].flatMap(tool=>[target,target+'/**'].map(rule=>tool+'('+rule+')'));
           })};
-          if(index<0)launch.args.push('--settings',JSON.stringify(settings));
-          else launch.args[index+1]=JSON.stringify(settings);
+          let settingsArg=JSON.stringify(settings);
+          if(options.launcher){
+            const path=join(options.turnDirectory??temp,'claude-settings.json');
+            await writeFile(path,settingsArg,{mode:0o600,flag:'wx'});
+            settingsArg=path;
+          }
+          if(index<0)launch.args.push('--settings',settingsArg);
+          else launch.args[index+1]=settingsArg;
         }
         const mcpArgs:string[]=[];
         if(options.mcp&&id==='claude'){
@@ -257,7 +264,7 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
         const redact = <T>(value:T) => redactSecrets(value,secrets);
         const { args, input } = invocation(id, options.prompt, output, planning, options.sessionId, launch.args, options.permission, mcpArgs);
         const gate = fileURLToPath(new URL('./process-gate.js', import.meta.url));
-        const cliArgs = [...command, ...args];
+        const cliArgs = [...(options.launcher??[]), ...command, ...args];
         const gated = options.onProcess && (process.platform === 'linux' || process.platform === 'win32');
         // Test runners import source TS; the gate is standalone Node-compatible TypeScript.
         const gatePath = gate.endsWith('.js') && import.meta.url.endsWith('.ts') ? gate.slice(0, -3) + '.ts' : gate;

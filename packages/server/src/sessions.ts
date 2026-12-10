@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { AgentNode, Cli, WeaveEvent } from '@weave/core';
 import { HttpError, Store } from './store.js';
 import type { DispatchRow, RunRow } from './store.js';
+import { savedMember } from './supervisor.js';
 
 type Policy = NonNullable<AgentNode['sessionPolicy']>;
 export type SessionRow = {
@@ -79,11 +80,16 @@ export class Sessions {
     return Number(this.store.db.prepare('SELECT coalesce(MAX(seq),0) AS seq FROM events WHERE dispatch_id=?').get(id)?.seq);
   }
   terminal(session: SessionRow) {
+    if(savedMember(this.store,session.run_id,session.node_key))return null;
     return terminalCommand(session.cwd??this.workspace,session.cli,session.cli_session_id);
+  }
+  node(session:SessionRow){
+    return this.store.graphForRun(this.store.run(session.run_id)).nodes.find(node=>node.id===session.node_key)??
+      savedMember(this.store,session.run_id,session.node_key);
   }
   canTakeOver(session: SessionRow): boolean {
     const run=this.store.run(session.run_id);
-    const node=this.store.graphForRun(run).nodes.find(n=>n.id===session.node_key);
+    const node=this.node(session);
     if(session.cwd&&!existsSync(session.cwd))return false;
     if(node?.type!=='agent'||session.provider_scope!==this.scope(node))return false;
     if(session.policy==='persistent'&&this.store.db.prepare("SELECT 1 FROM runs WHERE workflow_id=? AND status='running' LIMIT 1").get(session.workflow_id))return false;
@@ -96,8 +102,7 @@ export class Sessions {
       .all(workflowId, nodeId) as SessionRow[];
     return rows.map(row => {
       const busy = this.busy(row.id), canTakeOver = this.canTakeOver(row);
-      const run=this.store.run(row.run_id);
-      const node=this.store.graphForRun(run).nodes.find(n=>n.id===row.node_key);
+      const node=this.node(row);
       const providerConfigured=node?.type==='agent'&&Boolean(node.providerProfile);
       return { ...row, busy, canTakeOver, providerConfigured, terminal: canTakeOver ? this.terminal(row) : null };
     });

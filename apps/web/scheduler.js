@@ -30,6 +30,7 @@ function applyRun(run,show=false){
  if(run.workflowId!==graph.uid||currentRun?.id===run.id&&currentRun.revision>run.revision)return;
  const changed=JSON.stringify(currentRun?.conflict)!==JSON.stringify(run.conflict)||JSON.stringify(currentRun?.release)!==JSON.stringify(run.release)||currentRun?.id!==run.id||currentRun?.status!==run.status||currentRun?.cleanup?.length!==run.cleanup?.length;
  if(currentRun?.id!==run.id)runProgress.clear();
+ const rosterChanged=(currentRun?.members?.length??0)!==(run.members?.length??0);
  currentRun=run;running=run.status==='running';active=new Set(run.active);waiting=new Set(run.waiting);
  records=run.records.map(displayRecord);
  badgesDone.clear();
@@ -42,7 +43,7 @@ function applyRun(run,show=false){
   :run.missing?'本次输入已结束 · '+run.missing:'流程已结束 · 尚未到达目标';
  view.classList.toggle('running',running);
  if(changed||show){shell();window.dispatchEvent(new Event('weave:session-refresh'))}
- report(label);draw();paintPlannerRun();updatePlannerControls();
+ report(label);draw();if(rosterChanged&&run.members?.length&&canvasMode==='map')fit();paintPlannerRun();updatePlannerControls();
  const discussion=$('#discussionHistory');
  if(discussion&&find(discussion.dataset.node)){
   paintDiscussion(find(discussion.dataset.node));
@@ -140,7 +141,14 @@ shell();draw();
 if(webState.run)applyRun(webState.run);
 requestAnimationFrame(refitViewport);
 listenRuns();
-$('#stepList').onclick=e=>{const item=e.target.closest('[data-node],[data-route]');if(item?.dataset.node)editNode(find(item.dataset.node));else if(item&&!running)editEdge(graph.edges.find(route=>route.id===item.dataset.route))};
+$('#stepList').onclick=e=>{
+ const item=e.target.closest('[data-node],[data-route],[data-member]');
+ if(item?.dataset.member){
+  const member=runMemberLayout().find(node=>node.id===item.dataset.member);
+  if(member)openNodeSession(member);
+ }else if(item?.dataset.node)editNode(find(item.dataset.node));
+ else if(item&&!running)editEdge(graph.edges.find(route=>route.id===item.dataset.route));
+};
 document.addEventListener('keydown',e=>{if(dlg.open||!['Enter',' '].includes(e.key))return;const card=e.target.closest('.node[data-id]');if(card){e.preventDefault();editNode(find(card.dataset.id))}});
 $('#quickRoles').addEventListener('click',e=>{if(e.detail===0&&!running){const chip=e.target.closest('[data-kind]');if(chip)paletteAction(chip.dataset.kind,null,chip)}});
 window.addEventListener('resize',refitViewport);

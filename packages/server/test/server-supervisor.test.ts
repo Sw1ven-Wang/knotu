@@ -147,7 +147,7 @@ test.each(['queued','result'])('recovers without repeating a completed or unstar
 
 test('pauses active work at the absolute deadline and rejects invalid team policies',async()=>{
   await singleSlot();
-  const invalid=linear('不支持权限',supervisor('lead','',{...policy,permissionCeiling:'workspace-write'} as unknown as TeamPolicy));
+  const invalid=linear('不支持权限',supervisor('lead','',{...policy,permissionCeiling:'full'} as unknown as TeamPolicy));
   await api('workflows','POST',{graph:invalid},422);
   const {run}=await launchTeam(linear('截止',supervisor('lead','[delay=2500]',{
     ...policy,budget:{...policy.budget,maxWallTimeSeconds:1},

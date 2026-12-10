@@ -8,6 +8,7 @@ import type { AgentNode } from '@weave/core';
 import { cliEnvironment } from './cli-environment.js';
 import { HttpError, Store } from './store.js';
 import type { RunRow } from './store.js';
+import { slotName } from './member-isolation.js';
 
 export const shortRun = (id: string) => id.slice(0, 12);
 const hash = (value: string) => createHash('sha256').update(value).digest('hex').slice(0, 24);
@@ -122,7 +123,14 @@ export class Worktrees {
     for(const item of readdirSync(registry,{withFileTypes:true})){
       if(!item.isDirectory())continue;
       const gitdir=join(registry,item.name);
-      if(resolve(readFileSync(join(gitdir,'gitdir'),'utf8').trim())!==markerPath)continue;
+      let checkoutMarker:string;
+      try{checkoutMarker=readFileSync(join(gitdir,'gitdir'),'utf8').trim();}
+      catch(error){
+        // Another checkout may have reserved its registry directory before Git writes the marker.
+        if((error as NodeJS.ErrnoException).code==='ENOENT')continue;
+        throw error;
+      }
+      if(resolve(checkoutMarker)!==markerPath)continue;
       const marker=lstatSync(markerPath).isFile()?readFileSync(markerPath,'utf8'):null;
       if(!marker?.startsWith('gitdir: ')||relative(gitdir,resolve(path,marker.slice(8).trimEnd()))!=='')
         throw new HttpError(409,'隔离工作区 Git 登记文件已变化，请检查：'+markerPath);
@@ -158,8 +166,16 @@ export class Worktrees {
     return cwd;
   }
   pathFor(row: Pick<RunRow,'id'|'workflow_id'>, node: Pick<AgentNode,'id'|'sessionPolicy'>) {
+    const member=this.store.db.prepare(`SELECT (SELECT count(*) FROM run_members prior
+      WHERE prior.run_id=member.run_id AND prior.rowid<=member.rowid) AS slot
+      FROM run_members member WHERE member.run_id=? AND member.member_id=?`).get(row.id,node.id);
+    if(member)return join(this.memberRoot,row.id,slotName(Number(member.slot)));
     const persistent = node.sessionPolicy==='persistent';
     return join(this.root,persistent?'persistent':'runs',persistent?hash(row.workflow_id):row.id,hash(node.id));
+  }
+  get memberRoot(){return join(this.root,'members');}
+  hasMemberTrees(){
+    return Boolean(this.store.db.prepare('SELECT 1 FROM worktrees WHERE instr(path,?)=1 LIMIT 1').get(this.memberRoot+sep));
   }
   private tree(path: string) {
     return this.store.db.prepare('SELECT * FROM worktrees WHERE path=?').get(path) as Tree|undefined;
