@@ -1456,9 +1456,13 @@ export class Engine {
       });
       let output: Data | undefined, sequence = dispatch ? this.sessions.sequence(dispatch.id) : 0, bytes = 0, truncated = false;
       for await (const event of turn) {
-        if(freeText!==undefined||node?.permission!=='read-only'){
-          if(event.kind==='command'||event.kind==='file_change'||event.kind==='tool_call')sideEffects=true;
-        }
+        const actionable=event.kind==='command'||event.kind==='file_change'||event.kind==='tool_call';
+        if(node&&node.permission!=='read-only'){
+          const observableSafe=event.kind==='session'||event.kind==='usage'||event.kind==='message'||
+            event.kind==='reasoning'||event.kind==='turn_end'||event.kind==='error'||
+            event.kind==='stderr'&&classifyFailure(event.text)!=='other';
+          if(!observableSafe)sideEffects=true;
+        }else if(freeText!==undefined&&actionable)sideEffects=true;
         if(teamAttempt&&event.kind==='usage')this.supervisors.usage(teamAttempt,event);
         if (event.kind === 'result') { output = event.output; continue; }
         if (this.closed || signal.aborted || !dispatch) continue;

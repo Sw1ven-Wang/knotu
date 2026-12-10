@@ -92,6 +92,17 @@ if(prompt.includes('[quota-always]')){
  console.error('HTTP 429 insufficient_quota');
  process.exit(7);
 }
+const interrupted=prompt.match(/\[interrupted-event=([^\]]+)\]/)?.[1];
+if(interrupted){
+ const fixture={
+  codex:{type:'item.started',item:{id:'fixture',type:'command_execution'}},
+  claude:{type:'stream_event',event:{type:'content_block_start',content_block:{type:'tool_use',name:'Edit'}}},
+  antigravity:{event:'step_update',step_update:{step_type:'FILE_EDIT',changes:[]}},
+ };
+ console.log(interrupted==='malformed'?'{unfinished':JSON.stringify(fixture[format]));
+ console.error('HTTP 429 too many requests');
+ process.exit(7);
+}
 if(prompt.includes('[effect-before-limit]')){
  await writeFile('effect.txt','fixture output\n');
  console.log(JSON.stringify({type:'item.completed',item:{id:'effect',type:'command_execution',command:'fixture write',exit_code:0}}));

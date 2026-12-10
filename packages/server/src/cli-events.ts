@@ -64,6 +64,14 @@ export function normalizeEvent(cli: Cli, value: unknown): { events: WeaveEvent[]
     }
   } else {
     if (event.event === 'init' && text(event.conversation_id)) return { events: [{ kind: 'session', cliSessionId: text(event.conversation_id) }] };
+    const action=event.event==='step_update'?packet(event.step_update):event;
+    const kind=text(action.step_type??event.event).toLowerCase().replace(/-/g,'_');
+    if(/^(?:file_change|file_edit|edit_file|write_file)(?:_|$)/.test(kind))
+      return {events:[{kind:'file_change',changes:(action.changes??action) as Json}]};
+    if(/^(?:command|terminal_command|command_execution)(?:_|$)/.test(kind))
+      return {events:[{kind:'command',command:text(action.command??packet(action.input).command)}]};
+    if(/^(?:tool_call|tool_use|tool_execution)(?:_|$)/.test(kind))
+      return {events:[{kind:'tool_call',name:text(action.name??action.tool_name),input:(action.input??action.arguments??null) as Json}]};
     if (event.event === 'step_update') {
       const step = packet(event.step_update), delta = text(step.text_delta);
       if (delta && /think|reason/i.test(text(step.step_type))) return { events: [{ kind: 'reasoning', text: delta }] };

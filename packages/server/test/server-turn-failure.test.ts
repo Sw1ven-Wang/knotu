@@ -134,3 +134,15 @@ test('bounds exponential quota probes without a reported time',async()=>{
     expect((await readFile(probe,'utf8')).match(/"action":"start"/g)).toHaveLength(3);
   },{timeout:9500});
 });
+
+test.each([['codex','partial'],['claude','partial'],['antigravity','partial'],['codex','malformed']] as const)(
+  'blocks writable %s replay after a %s event',async(cli,event)=>{
+    await reopen();
+    const probe=join(fixtureRoot,'partial-events.ndjson');
+    const run=await launch(linear('有在途工具活动',agent('worker',cli,{
+      permission:'workspace-write',prompt:'[interrupted-event='+event+'] [probe='+probe+']',
+    })));
+    const paused=await runStatus(run.id,'paused');
+    expect(paused.reason).toContain('已有副作用');
+    expect((await readFile(probe,'utf8')).match(/"action":"start"/g)).toHaveLength(1);
+  },12000);
