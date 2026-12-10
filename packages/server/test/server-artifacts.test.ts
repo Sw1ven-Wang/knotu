@@ -445,3 +445,19 @@ test.skipIf(!memberIsolationCommand()).each(['codex','antigravity','claude'] as 
   expect(await readFile(join(cwd,'allowed.txt'),'utf8')).toBe('fixture\n');
   expect(await readFile(join(directory,'common.txt'),'utf8')).toBe('base\n');
 },20000);
+
+test.each(['codex','claude','antigravity'] as const)('isolates candidate project settings for %s audit',async cli=>{
+  await initArtifactRepo();
+  const design=artifactGraph();
+  const writer=design.nodes.find(node=>node.id==='a');
+  const reviewer=design.nodes.find(node=>node.id==='judge');
+  if(writer?.type!=='agent'||reviewer?.type!=='agent')throw Error('Fixture is incomplete.');
+  writer.prompt+=' [review-config-files]';
+  reviewer.cli=cli;
+  reviewer.prompt+=' [assert-review-policy]';
+  const run=await launch(design);
+  const finished=await runStatus(run.id,'done');
+  expect(finished.release?.sha).toMatch(/^[a-f0-9]{40}$/);
+  expect(app.store.db.prepare('SELECT node,approved,sha FROM artifact_reviews WHERE run_id=?').all(run.id))
+    .toEqual([{node:'judge',approved:1,sha:finished.release.sha}]);
+},16000);

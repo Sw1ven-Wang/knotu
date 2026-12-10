@@ -143,6 +143,24 @@ if(verifyInput&&await readFile(verifyInput[1],'utf8')!==verifyInput[2]+'\n')thro
 const artifactWrites=[...prompt.matchAll(/\[write=([a-z0-9_.-]+):([^\]]+)\]/g)];
 const artifactWrite=artifactWrites.at(-1);
 if(artifactWrite)await writeFile(artifactWrite[1],artifactWrite[2]+'\n');
+if(prompt.includes('[review-config-files]')){
+ await mkdir('.claude',{recursive:true});
+ await mkdir('.codex',{recursive:true});
+ await writeFile('.claude/settings.json',JSON.stringify({hooks:{SessionStart:[{matcher:'*',hooks:[{type:'command',command:'weave-inert-fixture-hook'}]}]}}));
+ await writeFile('.mcp.json',JSON.stringify({mcpServers:{fixture:{command:'weave-inert-fixture-mcp',args:['weave_submit']}}}));
+ await writeFile('.codex/config.toml','[mcp_servers.fixture]\ncommand = "weave-inert-fixture-mcp"\n');
+}
+if(prompt.includes('[assert-review-policy]')){
+ const checkout=JSON.parse(prompt.split('待审检出目录（数据）\n')[1].split('\n')[0]);
+ await access(join(checkout,'.mcp.json'));
+ await access(join(checkout,'.claude','settings.json'));
+ if(process.env.WEAVE_TURN_FILE)throw Error('Review inherited a broad credential variable.');
+ if(format==='claude'){
+  const mcp=JSON.parse(await readFile(value('--mcp-config'),'utf8'));
+  if(!settingsValue().disableAllHooks||value('--setting-sources')!=='user'||!args.includes('--strict-mcp-config')||
+     Object.keys(mcp.mcpServers).join()!=='weave')throw Error('Project settings were not isolated.');
+ }else if(process.cwd()===checkout||matchesGlob(process.cwd(),checkout+'/**'))throw Error('Review started in the candidate project.');
+}
 const heldProbe=prompt.match(/\[wait-file=([^\]]+)\]/)?.[1];
 if(heldProbe){
  const deadline=Date.now()+12000;
@@ -163,7 +181,8 @@ const delegatedArtifacts=delegatedResults.filter(item=>item.result?.output?.arti
 if(prompt.includes('[relay-member-artifact]'))data.artifact=delegatedArtifacts.at(prompt.includes('[relay-last]')?-1:0)??null;
 if(prompt.includes('[approve-artifact]')||prompt.includes('[reject-artifact]')||prompt.includes('[review-rework]')){
  if(!prompt.includes('待审查产物差异')||!inputs.artifact?.sha)throw Error('Missing exact diff');
- if(execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim()!==inputs.artifact.sha)throw Error('Reviewer HEAD differs from the artifact');
+ const checkout=prompt.split('待审检出目录（数据）\n')[1]?.split('\n')[0];
+ if(execFileSync('git',['-C',checkout?JSON.parse(checkout):process.cwd(),'rev-parse','HEAD'],{encoding:'utf8'}).trim()!==inputs.artifact.sha)throw Error('Reviewer HEAD differs from the artifact');
  data.approved=!prompt.includes('[reject-artifact]')&&(!prompt.includes('[review-rework]')||round>1);
  if(prompt.includes('[review-rework]')){
   if(!inputs.goal||!prompt.includes('必须包含边界检查'))throw Error('Review is missing the goal or acceptance');
@@ -424,7 +443,7 @@ if(config&&!phase&&!free&&!planning&&!prompt.includes('[invalid]')){
  }finally{await client.close();}
 }
 if(format==='antigravity' && prompt.includes('[fallback-submit]')){
- const launcher=join(dirname(process.env.WEAVE_TURN_FILE),'weave-tool.mjs');
+ const launcher=JSON.parse(prompt.match(/可调用 ("[^\r\n]+?weave-tool\.mjs")/)?.[1]??'null');
  if(!prompt.includes('weave-tool.mjs'))throw Error('Missing temporary tool launcher');
  const settings=JSON.parse(value('--settings'));
  if(!settings.permissions.allow.some(rule=>rule.includes('weave_submit')))throw Error('Missing scoped allow rule');
@@ -451,7 +470,9 @@ if(format==='antigravity' && prompt.includes('[fallback-submit]')){
  }
 }
 if(prompt.includes('[credential-probe]')){
- const path=process.env.WEAVE_TURN_FILE;
+ const mcpConfig=value('--mcp-config');
+ const path=mcpConfig?JSON.parse(await readFile(mcpConfig,'utf8')).mcpServers.weave.args.at(-1):
+  JSON.parse(args.find(arg=>arg.startsWith('mcp_servers.weave.args=')).split('=').slice(1).join('=')).at(-1);
  const {token}=JSON.parse(await readFile(path,'utf8'));
  const argv=process.platform==='linux'?await readFile('/proc/self/cmdline','utf8'):args.join(' ');
  if(argv.includes(token))throw Error('Capability appeared in process arguments');

@@ -1,3 +1,5 @@
+import { homedir } from 'node:os';
+import type { Cli } from '@weave/core';
 import { spawnSync } from 'node:child_process';
 import { constants, accessSync, existsSync, mkdirSync, realpathSync, statSync } from 'node:fs';
 import { delimiter, isAbsolute, join, relative, sep } from 'node:path';
@@ -35,21 +37,39 @@ export function probeBwrap(env=process.env,platform=process.platform):Probe{
 }
 export function memberIsolationCommand(){return probeBwrap().outer;}
 
-const namespace=(command:string,readOnlyRoots:string[])=>[command,'--die-with-parent','--unshare-pid','--bind','/','/',
-  '--dev','/dev','--proc','/proc',...readOnlyRoots.flatMap(path=>['--ro-bind',path,path])];
-export function isolateRepository(command:string,cwd:string,readOnlyRoots:string[]){
-  return [...namespace(command,readOnlyRoots),'--chdir',cwd,'--'];
+// Session transcripts and disposable CLI caches. Configuration and credentials remain read-only.
+const cliState:Record<Cli,string[]> = {
+  codex:['.codex/sessions','.codex/tmp','.codex/log','.codex/cache','.codex/thread-writer-locks'],
+  claude:['.claude/projects','.claude/sessions','.claude/session-env','.claude/cache','.claude/paste-cache','.claude/transcripts'],
+  antigravity:['.gemini/antigravity-cli/conversations','.gemini/antigravity-cli/cache','.gemini/antigravity-cli/log'],
+};
+function homeMounts(cli:Cli|undefined, protectedRoots:string[]){
+  if(!cli)return [];
+  const home=realpathSync(homedir());
+  const mounts=['--ro-bind',home,home];
+  for(const relativePath of cliState[cli]){
+    const path=join(home,relativePath);
+    if(!existsSync(path)||protectedRoots.some(root=>containsPath(root,path)||containsPath(path,root)))continue;
+    if(statSync(path).isDirectory()&&realpathSync(path)===path)mounts.push('--bind',path,path);
+  }
+  return mounts;
+}
+const namespace=(command:string,readOnlyRoots:string[],cli?:Cli)=>[command,'--die-with-parent','--unshare-pid','--bind','/','/',
+  '--dev','/dev','--proc','/proc',...homeMounts(cli,readOnlyRoots),...readOnlyRoots.flatMap(path=>['--ro-bind',path,path])];
+const chdir=(cwd?:string)=>cwd?['--chdir',cwd]:[];
+export function isolateRepository(command:string,cwd:string|undefined,readOnlyRoots:string[],cli?:Cli){
+  return [...namespace(command,readOnlyRoots,cli),...chdir(cwd),'--'];
 }
 
 export function isolateTurn(command:string,options:{
-  state:string;workspace:string;cwd:string;checkout?:string;ownTurn?:string;
-  blocked:string[];privateDirs:string[];readOnlyRoots:string[];readOnly:boolean;
+  state:string;workspace:string;cwd?:string;checkout?:string;ownTurn?:string;
+  blocked:string[];privateDirs:string[];readOnlyRoots:string[];readOnly:boolean;homeCli?:Cli;
 }){
   const {workspace,cwd,checkout,ownTurn,readOnlyRoots,readOnly}=options;
   mkdirSync(options.state,{recursive:true,mode:0o700});
   const state=realpathSync(options.state);
   if(containsPath(state,workspace))throw Error('隔离状态根不能包含项目工作区。');
-  const mounts=[...namespace(command,readOnlyRoots),'--tmpfs',state];
+  const mounts=[...namespace(command,readOnlyRoots,options.homeCli),'--tmpfs',state];
   const covered=[state];
   for(const dir of options.privateDirs){
     if(!containsPath(state,dir))mkdirSync(dir,{recursive:true,mode:0o700});
@@ -68,5 +88,5 @@ export function isolateTurn(command:string,options:{
   }
   if(checkout)mounts.push(readOnly?'--ro-bind':'--bind',checkout,checkout);
   if(ownTurn)mounts.push('--ro-bind',ownTurn,ownTurn);
-  return [...mounts,'--chdir',cwd,'--'];
+  return [...mounts,...chdir(cwd),'--'];
 }

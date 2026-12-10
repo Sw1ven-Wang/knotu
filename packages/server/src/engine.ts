@@ -1286,11 +1286,11 @@ export class Engine {
     if(row?.base_sha&&(effectiveCheckout||node?.permission==='read-only')&&!readOnlyRoots.length)
       throw Error('无法确认宿主 Git 仓库的只读挂载边界。');
     if(node?.permission==='read-only'&&!readOnlyRoots.length)readOnlyRoots.push(this.workspace);
-    const bubblewrap=node&&probeBwrap();
+    const bubblewrap=(node||body.planning)&&probeBwrap();
     const claudeShell=cli==='claude'&&(node?.permission??'workspace-write')==='workspace-write';
     const outer=bubblewrap&&bubblewrap.outer;
     const nestedUnavailable=Boolean(outer&&claudeShell&&bubblewrap&&!bubblewrap.nested);
-    const mountState=Boolean(outer&&node?.permission!=='full'&&(member||this.staticIsolation)&&!nestedUnavailable);
+    const mountState=Boolean(outer&&node?.permission!=='full'&&(body.planning||member||this.staticIsolation)&&!nestedUnavailable);
     if(member&&(!mountState&&(writableMember||isolated||this.worktrees.hasMemberTrees())))throw Error(memberIsolationIssue);
     if((gitProducer||overrideCwd)&&!outer)
       throw Error('Git 交付链路需要可用的仓库只读挂载。');
@@ -1417,17 +1417,20 @@ export class Engine {
         throw new HttpError(422,'CLI 已停用（'+cli+'）。');
       const denyRead=cli==='claude'?this.readDeny(effectiveCheckout??cwd,directory):[];
       const state=dirname(this.worktrees.root);
+      const trustedReview=Boolean(reviewing||effectiveCheckout&&node?.permission==='read-only');
+      const launchCwd=body.planning||trustedReview&&cli!=='claude'?undefined:cwd;
+      const homeCli=body.planning||node?.permission==='read-only'?cli:undefined;
       const launcher=outer&&mountState?isolateTurn(outer,{
-        state,workspace:this.workspace,cwd,checkout:effectiveCheckout,ownTurn:directory,readOnlyRoots,
+        state,workspace:this.workspace,cwd:launchCwd,checkout:effectiveCheckout,ownTurn:directory,readOnlyRoots,homeCli,
         readOnly:node?.permission==='read-only',
         blocked:[...this.protectedPaths,...this.store.databasePaths()],privateDirs:[this.turnFiles.root,this.providers.directory],
-      }):outer&&!nestedUnavailable&&readOnlyRoots.length?isolateRepository(outer,cwd,
-        effectiveCheckout&&node?.permission==='read-only'?[...readOnlyRoots,effectiveCheckout]:readOnlyRoots):undefined;
+      }):outer&&!nestedUnavailable&&readOnlyRoots.length?isolateRepository(outer,launchCwd,
+        effectiveCheckout&&node?.permission==='read-only'?[...readOnlyRoots,effectiveCheckout]:readOnlyRoots,homeCli):undefined;
       const turn = this.adapters.get(cli)!.startTurn({ prompt, mcp, toolRule, permission:node?.permission, denyRead,
-        launcher,denyWrite:nestedUnavailable?readOnlyRoots:undefined,outputSchema,
+        launcher,denyWrite:nestedUnavailable?readOnlyRoots:undefined,outputSchema,trustedReview,
         timeoutMs:node?.timeoutSeconds===undefined?undefined:node.timeoutSeconds*1000,
         idleTimeoutMs:node?.idleTimeoutSeconds===undefined?undefined:node.idleTimeoutSeconds*1000,
-        cwd, env: credential?{WEAVE_TURN_FILE:credential.path}:{}, secrets:[credential?.token??'',...this.managementSecrets()], signal:turnSignal, turnDirectory:directory, planning: body.planning, model: node?.model, profile,
+        cwd, env: credential&&!useMcp&&!toolRule?{WEAVE_TURN_FILE:credential.path}:{}, secrets:[credential?.token??'',...this.managementSecrets()], signal:turnSignal, turnDirectory:directory, planning: body.planning, model: node?.model, profile,
         sessionId: knownCwd&&knownCwd!==cwd?undefined:session?.cli_session_id ?? undefined, structured: freeText === undefined && !useTools,
         ...(dispatch ? {
           onProcess: identity => this.store.recordProcess(dispatch.id, identity),
