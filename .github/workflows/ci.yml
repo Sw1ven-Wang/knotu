@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-24.04, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
@@ -26,9 +26,14 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y bubblewrap socat
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
       - run: npm ci
       - run: npm run build
       - name: Report native isolation capabilities
+        env:
+          WEAVE_CI_REQUIRE_BWRAP: ${{ runner.os == 'Linux' && '1' || '0' }}
         run: node packages/server/test/report-isolation.mjs
       - run: npm run typecheck
       - run: npm test
