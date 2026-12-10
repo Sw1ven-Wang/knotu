@@ -1,3 +1,4 @@
+import { probeBwrap } from './member-isolation.js';
 import { spawn, execFile } from 'node:child_process';
 import { accessSync, constants, statSync } from 'node:fs';
 import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
@@ -26,8 +27,9 @@ export function claudeSandbox(env:NodeJS.ProcessEnv=claudeEnvironment(process.en
     const folders=(env.PATH??'').split(delimiter).filter(path=>isAbsolute(path));
     const missing=['bwrap','socat'].filter(name=>!folders.some(folder=>executable(join(folder,name))));
     const installCommand=missing.length?'sudo apt install '+missing.map(name=>name==='bwrap'?'bubblewrap':name).join(' '):undefined;
-    return {available:missing.length===0,missing,installCommand,reason:installCommand?
-      'Claude 沙箱缺少 '+missing.join('、')+'。Debian/Ubuntu 可运行 '+installCommand+'。也可显式选择无终端沙箱的工作区权限。':null};
+    const outer=probeBwrap(env,platform).outer;
+    return {available:missing.length===0&&!!outer,missing,installCommand,reason:installCommand?
+      'Claude 沙箱缺少 '+missing.join('、')+'。Debian/Ubuntu 可运行 '+installCommand+'。也可显式选择无终端沙箱的工作区权限。':outer?null:'无法启动 Bubblewrap mount namespace。'};
   }
   const available=platform==='darwin'&&executable('/usr/bin/sandbox-exec');
   return {available,missing:[],installCommand:undefined,reason:available?null:'当前系统没有可用的 Claude 终端沙箱。可显式选择无终端沙箱的工作区权限。'};
@@ -40,7 +42,7 @@ const resultLimit = 2 * 1024 * 1024, outputLimit = 16 * resultLimit;
 
 export type TurnOptions = {
   sessionId?: string; prompt: string; cwd: string; env: NodeJS.ProcessEnv;
-  mcp?: { command: string; args: string[] }; permission?: Permission; denyRead?: string[]; toolRule?: string; secrets?: string[]; profile?: ProviderConfig; model?: string; structured?: boolean; turnDirectory?: string;
+  mcp?: { command: string; args: string[] }; permission?: Permission; denyRead?: string[]; denyWrite?:string[]; toolRule?: string; secrets?: string[]; profile?: ProviderConfig; model?: string; structured?: boolean; turnDirectory?: string;
   signal: AbortSignal; planning?: boolean; timeoutMs?: number; idleTimeoutMs?: number; onProcess?: (identity: ProcessIdentity) => void; onCleanup?: (clean: boolean) => void;
   onPlanningAnswer?: (text:string) => void;
   launcher?: string[];
@@ -225,11 +227,16 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
           else if(options.permission!=='full'){
             const sandbox=(options.permission??'workspace-write')==='workspace-write';
             settings.sandbox=sandbox?{enabled:true,failIfUnavailable:true,autoAllowBashIfSandboxed:true,allowUnsandboxedCommands:false,
-              filesystem:{denyRead:options.denyRead??[],allowWrite:[]}}:{enabled:false};
-            if(options.denyRead?.length)settings.permissions={deny:options.denyRead.flatMap(path=>{
+              filesystem:{denyRead:options.denyRead??[],denyWrite:options.denyWrite??[],allowWrite:[]}}:{enabled:false};
+            const permissionRules=(paths:string[],tools:string[])=>paths.flatMap(path=>{
               const target='//'+path.replaceAll('\\','/').replace(/^\/+/, '');
-              return ['Read','Edit','Write','Glob','Grep'].flatMap(tool=>[target,target+'/**'].map(rule=>tool+'('+rule+')'));
-            })};
+              return tools.flatMap(tool=>[target,target+'/**'].map(rule=>tool+'('+rule+')'));
+            });
+            const deny=[
+              ...permissionRules(options.denyRead??[],['Read','Edit','Write','MultiEdit','Glob','Grep']),
+              ...permissionRules(options.denyWrite??[],['Edit','Write','MultiEdit']),
+            ];
+            if(deny.length)settings.permissions={deny:[...new Set(deny)]};
           }
           const settingsArg=join(temp,'claude-settings.json');
           await writeFile(settingsArg,JSON.stringify(settings),{mode:0o600,flag:'wx'});

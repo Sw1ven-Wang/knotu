@@ -1,4 +1,4 @@
-import { ancestors, gitDeliveryProducers, schema, worktreeDefaults } from '@weave/core';
+import { ancestors, artifactDeliverySources, gitDeliveryProducers, phaseRule, schema, worktreeDefaults } from '@weave/core';
 import type { Graph } from '@weave/core';
 import { memberIsolationCommand, memberIsolationIssue } from './member-isolation.js';
 
@@ -15,6 +15,18 @@ export function teamReleaseIssues(graph:Graph,hasBase:boolean){
   const fields=(node:Graph['nodes'][number])=>schema(node).filter(field=>field.type==='artifact')
     .flatMap(field=>[node.id+'.'+field.name,...(field.publish?['var.'+field.publish]:[])]);
   const isUpstream=(source:string,target:string)=>ancestors(reachable,target).some(node=>node.id===source);
+  const reaches=(from:string,target:string,blocked:Set<string>,review?:{id:string;approved:boolean})=>{
+    const pending=new Set([from]);
+    for(const current of pending){
+      if(blocked.has(current)||graph.nodes.find(node=>node.id===current)?.type==='loop')continue;
+      if(current===target)return true;
+      for(const edge of reachable.edges)if(edge.from===current&&(['first','rework'] as const).some(phase=>{
+        const rule=phaseRule(edge,phase);
+        return rule.op!=='never'&&(review?.id!==current||rule.op!=='equals'||rule.field!=='approved'||rule.value===String(review.approved));
+      }))pending.add(edge.to);
+    }
+    return false;
+  };
   for(const owner of graph.nodes){
     if(owner.type!=='agent'||!owner.team)continue;
     const writableMembers=owner.team.permissionCeiling==='workspace-write';
@@ -35,16 +47,23 @@ export function teamReleaseIssues(graph:Graph,hasBase:boolean){
         }
       }
     }
-    const route=graph.nodes.some(end=>end.type==='end'&&[...references].some(([source,keys])=>{
-      if(!keys.length||!isUpstream(source,end.id))return false;
-      const reviews=ancestors(reachable,end.id).filter(node=>node.type==='agent'&&!node.team&&node.permission==='read-only'&&
+    let unsafe=false, route=false;
+    for(const end of graph.nodes){
+      if(end.type!=='end')continue;
+      const delivered=new Set(artifactDeliverySources(graph,end.id).map(node=>node.id));
+      for(const [source,keys] of references){
+        if(!keys.length||!delivered.has(source)||!reaches(source,end.id,new Set()))continue;
+        const reviews=ancestors(reachable,end.id).filter(node=>node.type==='agent'&&!node.team&&node.permission==='read-only'&&
         schema(node).some(field=>field.name==='approved'&&field.type==='boolean')&&isUpstream(source,node.id)&&
         (node.inputs??[]).some(input=>input.type==='artifact'&&input.first&&keys.includes(input.source)));
-      return reviews.some(review=>keys.includes(end.deliver??'')||(!end.deliver||end.deliver==='auto')&&
-        graph.nodes.some(node=>node.id===source&&schema(node).length===1)&&
-        graph.edges.some(edge=>edge.from===source&&edge.to===end.id)&&isUpstream(review.id,end.id));
-    }));
+        const guarded=reviews.filter(review=>reaches(review.id,end.id,new Set(),{id:review.id,approved:true})&&
+        !reaches(review.id,end.id,new Set(),{id:review.id,approved:false}));
+        if(guarded.length)route=true;
+        if(!guarded.length||reaches(source,end.id,new Set(guarded.map(review=>review.id))))unsafe=true;
+      }
+    }
     if(!route)add('可写主管需要声明 Git 产物，并通过接收同一产物、输出 approved 的独立静态只读审核节点交付。');
+    if(unsafe)add('审核驳回仍能到达 Git 交付。请仅在 approved 为 true 时发布，并为驳回配置返工或意见交付。');
   }
   return issues;
 }

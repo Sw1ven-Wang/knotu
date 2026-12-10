@@ -3,7 +3,7 @@ import type { AgentNode, Data, Graph, Json } from '@weave/core';
 import type { DispatchRow } from './store.js';
 import { Store } from './store.js';
 import { submitTool } from './agent-tools.js';
-import { supervisorTools } from './supervisor.js';
+import { supervisorTools, mergeArtifactsTool } from './supervisor.js';
 import type { Supervisor } from './supervisor.js';
 
 type Kind = 'delegate' | 'message';
@@ -23,7 +23,10 @@ export class AgentChannels {
     const list=[submitTool];
     if(final)return list;
     const owner=this.supervisors.isOwner(dispatch);
-    if(owner)list.push(...supervisorTools);
+    if(owner){
+      list.push(...supervisorTools);
+      if(node.team?.permissionCeiling==='workspace-write')list.push(mergeArtifactsTool);
+    }
     for(const [kind,name,field] of [['delegate','weave_delegate','task'],['message','weave_send','body']] as const){
       if(dispatch.team_id&&!owner)continue;
       const targets=this.targets(graph,node.id,kind);

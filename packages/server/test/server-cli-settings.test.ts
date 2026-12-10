@@ -3,7 +3,7 @@ import { writeFile, stat, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, test, vi } from 'vitest';
 import { startServer } from '../src/server.js';
-import { api, app, browserAuth, directory, replaceApp, linear, agent } from './server-fixture.js';
+import { api, app, browserAuth, directory, fixtureRoot, replaceApp, linear, agent } from './server-fixture.js';
 
 test.skipIf(process.platform==='win32')('defaults by installation until the workspace saves an explicit choice',async()=>{
   const fake=process.env.WEAVE_TEST_CLI_CLAUDE!;
@@ -80,7 +80,7 @@ test('flags references to disabled CLI and enables it on confirmation without mo
 
 
 test('pauses an active run before dispatching to a newly disabled CLI and can continue after re-enabling it',async()=>{
-  const probe=join(directory,'first-probe'),barrier=join(directory,'release-first'),blocked=join(directory,'second-probe');
+  const probe=join(directory,'first-probe'),barrier=join(directory,'release-first'),blocked=join(fixtureRoot,'second-probe');
   const graph=linear('Pause after disabling',agent('first','codex',{prompt:'[node=first] [probe='+probe+'] [wait-for='+barrier+']'}),
     agent('second','claude',{permission:'read-only',prompt:'[node=second] [probe='+blocked+']'}));
   const flow=await api('workflows','POST',{graph},201);

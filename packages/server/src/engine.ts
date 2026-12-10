@@ -1,4 +1,4 @@
-import { dirname, join } from 'node:path';
+import { dirname } from 'node:path';
 import { stateReadPaths } from './state-read-paths.js';
 import { CliSettings } from './cli-settings.js';
 import { deepTurn, pendingDeep } from './environment-deep.js';
@@ -8,7 +8,7 @@ import { redactSecrets } from './cli-environment.js';
 import { AgentTools, contextIssue, encodeToolArguments, fallbackCommand, latestSubmission, submit } from './agent-tools.js';
 import { AgentChannels } from './agent-channels.js';
 import type { Delegation, Mail } from './agent-channels.js';
-import { Artifacts, conflictFiles } from './artifacts.js';
+import { Artifacts, conflictFiles, sweepOrphanBlobs } from './artifacts.js';
 import { Worktrees, head } from './worktrees.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { retryDelay, TurnFailure } from './turn-failure.js';
@@ -31,9 +31,10 @@ import type { DispatchRow, RunRow } from './store.js';
 import { Planning } from './planning.js';
 import { memberResultIssue, Supervisor, TeamBudgetPauseError } from './supervisor.js';
 import type { AttemptCycle } from './supervisor.js';
-import { isolateMember, isolateRepository, memberIsolationCommand, memberIsolationIssue, memberSlots, slotName } from './member-isolation.js';
+import { isolateTurn, isolateRepository, probeBwrap, memberIsolationIssue } from './member-isolation.js';
 import { teamReleaseIssues } from './team-release.js';
 import { TeamMeetings } from './team-meetings.js';
+import { collectHistory } from './git-history.js';
 
 type Plan = { id: string; cli: Cli; body: PromptInput; status: 'running' | 'done' | 'failed' | 'cancelled'; output?: Data; error?: string };
 type PlanningProcess = {
@@ -72,6 +73,7 @@ export class Engine {
   private scheduled = false;
   private pumping:Promise<void>|undefined;
   private cleanupJob:Promise<unknown>|undefined;
+  private readonly removingWorkflows=new Set<string>();
   private readonly controlWork=new Map<string,Promise<void>>();
   private cleanupRequested=false;
   private lastLaunch: 'work' | 'plan' = 'work';
@@ -163,9 +165,18 @@ export class Engine {
       .map(row=>[String(row.cli),JSON.parse(String(row.result)) as DeepResult]));
   }
 
-  private readDeny(checkout:string){
-    return stateReadPaths(dirname(this.worktrees.root),this.worktrees.root,checkout,
-      [...this.protectedPaths,this.turnFiles.root,this.providers.directory]);
+  get staticIsolation(){
+    return this.store.db.prepare("SELECT value FROM workspace_settings WHERE key='staticIsolation'").get()?.value!=='false';
+  }
+
+  setStaticIsolation(enabled:boolean){
+    this.store.db.prepare("INSERT OR REPLACE INTO workspace_settings VALUES ('staticIsolation',?)").run(String(enabled));
+  }
+
+  private readDeny(checkout:string,ownTurn?:string){
+    const root=dirname(this.worktrees.root);
+    return stateReadPaths(root,checkout,
+      [...this.protectedPaths,...this.store.databasePaths(),this.turnFiles.root,this.providers.directory],ownTurn);
   }
 
   startDeep(cli:Cli,onFinish?:(result:DeepResult)=>void){
@@ -242,7 +253,11 @@ export class Engine {
       members:this.supervisors.members(id),
       meetings:this.meetings.view(id),
       revision: row.revision, cleanup, waitingSharedWorkspace: row.status==='running'&&this.waitingShared.has(id), reason: cleanup[0]?.reason ?? row.reason, failedNode: state.failedNode, count: state.count, goal: state.goal, material: state.material,
-      release:this.artifacts.releaseView(id), conflict:this.conflict(id),
+      release:this.artifacts.releaseView(id), conflict:this.conflict(id), files:this.artifacts.listFiles(id),
+      teamMerge:this.store.db.prepare(`SELECT json_extract(payload_json,'$.output') AS output FROM orchestration_log
+        WHERE run_id=? AND kind='record' AND json_extract(payload_json,'$.title')='团队产物合并' ORDER BY id DESC LIMIT 1`).get(id)?.output,
+      rejectedReview:this.store.db.prepare(`SELECT json_extract(payload_json,'$.output') AS output FROM orchestration_log
+        WHERE run_id=? AND kind='record' AND json_extract(payload_json,'$.title')='审核驳回' ORDER BY id DESC LIMIT 1`).get(id)?.output,
       outputs: state.outputs, missing: summarize(this.store.version(row.workflow_version_id), state).missing,
       active: dispatches.filter(dispatch => dispatch.status === 'running' && dispatch.turn_kind !== 'takeover').map(dispatch => dispatch.node_key),
       waiting: dispatches.filter(dispatch=>dispatch.status==='waiting').map(dispatch=>dispatch.node_key),
@@ -304,6 +319,7 @@ export class Engine {
   }
 
   async start(workflowId: string, expectedVersion?:string) {
+    this.assertWorkflowAvailable(workflowId);
     this.assertProcessSafety(workflowId);
     const id = randomUUID();
     let startWarning:string|undefined;
@@ -333,6 +349,7 @@ export class Engine {
       (this.sharedBusy()||this.store.runningIds().some(runId=>
         this.runGraph(this.store.run(runId)).nodes.some(node=>node.type==='agent'&&this.writesShared(node)))))
       startWarning='已有运行可能写入共享工作区。共享写入会排队，可改用隔离工作区并行运行。';
+    this.assertWorkflowAvailable(workflowId);
     this.assertProcessSafety(workflowId);
     const latest=this.store.workflow(workflowId).version_id;
     if(latest!==version.version_id||expectedVersion!==undefined&&latest!==expectedVersion)
@@ -380,6 +397,7 @@ export class Engine {
     if(conflict?.files.length)throw new HttpError(409,'请先解决并暂存所有冲突文件。');
     this.store.transaction(() => {
       const row = this.store.run(id);
+      this.assertWorkflowAvailable(row.workflow_id);
       if (row.status !== 'paused') throw new HttpError(409, '只有暂停的运行可以继续。');
       const graph=this.runGraph(row);
       if(limit!==undefined)graph.limit=limit;
@@ -418,7 +436,16 @@ export class Engine {
   private dispatchEvent(dispatch: DispatchRow, status: DispatchRow['status']) {
     this.publish({ type: 'dispatch', dispatch: { ...dispatch, status } });
   }
-  removeWorkflow(id:string){
+  private assertWorkflowAvailable(id:string){
+    if(this.removingWorkflows.has(id))throw new HttpError(409,'正在清理此工作流。');
+  }
+  async removeWorkflow(id:string){
+    this.assertWorkflowAvailable(id);
+    this.removingWorkflows.add(id);
+    try{return await this.worktrees.withPath(this.workspace,()=>this.removeWorkflowWithLock(id));}
+    finally{this.removingWorkflows.delete(id);}
+  }
+  private async removeWorkflowWithLock(id:string){
     this.planning.assertCanRemove(id);
     const activeRun=[...this.active.keys()].some(key=>{
       const dispatch=this.store.dispatch(key);
@@ -426,7 +453,13 @@ export class Engine {
     });
     if(activeRun||[...this.controlWork.keys()].some(run=>this.store.run(run).workflow_id===id))
       throw new HttpError(409,'请等待该运行的派发及 Git 操作结束后再删除。');
-    this.store.remove(id);
+    this.store.assertRemovable(id);
+    const result=await collectHistory(this.store,this.workspace,id,false,{deleting:true});
+    if(result.skipped.length)throw new HttpError(409,'无法清理工作流的内部 Git 引用：'+result.skipped.join(', '));
+    await this.worktrees.withPath(this.artifacts.blobsRoot,async()=>{
+      this.store.remove(id);
+      await sweepOrphanBlobs(this.store,this.artifacts.blobsRoot);
+    });
     this.cleanWorktrees();
   }
 
@@ -849,6 +882,9 @@ export class Engine {
     for(const ref of reviewed)
       this.store.db.prepare('INSERT OR IGNORE INTO artifact_reviews(run_id,node,revision,sha,approved) VALUES(?,?,?,?,?)')
         .run(row.id,node.id,revision,ref.sha,Number(data.approved===true));
+    if(graph.nodes.some(item=>item.type==='agent'&&item.team)&&reviewed.length&&data.approved===false)
+      this.store.log(row.id,[{title:'审核驳回',nodeId:node.id,
+        output:JSON.stringify({sha:reviewed[0].sha,reason:typeof data.reason==='string'?data.reason.slice(0,3000):''})}]);
   }
 
   async mergeRelease(id:string,mode:unknown){
@@ -899,6 +935,7 @@ export class Engine {
   async resolveConflict(id:string,nodeId:unknown){
     const conflict=await this.refreshConflict(id);
     const row=this.store.run(id);
+    this.assertWorkflowAvailable(row.workflow_id);
     if(row.status!=='paused'||!conflict||conflict.agent||!conflict.files.length)
       throw new HttpError(409,'此运行没有可交接的合并冲突。');
     if(this.active.size>=this.maxCli)throw new HttpError(409,'CLI 并发槽已满。');
@@ -1172,26 +1209,47 @@ export class Engine {
     const member=dispatch&&this.supervisors.member(dispatch.run_id,dispatch.node_key);
     const writableMember=Boolean(member&&node?.permission==='workspace-write');
     if(writableMember&&node?.workspace!=='worktree')throw new HttpError(422,'可写成员必须使用独立 worktree，禁止共享写入。');
+    const reviewing=Boolean(!member&&node?.permission==='read-only'&&inbound.length&&schema(node).some(field=>field.type==='boolean'&&field.name==='approved'));
+    if(reviewing)node={...node!,workspace:'worktree'};
     if(row&&!member&&node?.workspace==='worktree'&&new Set(inbound.map(ref=>ref.sha)).size>1)
       throw Error('隔离工作区只能接收一个 Git 产物作为起点，请先汇合。');
+    const memberBase=body.inputs.base_artifact??body.inputs.base;
+    const memberRefs=row&&writableMember&&memberBase!==undefined?this.artifacts.gitReferences(row.id,memberBase):[];
     const retained=dispatch?.turn_kind==='takeover'||dispatch?.turn_kind==='message'?knownCwd:undefined;
+    if(retained&&row&&node&&node.workspace!=='worktree'){
+      const registered=this.worktrees.pathFor(row,node);
+      if(this.store.db.prepare('SELECT 1 FROM worktrees WHERE path=? AND run_id=?').get(registered,row.id)&&
+        retained===await this.worktrees.cwd(registered))node={...node,workspace:'worktree'};
+    }
     const isolated=row&&node?.workspace==='worktree'?node:undefined;
     const plannedCwd=overrideCwd??retained??(isolated?await this.worktrees.cwd(this.worktrees.pathFor(row!,isolated)):this.workspace);
     if(session&&node?.workspace==='worktree'&&this.store.db.prepare(
       "SELECT 1 FROM dispatches d JOIN agent_sessions s ON s.id=d.session_id WHERE s.cwd=? AND d.id!=? AND (d.status IN ('running','waiting') OR d.process_clean=0) LIMIT 1"
     ).get(plannedCwd,dispatch!.id))throw Error('隔离工作区正在被其他派发使用。');
-    const base=member?row?.base_sha:inbound[0]?.sha??row?.base_sha;
-    const cwd=isolated&&!overrideCwd&&!retained?await this.worktrees.cwd(await this.worktrees.use(row!,isolated,base!),true):plannedCwd;
+    const base=member?memberRefs[0]?.sha:inbound[0]?.sha;
+    const cwd=isolated&&!overrideCwd&&!retained?await this.worktrees.cwd(await this.worktrees.use(row!,isolated,base,reviewing),true):plannedCwd;
     if(isolated&&retained&&retained!==await this.worktrees.cwd(this.worktrees.pathFor(row!,isolated)))
       throw new HttpError(422,'旧会话的工作区不是成员独立 checkout。');
-    const initialHead=isolated&&!overrideCwd?await head(cwd):null;
+    const initialHead=isolated&&!overrideCwd?(memberRefs.length>1?memberRefs[0].sha:await head(cwd)):null;
+    const memberConflicts=memberRefs.length>1?await this.artifacts.prepareMemberMerge(cwd,node!,memberRefs):[];
     if(knownCwd&&knownCwd!==cwd&&session)this.sessions.updateCliId(session.id,null);
     if(session)this.store.db.prepare('UPDATE agent_sessions SET cwd=? WHERE id=?').run(cwd,session.id);
     const profile = node?.providerProfile ? this.providers.load(node.providerProfile, cli) : undefined;
     const useTools=Boolean(dispatch&&node&&freeText===undefined);
     const lockPath=isolated?this.worktrees.pathFor(row!,isolated):cwd;
     const capture=(result:Data)=>row&&dispatch&&node&&useTools?
-      this.worktrees.withPath(lockPath,()=>this.artifacts.capture(row,dispatch,node,cwd,result,initialHead)):result;
+      this.worktrees.withPath(lockPath,async()=>{
+        if(memberRefs.length>1){
+          try{
+            const remaining=await this.artifacts.prepareMemberMerge(cwd,node,memberRefs,true);
+            if(remaining.length)throw new MissingSubmission('请处理全部 Git 冲突后再提交：'+remaining.join(', '));
+          }catch(error){
+            if(error instanceof HttpError&&error.status===409)throw new MissingSubmission(error.message);
+            throw error;
+          }
+        }
+        return this.artifacts.capture(row,dispatch,node,cwd,result,initialHead);
+      }):result;
     const useMcp=useTools&&cliCapabilities(cli).mcp;
     const mailbox=useTools&&!discussion&&dispatch&&node?this.channels.inbox(dispatch.run_id,node.id):[];
     const hop=mailbox.reduce((max,item)=>Math.max(max,item.hop),0);
@@ -1203,9 +1261,14 @@ export class Engine {
     const readOnlyRoots=node&&(effectiveCheckout||node.permission==='read-only')?await this.worktrees.repositoryWriteRoots():[];
     if(row?.base_sha&&(effectiveCheckout||node?.permission==='read-only')&&!readOnlyRoots.length)
       throw Error('无法确认宿主 Git 仓库的只读挂载边界。');
-    const launcher=(member||readOnlyRoots.length)&&memberIsolationCommand();
-    if(member&&!launcher&&(writableMember||isolated||this.worktrees.hasMemberTrees()))throw Error(memberIsolationIssue);
-    if((gitProducer||overrideCwd)&&!launcher)
+    if(node?.permission==='read-only'&&!readOnlyRoots.length)readOnlyRoots.push(this.workspace);
+    const bubblewrap=node&&probeBwrap();
+    const claudeShell=cli==='claude'&&(node?.permission??'workspace-write')==='workspace-write';
+    const outer=bubblewrap&&bubblewrap.outer;
+    const nestedUnavailable=Boolean(outer&&claudeShell&&bubblewrap&&!bubblewrap.nested);
+    const mountState=Boolean(outer&&node?.permission!=='full'&&(member||this.staticIsolation)&&!nestedUnavailable);
+    if(member&&(!mountState&&(writableMember||isolated||this.worktrees.hasMemberTrees())))throw Error(memberIsolationIssue);
+    if((gitProducer||overrideCwd)&&!outer)
       throw Error('Git 交付链路需要可用的仓库只读挂载。');
     signal.throwIfAborted();
     const teamAttempt=dispatch&&this.supervisors.beginAttempt(dispatch,cycle);
@@ -1227,10 +1290,11 @@ export class Engine {
     const entry = new URL('../bin/weave.mjs',import.meta.url);
     const command = fileURLToPath(entry);
     try {
-      directory=dispatch&&(useTools||profile?.kind==='anthropic')?this.turnFiles.create():undefined;
+      directory=dispatch&&(useTools||profile?.kind==='anthropic'||row&&this.artifacts.references(row.id,body.inputs).some(ref=>ref.kind==='file'))?this.turnFiles.create():undefined;
       if(directory&&dispatch)this.store.db.prepare('UPDATE dispatches SET turn_directory=? WHERE id=?').run(directory,dispatch.id);
+      if(directory&&row)body={...body,inputs:await this.artifacts.materialize(row.id,body.inputs,directory)};
       if(useTools&&directory&&dispatch&&node){
-        credential=this.tools.open(directory,offers,(name,args)=>{
+        credential=this.tools.open(directory,offers,async(name,args)=>{
           if(turnSignal.aborted||this.store.dispatch(dispatch.id)?.status!=='running')throw new HttpError(409,'派发已结束。');
           const ambient=Object.entries(process.env).flatMap(([key,value])=>
             value&&/(?:API_KEY|AUTH_TOKEN|OAUTH_TOKEN)$/i.test(key)?[value]:[]);
@@ -1240,7 +1304,7 @@ export class Engine {
             this.emitTurnEvent(dispatch,this.sessions.sequence(dispatch.id)+1,{kind:'tool_call',name,
               input:Buffer.byteLength(serialized)<=16384?clean as Json:serialized.slice(0,4000)+'…'});
           }
-          let result: Record<string,string>;
+          let result: Data;
           if(discussion){
             discussionError=discussionIssue(discussion,clean,teamDiscussion);
             if(!discussionError)discussionAnswer=clean as Data;
@@ -1250,6 +1314,12 @@ export class Engine {
               this.channels.add(graph!,dispatch,'delegate',{to,task:clean.task,inputs:clean.inputs},hop));
             if(!result.error)this.changed(dispatch.run_id);
             this.schedule();
+          }else if(name==='weave_merge_artifacts'){
+            try{
+              result=await this.artifacts.mergeTeamArtifacts(row!,dispatch.team_id!,clean.artifacts);
+              this.store.log(dispatch.run_id,[{title:'团队产物合并',nodeId:node.id,output:JSON.stringify(result)}]);
+              this.changed(dispatch.run_id);
+            }catch(error){result={error:message(error)};}
           }else if(name==='weave_convene'){
             result=this.meetings.enqueue(dispatch,clean);
             if(!result.error)this.changed(dispatch.run_id);
@@ -1281,10 +1351,11 @@ export class Engine {
       let prompt=freeText??buildPrompt(body);
       if(member&&dispatch?.turn_kind==='delegate')prompt+='\n\n成员交付格式为 {summary: 非空文本, data?: 对象}。'+
         (writableMember?'Git 产物由服务端登记，artifact 留空即可。':'');
+      if(memberConflicts.length)prompt+='\n\n当前工作区已展开 Git 合并冲突。解决以下文件中的冲突并清除标记，再提交结果：'+JSON.stringify(memberConflicts);
       if(teamAttempt?.final)prompt+='\n\n团队达到派发上限。本回合只用 weave_submit 汇总已有结果。';
       else if(dispatch&&this.supervisors.isOwner(dispatch)){
         prompt+='\n\n可用 weave_spawn 招募成员，创建时必须指定首个任务。使用返回的 memberId 指定后续委托或消息的目标。提交委托后结束本回合以等待结果。'+
-          (node?.team?.permissionCeiling==='workspace-write'?'需要成员改代码时，请明确传 permission: "workspace-write"。成员产物在委托结果的 output.artifact 中，转交时原样复制引用。':'默认只读。');
+          (node?.team?.permissionCeiling==='workspace-write'?'需要成员改代码时，请明确传 permission: "workspace-write"。成员产物在委托结果的 output.artifact 中。让可写成员接力时将引用原样放入 inputs.base_artifact；可用 weave_merge_artifacts 合并独立产物，冲突时将原始引用数组传给可写成员解决。':'默认只读。');
         const roster=this.supervisors.roster(dispatch);
         if(roster.length)prompt+='\n当前团队（数据）\n'+JSON.stringify(roster);
         prompt+='\n可用 weave_convene 召集本激活内成员，传 members（成员 ID 数组）、topic 和 maxRounds。工具返回 meetingId 后结束本回合，讨论结果将随续接输入提供。';
@@ -1322,18 +1393,16 @@ export class Engine {
       signal.throwIfAborted();
       if(dispatch&&node&&dispatch.turn_kind!=='takeover'&&this.pauseForDisabledCli(dispatch.run_id,node))
         throw new HttpError(422,'CLI 已停用（'+cli+'）。');
-      const denyRead=cli==='claude'?this.readDeny(overrideCwd??lockPath):[];
-      if(member&&isolated&&cli==='claude'){
-        for(let slot=1;slot<=memberSlots;slot++){
-          const sibling=join(this.worktrees.memberRoot,member.run_id,slotName(slot));
-          if(sibling!==lockPath)denyRead.push(sibling);
-        }
-      }
+      const denyRead=cli==='claude'?this.readDeny(effectiveCheckout??cwd,directory):[];
+      const state=dirname(this.worktrees.root);
+      const launcher=outer&&mountState?isolateTurn(outer,{
+        state,workspace:this.workspace,cwd,checkout:effectiveCheckout,ownTurn:directory,readOnlyRoots,
+        readOnly:node?.permission==='read-only',
+        blocked:[...this.protectedPaths,...this.store.databasePaths()],privateDirs:[this.turnFiles.root,this.providers.directory],
+      }):outer&&!nestedUnavailable&&readOnlyRoots.length?isolateRepository(outer,cwd,
+        effectiveCheckout&&node?.permission==='read-only'?[...readOnlyRoots,effectiveCheckout]:readOnlyRoots):undefined;
       const turn = this.adapters.get(cli)!.startTurn({ prompt, mcp, toolRule, permission:node?.permission, denyRead,
-        launcher:launcher?(member?isolateMember(launcher,this.worktrees.memberRoot,effectiveCheckout,cwd,
-          [...this.protectedPaths,this.providers.directory,...this.store.databasePaths()],this.turnFiles.root,directory,
-          readOnlyRoots,node?.permission==='read-only'):isolateRepository(launcher,cwd,
-            effectiveCheckout&&node?.permission==='read-only'?[...readOnlyRoots,effectiveCheckout]:readOnlyRoots)):undefined,
+        launcher,denyWrite:nestedUnavailable?readOnlyRoots:undefined,
         timeoutMs:node?.timeoutSeconds===undefined?undefined:node.timeoutSeconds*1000,
         idleTimeoutMs:node?.idleTimeoutSeconds===undefined?undefined:node.idleTimeoutSeconds*1000,
         cwd, env: credential?{WEAVE_TURN_FILE:credential.path}:{}, secrets:[credential?.token??'',...this.managementSecrets()], signal:turnSignal, turnDirectory:directory, planning: body.planning, model: node?.model, profile,
@@ -1442,6 +1511,7 @@ export class Engine {
       if(session.cwd&&this.worktrees.isRemoving(session.cwd))throw new HttpError(409,'正在回收此会话的隔离工作区。');
       if (!this.sessions.canTakeOver(session)) throw new HttpError(409,'任务执行中不可接管，或此会话尚无可恢复的 CLI ID。');
       const row = this.store.run(session.run_id), node = this.sessions.node(session);
+      this.assertWorkflowAvailable(row.workflow_id);
       if (node?.type!=='agent') throw new HttpError(409,'此节点没有可恢复的 Agent。');
       const writer=this.writesShared(node,session.cwd);
       if(writer&&this.sharedBusy())throw new HttpError(409,'等待共享工作区，请稍后接管。');

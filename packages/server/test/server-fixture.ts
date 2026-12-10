@@ -12,11 +12,14 @@ import { startServer } from '../src/server.js';
 
 export let app: Awaited<ReturnType<typeof startServer>>;
 export let directory: string;
+export let fixtureRoot: string;
 export let socket: WebSocket | undefined;
 export let messages: Record<string, any>[];
 
 beforeEach(async () => {
   directory = await mkdtemp(join(tmpdir(), 'weave-test-'));
+  fixtureRoot=await mkdtemp(join(tmpdir(),'weave-fake-cli-'));
+  vi.stubEnv('FAKE_CLI_SESSION_ROOT',fixtureRoot);
   const fake = fileURLToPath(new URL('./fixtures/fake-cli.mjs', import.meta.url));
   if(process.platform==='linux'){
     vi.stubEnv('PATH', directory+':'+process.env.PATH);
@@ -33,6 +36,7 @@ afterEach(async () => {
   const worktreeRoot=app?.engine.worktrees.root;
   await app?.close();
   if(worktreeRoot)await rm(worktreeRoot,{recursive:true,force:true});
+  await rm(fixtureRoot,{recursive:true,force:true});
   vi.unstubAllEnvs();
   await rm(directory, { recursive: true, force: true });
 });
@@ -127,7 +131,7 @@ export async function initArtifactRepo() {
   git(directory,['add','.']);
   git(directory,['-c','user.name=Test','-c','user.email=test@localhost','commit','-m','base']);
   await mkdir(app.engine.worktrees.root,{recursive:true});
-  vi.stubEnv('FAKE_CLI_SESSION_ROOT',app.engine.worktrees.root);
+
   return head(directory);
 }
 

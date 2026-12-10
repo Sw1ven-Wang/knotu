@@ -5,7 +5,7 @@ import { providerForCli } from './providers.js';
 import { HttpError } from './store.js';
 import type { DispatchRow, Store } from './store.js';
 import type { Tool } from './agent-tools.js';
-import { memberIsolationCommand, memberIsolationIssue, memberSlots } from './member-isolation.js';
+import { memberIsolationCommand, memberIsolationIssue, memberSlots, probeBwrap } from './member-isolation.js';
 import { conveneTool } from './team-meetings.js';
 
 type Args = Record<string,unknown>;
@@ -33,6 +33,10 @@ export const supervisorTools:Tool[] = [
   conveneTool,
 ];
 
+export const mergeArtifactsTool:Tool={
+  name:'weave_merge_artifacts',description:'合并本次运行的 2–8 个 Git 产物。冲突时返回文件列表，可将原始产物委托给可写成员解决。',
+  inputSchema:{type:'object',properties:{artifacts:{type:'array',minItems:2,maxItems:8,items:{type:'object'}}},required:['artifacts']},
+};
 const budgetError='主管团队派发预算已用完。';
 const wallError='主管团队活跃时长已用完。';
 const text = (value:unknown,max:number):value is string =>
@@ -235,10 +239,12 @@ export class Supervisor {
         if (permission==='workspace-write'||workspace==='worktree'){
           if(!this.store.run(dispatch.run_id).base_sha)return {error:'独立工作区或可写成员需要本次运行有 Git 基线。'};
           if(!memberIsolationCommand())return {error:memberIsolationIssue};
+          if(permission==='workspace-write'&&cli==='claude'&&!probeBwrap()?.nested)return {error:'Claude 可写成员需要支持嵌套挂载命名空间。'};
         }
         const count=this.store.db.prepare(`SELECT count(*) AS total,
-          coalesce(sum(owner_node=?),0) AS owned FROM run_members WHERE run_id=?`).get(owner.id,dispatch.run_id)!;
-        if (Number(count.owned)>=policy.maxAgents||Number(count.total)>=memberSlots) return {error:'已达到本次运行的累计招募上限。'};
+          coalesce(sum(team_id=?),0) AS owned FROM run_members WHERE run_id=?`).get(teamId,dispatch.run_id)!;
+        if (Number(count.owned)>=policy.maxAgents) return {error:'已达到本轮累计招募上限。'};
+        if(Number(count.total)>=memberSlots)return {error:'已达到本次运行的累计招募上限。'};
         const issue=this.reserveIssue(teamId);
         if (issue) return {error:issue};
         let memberId:string;

@@ -214,12 +214,13 @@ export class Planning {
         if(session.template_seed_json||intent.restatement.execution==='dynamic'){
           const baseVersion=this.store.workflow(workflowId).version_id;
           if(baseVersion!==session.base_version_id)throw invalidRevision();
-          const {goal,roles,bounds}=intent.restatement;
+          const {goal,roles,bounds,acceptance,deliverable}=intent.restatement;
           if(session.template_seed_json&&!samePlanValue(parse(session.template_seed_json),roles.map(role=>role.id)))
             throw new HttpError(422,'已提取的固定成员需要在草稿中调整。');
           const draft=session.template_seed_json?staticTeamDraft(intent):dynamicTeamGraph({
             goal,supervisor:roles[0].cli,reviewer:intent.authorization.teamWriter?(roles.find(role=>role.permission==='read-only')??roles[0]).cli:undefined,
             allowedClis:[...new Set(roles.map(role=>role.cli))],limit:bounds.limit,
+            acceptance,deliverable,maxReworks:bounds.maxReworks,
           });
           draft.uid=workflowId;
           this.assertDraft(draft,this.store.version(baseVersion),intent,env);

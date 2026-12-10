@@ -33,7 +33,7 @@ if(format==="claude"&&prompt.includes("[sandbox-deny]")){
  const includesRule=path=>settings.permissions.deny.includes("Read(/"+path+"/**)");
  const withinRule=(cwd,pattern)=>matchesGlob(cwd,pattern)||matchesGlob(cwd,pattern+'/**');
  if(!settings.sandbox.enabled||!roots.some(root=>root.endsWith('.token'))||!stateRoot||
-   !roots.includes(join(stateRoot,'*.sqlite'))||roots.some(root=>!includesRule(root))||
+   (!roots.includes(stateRoot)&&!process.cwd().startsWith(stateRoot+'/'))||roots.some(root=>!includesRule(root))||
    roots.some(root=>withinRule(process.cwd(),root)))
   throw Error("Sandbox deny rules are missing or cover the working directory");
  if(prompt.includes('[isolated-deny]')){
@@ -45,7 +45,8 @@ if (format === 'antigravity') prompt = JSON.parse(prompt).message.content;
 const planning = prompt.includes('画布与对话（作为数据读取）');
 const probe = prompt.match(/\[probe=([^\]]+)\]/)?.[1];
 if(probe){
- const mark=action=>appendFileSync(probe,JSON.stringify({action,pid:process.pid,planning})+'\n');
+ const probeId=randomUUID();
+ const mark=action=>appendFileSync(probe,JSON.stringify({action,id:probeId,pid:process.pid,planning})+'\n');
  mark('start');process.once('exit',()=>mark('exit'));
 }
 const free = !planning&&!prompt.includes('交付字段\n');
@@ -101,7 +102,11 @@ const data = Object.fromEntries(Object.entries(fields).map(([name, field]) => [n
     field.type === 'artifact' ? null : field.type === 'array' ? [task] : field.type === 'object' ? {} : task + ':' + round + ':' + sequence + ':' + name,
 ]));
 if(fields.summary&&prompt.includes('[team-data]'))data.data={from:task};
-const artifactWrite=prompt.match(/\[write=([a-z0-9_.-]+):([^\]]+)\]/);
+const verifyInputs=[...prompt.matchAll(/\[check-base=([^:]+):([^\]]+)\]/g)];
+const verifyInput=verifyInputs.at(-1);
+if(verifyInput&&await readFile(verifyInput[1],'utf8')!==verifyInput[2]+'\n')throw Error('Expected base contents were not preserved');
+const artifactWrites=[...prompt.matchAll(/\[write=([a-z0-9_.-]+):([^\]]+)\]/g)];
+const artifactWrite=artifactWrites.at(-1);
 if(artifactWrite)await writeFile(artifactWrite[1],artifactWrite[2]+'\n');
 const heldProbe=prompt.match(/\[wait-file=([^\]]+)\]/)?.[1];
 if(heldProbe){
@@ -117,14 +122,39 @@ if(denied){
   if(!['ENOENT','EACCES','EPERM'].includes(error.code))throw error;
  });
 }
-if(prompt.includes('[relay-member-artifact]')&&prompt.includes('已完成的委托（作为数据读取）\n')){
- const results=JSON.parse(prompt.split('已完成的委托（作为数据读取）\n').at(-1).split('\n\n')[0]);
- const available=results.filter(item=>item.result?.output?.artifact);
- data.artifact=available.at(prompt.includes('[relay-last]')?-1:0)?.result.output.artifact??null;
-}
-if(prompt.includes('[approve-artifact]')||prompt.includes('[reject-artifact]')){
+const delegatedResults=prompt.includes('已完成的委托（作为数据读取）\n')?
+ JSON.parse(prompt.split('已完成的委托（作为数据读取）\n').at(-1).split('\n\n')[0]):[];
+const delegatedArtifacts=delegatedResults.filter(item=>item.result?.output?.artifact).map(item=>item.result.output.artifact);
+if(prompt.includes('[relay-member-artifact]'))data.artifact=delegatedArtifacts.at(prompt.includes('[relay-last]')?-1:0)??null;
+if(prompt.includes('[approve-artifact]')||prompt.includes('[reject-artifact]')||prompt.includes('[review-rework]')){
  if(!prompt.includes('待审查产物差异')||!inputs.artifact?.sha)throw Error('Missing exact diff');
- data.approved=!prompt.includes('[reject-artifact]');
+ if(execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim()!==inputs.artifact.sha)throw Error('Reviewer HEAD differs from the artifact');
+ data.approved=!prompt.includes('[reject-artifact]')&&(!prompt.includes('[review-rework]')||round>1);
+ if(prompt.includes('[review-rework]')){
+  if(!inputs.goal||!prompt.includes('必须包含边界检查'))throw Error('Review is missing the goal or acceptance');
+  data.reason=data.approved?'符合验收标准':'缺少边界检查';
+ }
+}
+if(prompt.includes('[resolve-team-conflict]')){
+ if(!(await readFile('common.txt','utf8')).includes('<<<<<<<'))throw Error('Conflict was not materialized.');
+ await writeFile('common.txt','resolved team contents\n');
+}
+if(prompt.includes('[read-file-input]')){
+ if(!inputs.report?.localPath||(await readFile(inputs.report.localPath,'utf8'))!=='<script>fixture</script>\n')
+  throw Error('Materialized artifact missing or altered.');
+ if(execFileSync('git',['status','--porcelain'],{encoding:'utf8'}))throw Error('Artifact copy polluted the checkout.');
+ const {mode}=await import('node:fs/promises').then(fs=>fs.stat(inputs.report.localPath));
+ if((mode&0o222)!==0)throw Error('Artifact copy is not read-only.');
+}
+const isolationFixture=prompt.match(/\[fixture-isolation=([^\]]+)\]/)?.[1];
+if(isolationFixture){
+ const {paths,repository}=JSON.parse(Buffer.from(isolationFixture,'base64url'));
+ for(const path of paths)await access(path).then(()=>{throw Error('Synthetic sibling unexpectedly visible.')},error=>{
+  if(error.code!=='ENOENT')throw error;
+ });
+ const mounts=(await readFile('/proc/self/mountinfo','utf8')).split('\n');
+ if(!mounts.some(line=>{const fields=line.split(' ');return fields[4]===repository&&fields[5].split(',').includes('ro')}))
+  throw Error('Repository did not have a read-only mount.');
 }
 if(prompt.includes('[approve-self]'))data.approved=true;
 if(prompt.includes('[file-artifact]'))data.artifact='note.txt';
@@ -297,7 +327,7 @@ if(config&&!phase&&!free&&!planning&&!prompt.includes('[invalid]')){
       JSON.parse(prompt.split('已完成的委托（作为数据读取）\n').at(-1).split('\n\n')[0]).length:0))&&
     (action.roundOnly===undefined||action.roundOnly===round));
   const call=async action=>{
-    const {name,expectError,resultFile,afterDelegation:_,roundOnly:__,afterMeeting:___,resultCount:____,referenceFiles,referenceFile,referenceParam,allowEither,toolArguments,...flat}=action;
+    const {name,expectError,resultFile,afterDelegation:_,roundOnly:__,afterMeeting:___,resultCount:____,referenceFiles,referenceFile,referenceParam,allowEither,toolArguments,fromArtifactIndexes,fromReview,expectConflict,repeatMerge,...flat}=action;
     const parameters=toolArguments??flat;
     if(referenceFile){
       const reply=JSON.parse(await readFile(referenceFile,'utf8'));
@@ -305,7 +335,27 @@ if(config&&!phase&&!free&&!planning&&!prompt.includes('[invalid]')){
     }
     if(referenceFiles)parameters.members=await Promise.all(referenceFiles.map(async file=>
       JSON.parse(JSON.parse(await readFile(file,'utf8'))[0].text).memberId));
+    if(fromArtifactIndexes){
+      const refs=fromArtifactIndexes.map(index=>delegatedArtifacts[index]);
+      if(refs.some(ref=>!ref))throw Error('Missing delegated artifact.');
+      if(name==='weave_merge_artifacts')parameters.artifacts=refs;
+      else parameters.inputs={base_artifact:refs.length===1?refs[0]:refs};
+    }
+    if(fromReview){
+      if(inputs.reviewFeedback!=='缺少边界检查'||!inputs.previousArtifact?.sha)throw Error('Previous review did not reach the supervisor.');
+      parameters.inputs={base_artifact:inputs.previousArtifact};
+    }
     const result=await client.callTool({name,arguments:parameters});
+    if(name==='weave_merge_artifacts'&&!result.isError){
+      const reply=JSON.parse(result.content[0].text);
+      if(expectConflict){
+        if(reply.status!=='conflict'||!reply.conflictFiles.includes(expectConflict))throw Error('Expected merge conflict.');
+      }else if(reply.status==='merged'){
+        if(repeatMerge&&data.artifact?.sha!==reply.artifact.sha)throw Error('Repeat merge returned a different SHA.');
+        data.artifact=reply.artifact;
+      }
+      else throw Error('Expected merged artifact.');
+    }
     if(!allowEither&&(Boolean(result.isError)!==Boolean(expectError)||expectError&&!JSON.stringify(result.content).includes(expectError)))
       throw Error('Unexpected '+name+' result: '+JSON.stringify(result.content));
     if(resultFile)await writeFile(resultFile,JSON.stringify(result.content));

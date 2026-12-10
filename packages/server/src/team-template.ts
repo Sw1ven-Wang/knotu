@@ -26,16 +26,23 @@ export function inspectTeam(store:Store,runId:string,enabled:readonly Cli[]){
 }
 
 export function staticTeamDraft(intent:Intent):Graph{
-  const {roles,scope,goal,bounds}=intent.restatement;
+  const {roles,scope,goal,bounds,acceptance,deliverable}=intent.restatement;
   const leader=roles.find(role=>role.id==='instructor');
   if(!leader||leader.permission!=='read-only'||roles.length<2||
     roles.some(role=>role.id!=='instructor'&&!/^helper-\d+$/.test(role.id)))throw new HttpError(422,'模板需要只读指导者及固定成员。');
   const writable=roles.some(role=>role.permission!=='read-only');
   if(writable&&scope!=='result-branch')throw new HttpError(422,'提取模板中可写成员的 Git 交付需要授权发布结果分支。');
   const graph=dynamicTeamGraph({goal,supervisor:leader.cli,reviewer:writable?leader.cli:undefined,
-    allowedClis:[leader.cli],limit:bounds.limit});
+    allowedClis:[leader.cli],limit:bounds.limit,acceptance,deliverable});
   const owner=graph.nodes.find(node=>node.id==='supervisor') as AgentNode;
   delete owner.team;
+  if(writable){
+    owner.inputs=owner.inputs?.filter(input=>input.first);
+    graph.nodes=graph.nodes.filter(node=>node.id!=='rework');
+    graph.edges=graph.edges.filter(edge=>edge.from!=='rework');
+    graph.edges.find(edge=>edge.to==='rework')!.to='rejected';
+    graph.nodes.push({id:'rejected',type:'end',name:'审核未通过',deliver:'review.reason',x:580,y:240});
+  }
   owner.id=leader.id;
   owner.name='指导者';
   owner.y=175;
@@ -54,8 +61,8 @@ export function staticTeamDraft(intent:Intent):Graph{
     edge.id=edge.from+'-'+edge.to;
   }
   for(const node of graph.nodes){
-    if(node.type==='agent'&&node.id==='review')node.inputs![0].source='instructor.artifact';
-    if(node.type==='end')node.deliver=writable?'instructor.artifact':'instructor.report';
+    if(node.type==='agent'&&node.id==='review')node.inputs!.find(input=>input.type==='artifact')!.source='instructor.artifact';
+    if(node.type==='end'&&node.id==='end')node.deliver=writable?'instructor.artifact':'instructor.report';
   }
   graph.name='提取的固定团队';
   graph.nodes.push(...members);

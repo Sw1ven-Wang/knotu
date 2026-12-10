@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { expect, test, vi } from 'vitest';
 import { prepare } from '@weave/core';
 import type { AgentNode } from '@weave/core';
-import { app, directory, messages, api, connect, event, start, end, link, agent, graph, linear } from './server-fixture.js';
+import { app, directory, fixtureRoot, messages, api, connect, event, start, end, link, agent, graph, linear } from './server-fixture.js';
 
 test.each([['fresh',3],['run',1],['persistent',1]] as const)('streaming uses %s session policy', async (sessionPolicy,count) => {
   await connect();
@@ -55,7 +55,7 @@ test.each(['fail','fresh'] as const)('handles missing CLI sessions with the %s p
   const first=await api('workflows/'+id+'/runs','POST',undefined,201);
   await event(update=>update.type==='run'&&update.run.id===first.id&&update.run.status==='done');
   const [session]=await api('workflows/'+id+'/sessions/a');
-  await rm(join(directory,'.fake-sessions',session.cli_session_id));
+  await rm(join(fixtureRoot,'.fake-sessions',session.cli_session_id));
   const second=await api('workflows/'+id+'/runs','POST',undefined,201);
   await event(update=>update.type==='run'&&update.run.id===second.id&&update.run.status===(resumeFailure==='fail'?'paused':'done'));
   const [dispatch]=await api('runs/'+second.id+'/dispatches');
@@ -114,7 +114,7 @@ test('bounds normalized event history and emits an explicit truncation event', a
 
 test('observes the combined workflow and planner subprocess budget', async ()=>{
   await connect();
-  const probe=join(directory,'processes.ndjson');
+  const probe=join(fixtureRoot,'processes.ndjson');
   const barrier=join(directory,'release-overlap');
   const slow=agent('slow','codex',{permission:'read-only',prompt:'[node=slow] [probe='+probe+'] [wait-for='+barrier+']'});
   const fast=agent('fast','codex',{permission:'read-only',prompt:'[node=fast] [probe='+probe+']'});
@@ -127,20 +127,20 @@ test('observes the combined workflow and planner subprocess budget', async ()=>{
   // Slow and planner cannot exit until the test has observed their start records.
   await vi.waitFor(async()=>{
     const marks=(await readFile(probe,'utf8')).trim().split('\n').map(line=>JSON.parse(line));
-    const active=new Map<number,boolean>();
+    const active=new Map<string,boolean>();
     for(const mark of marks){
-      if(mark.action==='start')active.set(mark.pid,mark.planning);
-      else active.delete(mark.pid);
+      if(mark.action==='start')active.set(mark.id,mark.planning);
+      else active.delete(mark.id);
     }
     expect([...active.values()].sort()).toEqual([false,true]);
   },{timeout:8000});
   await writeFile(barrier,'release');
   await event(item=>item.type==='run'&&item.run.id===run.id&&item.run.status==='done');
   await vi.waitFor(async()=>expect(await api('jobs/'+job)).toMatchObject({status:'done'}));
-  const active=new Map<number,boolean>();let peak=0,overlap=false;
+  const active=new Map<string,boolean>();let peak=0,overlap=false;
   for(const line of (await readFile(probe,'utf8')).trim().split('\n')){
-    const mark=JSON.parse(line) as {action:string;pid:number;planning:boolean};
-    if(mark.action==='start')active.set(mark.pid,mark.planning);else active.delete(mark.pid);
+    const mark=JSON.parse(line) as {action:string;id:string;planning:boolean};
+    if(mark.action==='start')active.set(mark.id,mark.planning);else active.delete(mark.id);
     peak=Math.max(peak,active.size);
     const types=[...active.values()];overlap ||= types.includes(true)&&types.includes(false);
   }

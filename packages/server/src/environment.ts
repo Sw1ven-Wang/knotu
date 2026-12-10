@@ -11,6 +11,7 @@ import { ancestors, schema, validateGraph, worktreeDefaults } from '@weave/core'
 import { claudeEnvironment, cliEnvironment, redactSecrets } from './cli-environment.js';
 import { claudeSandbox, cliIds, commands, resolveCommand, verifiedVersions } from './runner.js';
 import { isLoopbackHost, providerForCli, Providers } from './providers.js';
+import { invalidateSandboxCache } from './member-isolation.js';
 import { teamReleaseIssues } from './team-release.js';
 
 export type CheckStatus='ok'|'warn'|'fail'|'skip'|'na';
@@ -132,7 +133,7 @@ export class Environment {
   private readonly childStops=new Map<AbortController,number>();
   private waiting:(()=>void)[]=[];
   constructor(private workspace:string,private state:string,private providers:Providers,private maxCli:number,private timeoutMs=8000,private enabledClis:()=>Cli[]=()=>cliIds){}
-  invalidate(){this.cached=undefined;this.epoch++;}
+  invalidate(){this.cached=undefined;this.epoch++;invalidateSandboxCache();}
   private async child<T>(fn:(signal:AbortSignal)=>Promise<T>,signal:AbortSignal){
     if(this.slots>=2)await new Promise<void>(resolve=>this.waiting.push(resolve));
     else this.slots++;

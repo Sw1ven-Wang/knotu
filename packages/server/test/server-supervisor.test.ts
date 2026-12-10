@@ -3,13 +3,13 @@ import { join } from 'node:path';
 import { expect,test,vi } from 'vitest';
 import type { AgentNode, Graph, TeamPolicy } from '@weave/core';
 import { startServer } from '../src/server.js';
-import { agent,api,app,directory,linear,link,replaceApp,runStatus,tool } from './server-fixture.js';
+import { agent,api,app,directory,fixtureRoot,linear,link,replaceApp,runStatus,tool } from './server-fixture.js';
 
 const policy:TeamPolicy={allowedClis:['codex','claude'],maxConcurrent:1,maxAgents:2,
   budget:{maxDispatches:12,maxWallTimeSeconds:25}};
 const supervisor=(id:string,prompt:string,team=policy)=>agent(id,'codex',{team,permission:'read-only',
   prompt:'[node='+id+'] '+prompt});
-const receipt=(id:string)=>join(directory,id+'.json');
+const receipt=(id:string)=>join(fixtureRoot,id+'.json');
 const recruit=(requestKey:string,extra:Record<string,unknown>={})=>{
   const {resultFile,expectError,afterDelegation,allowEither,roundOnly,...overrides}=extra;
   return tool('weave_spawn',{resultFile,expectError,afterDelegation,allowEither,roundOnly,toolArguments:{
@@ -194,13 +194,13 @@ test('after cancellation explicitly retries the same member task with a separate
   expect(memberRows(run.id)).toHaveLength(1);
 },15000);
 
-test('a second loop activation cannot use the first team and does not refill its roster quota',async()=>{
+test('a second loop activation cannot use the first team and receives its own roster quota',async()=>{
   await singleSlot();
   const memberId=receipt('previous-round');
   const node={...supervisor('lead',[
     recruit('same',{resultFile:memberId,roundOnly:1}),
     tool('weave_delegate',{referenceFile:memberId,task:'查看资料',roundOnly:2,expectError:'不是本次主管'}),
-    recruit('same',{roundOnly:2,expectError:'累计招募上限'}),
+    recruit('same',{roundOnly:2}),
   ].join(' '),{...policy,maxAgents:1}),fields:[{name:'result',type:'string'},{name:'ready',type:'boolean'}] as AgentNode['fields']};
   const design=linear('按轮隔离',node);
   design.nodes.push({id:'again',type:'loop',name:'返工',maxReworks:1});
@@ -210,9 +210,9 @@ test('a second loop activation cannot use the first team and does not refill its
   const view=await runStatus(run.id,'done');
   expect(view.teams).toHaveLength(1);
   expect(app.store.db.prepare('SELECT id FROM team_activations WHERE run_id=?').all(run.id)).toHaveLength(2);
-  expect(view.teams[0].dispatches).toBe(4);
-  expect(memberRows(run.id)).toHaveLength(1);
-  expect(jobs(run.id)).toHaveLength(1);
+  expect(view.teams[0].dispatches).toBe(6);
+  expect(memberRows(run.id)).toHaveLength(2);
+  expect(jobs(run.id)).toHaveLength(2);
 },15000);
 
 test('freezes active time across a long pause and a service restart',async()=>{

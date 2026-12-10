@@ -28,7 +28,7 @@ async function main() {
     const db=databasePath(workspace), unlock=lockWorkspace(db);
     try {
       const store=new Store(db);
-      try{console.log(JSON.stringify(await collectHistory(store,workspace,values.workflow,values['include-results']),null,2));}
+      try{console.log(JSON.stringify(await collectHistory(store,workspace,values.workflow,values['include-results'],{blobsRoot:db+'.work/blobs'}),null,2));}
       finally{store.db.close();}
     }finally{unlock();}
     return;

@@ -1,51 +1,72 @@
 import { spawnSync } from 'node:child_process';
-import { constants, accessSync, existsSync, mkdirSync, statSync } from 'node:fs';
-import { delimiter, isAbsolute, join } from 'node:path';
+import { constants, accessSync, existsSync, mkdirSync, realpathSync, statSync } from 'node:fs';
+import { delimiter, isAbsolute, join, relative, sep } from 'node:path';
 
 export const memberSlots=100;
 export const slotName=(slot:number)=>'slot-'+String(slot).padStart(3,'0');
 export const memberIsolationIssue='可写团队需要支持 mount namespace 的 Linux Bubblewrap，以隔离成员目录。';
+export const containsPath=(root:string,path:string)=>{
+  const tail=relative(root,path);
+  return !isAbsolute(tail)&&tail!=='..'&&!tail.startsWith('..'+sep);
+};
 
-let cached:{path:string|undefined; command:string|undefined}|undefined;
-export function memberIsolationCommand(){
-  if(process.platform!=='linux')return;
-  const path=process.env.PATH;
-  if(cached?.path===path&&cached)return cached.command;
-  const candidates=(path??'').split(delimiter).filter(isAbsolute).map(dir=>join(dir,'bwrap'));
-  const command=candidates.find(candidate=>{
-    try{
-      accessSync(candidate,constants.X_OK);
-      if(!statSync(candidate).isFile())return false;
-      const test=spawnSync(candidate,['--ro-bind','/','/','--dev','/dev','--unshare-pid','--proc','/proc','--','/bin/echo','weave-member-namespace'],
-        {encoding:'utf8',timeout:2000,maxBuffer:4096});
-      return test.status===0&&test.stdout.trim()==='weave-member-namespace';
-    }
+type Probe={outer?:string;nested:boolean};
+const cached=new Map<string,Probe>();
+export function invalidateSandboxCache(){cached.clear();}
+export function probeBwrap(env=process.env,platform=process.platform):Probe{
+  if(platform!=='linux')return {nested:false};
+  const path=env.PATH??'';
+  const previous=cached.get(path);
+  if(previous)return previous;
+  const candidates=path.split(delimiter).filter(isAbsolute).map(dir=>join(dir,'bwrap'));
+  const flags=['--ro-bind','/','/','--dev','/dev','--unshare-pid','--proc','/proc','--'];
+  const marker=['/bin/echo','weave-member-namespace'];
+  const works=(command:string,args:string[])=>{
+    const result=spawnSync(command,args,{encoding:'utf8',env,timeout:2000,maxBuffer:4096});
+    return result.status===0&&result.stdout.trim()===marker[1];
+  };
+  const outer=candidates.find(candidate=>{
+    try{return (accessSync(candidate,constants.X_OK),statSync(candidate).isFile())&&works(candidate,[...flags,...marker]);}
     catch{return false;}
   });
-  cached={path,command};
-  return command;
+  const result={outer,nested:Boolean(outer&&works(outer,[...flags,outer,...flags,...marker]))};
+  cached.set(path,result);
+  return result;
 }
+export function memberIsolationCommand(){return probeBwrap().outer;}
 
 const namespace=(command:string,readOnlyRoots:string[])=>[command,'--die-with-parent','--unshare-pid','--bind','/','/',
   '--dev','/dev','--proc','/proc',...readOnlyRoots.flatMap(path=>['--ro-bind',path,path])];
-
 export function isolateRepository(command:string,cwd:string,readOnlyRoots:string[]){
   return [...namespace(command,readOnlyRoots),'--chdir',cwd,'--'];
 }
 
-export function isolateMember(command:string, root:string, checkout:string|undefined, cwd:string,
-  blocked:string[], turnRoot:string, ownTurn:string|undefined,readOnlyRoots:string[],readOnly:boolean){
-  mkdirSync(root,{recursive:true,mode:0o700});
-  const mounts=[...namespace(command,readOnlyRoots),'--tmpfs',root];
+export function isolateTurn(command:string,options:{
+  state:string;workspace:string;cwd:string;checkout?:string;ownTurn?:string;
+  blocked:string[];privateDirs:string[];readOnlyRoots:string[];readOnly:boolean;
+}){
+  const {workspace,cwd,checkout,ownTurn,readOnlyRoots,readOnly}=options;
+  mkdirSync(options.state,{recursive:true,mode:0o700});
+  const state=realpathSync(options.state);
+  if(containsPath(state,workspace))throw Error('隔离状态根不能包含项目工作区。');
+  const mounts=[...namespace(command,readOnlyRoots),'--tmpfs',state];
+  const covered=[state];
+  for(const dir of options.privateDirs){
+    if(!containsPath(state,dir))mkdirSync(dir,{recursive:true,mode:0o700});
+    if(!existsSync(dir))continue;
+    const path=realpathSync(dir);
+    if(covered.some(root=>containsPath(root,path)))continue;
+    if(containsPath(path,workspace))throw Error('隔离私有目录不能包含项目工作区。');
+    mounts.push('--tmpfs',path);covered.push(path);
+  }
+  for(const entry of new Set(options.blocked)){
+    if(!existsSync(entry))continue;
+    const path=realpathSync(entry);
+    if(covered.some(root=>containsPath(root,path)))continue;
+    if(!statSync(path).isFile())continue;
+    mounts.push('--ro-bind','/dev/null',path);
+  }
   if(checkout)mounts.push(readOnly?'--ro-bind':'--bind',checkout,checkout);
-  if(existsSync(turnRoot)){
-    mounts.push('--tmpfs',turnRoot);
-    if(ownTurn)mounts.push('--bind',ownTurn,ownTurn);
-  }
-  for(const path of new Set(blocked)){
-    if(!existsSync(path))continue;
-    if(statSync(path).isDirectory())mounts.push('--tmpfs',path);
-    else mounts.push('--ro-bind','/dev/null',path);
-  }
+  if(ownTurn)mounts.push('--ro-bind',ownTurn,ownTurn);
   return [...mounts,'--chdir',cwd,'--'];
 }

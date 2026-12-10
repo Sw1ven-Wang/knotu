@@ -29,7 +29,9 @@ function applyRun(run,show=false){
  if(!show&&currentRun?.status==='running'&&currentRun.id!==run.id)return;
  if(run.workflowId!==graph.uid||currentRun?.id===run.id&&currentRun.revision>run.revision)return;
  const changed=JSON.stringify(currentRun?.conflict)!==JSON.stringify(run.conflict)||JSON.stringify(currentRun?.release)!==JSON.stringify(run.release)||
-  JSON.stringify(currentRun?.meetings)!==JSON.stringify(run.meetings)||currentRun?.id!==run.id||currentRun?.status!==run.status||currentRun?.cleanup?.length!==run.cleanup?.length;
+  JSON.stringify(currentRun?.meetings)!==JSON.stringify(run.meetings)||JSON.stringify(currentRun?.files)!==JSON.stringify(run.files)||
+  currentRun?.teamMerge!==run.teamMerge||currentRun?.rejectedReview!==run.rejectedReview||
+  currentRun?.id!==run.id||currentRun?.status!==run.status||currentRun?.cleanup?.length!==run.cleanup?.length;
  if(currentRun?.id!==run.id)runProgress.clear();
  const rosterChanged=(currentRun?.members?.length??0)!==(run.members?.length??0);
  currentRun=run;running=run.status==='running';active=new Set(run.active);waiting=new Set(run.waiting);
@@ -111,6 +113,58 @@ function renderPublishedArtifact(body,run){
   }catch(error){report(error.message)}
   finally{merge.disabled=false}
  };
+}
+function renderTeamMerge(body,run){
+ const result=JSON.parse(run.teamMerge);
+ if(result.status!=='conflict')return;
+ const box=document.createElement('section');
+ box.className='artifactPanel';
+ box.innerHTML='<h3>团队产物合并冲突</h3><p>'+
+  (run.release?'下列文件的冲突已解决，结果已通过审核。':'下列文件需要在成员工作区解决。')+'</p><ul>'+
+  result.conflictFiles.map(path=>'<li>'+esc(path)+'</li>').join('')+'</ul>';
+ body.append(box);
+}
+function renderReviewRework(body,run){
+ const review=JSON.parse(run.rejectedReview);
+ const box=document.createElement('section');
+ box.className='artifactPanel';
+ const title=run.release?'返工后已通过审核':run.status==='running'?'审核驳回 · 正在返工':'审核驳回';
+ box.innerHTML='<h3>'+esc(title)+'</h3><code>'+esc(review.sha.slice(0,12))+'</code>'+
+  (review.reason?'<p>'+esc(review.reason)+'</p>':'');
+ body.append(box);
+}
+function renderFiles(body,run){
+ const box=document.createElement('section');
+ box.className='artifactPanel';
+ box.innerHTML='<h3>文件产物</h3>';
+ for(const artifact of run.files){
+  const row=document.createElement('div');
+  const name=artifact.path.split(/[\\/]/).at(-1);
+  row.innerHTML='<p><b>'+esc(name)+'</b> · '+esc(artifact.bytes)+' 字节</p>'+
+   '<button type="button">查看文件</button> <button type="button">下载文件</button>';
+  const [preview,download]=row.querySelectorAll('button');
+  async function load(save){
+   try{
+    const path='/api/runs/'+encodeURIComponent(run.id)+'/artifacts/'+encodeURIComponent(artifact.id)+'/content';
+    const response=await fetch(path+(save?'?download=1':''),{headers:managementHeaders()});
+    if(!response.ok)throw Error((await response.json()).error||'无法读取文件产物。');
+    if(save){
+     const url=URL.createObjectURL(await response.blob());
+     const anchor=document.createElement('a');
+     anchor.href=url;anchor.download=name;anchor.click();
+     setTimeout(()=>URL.revokeObjectURL(url),1000);
+    }else{
+     const content=await response.text();
+     openDialog(name,'<pre class="artifactDiff">'+esc(content.slice(0,200000))+'</pre>'+
+      (content.length>200000?'<p>预览已截断。下载文件可查看完整内容。</p>':''));
+    }
+   }catch(error){report(error.message)}
+  }
+  preview.onclick=()=>load(false);
+  download.onclick=()=>load(true);
+  box.append(row);
+ }
+ body.append(box);
 }
 function listenRuns(){
  if(runSocket)return;

@@ -2,9 +2,9 @@ import { join } from 'node:path';
 import { writeFile } from 'node:fs/promises';
 import { expect,test,vi } from 'vitest';
 import { startServer } from '../src/server.js';
-import { agent,api,app,directory,initArtifactRepo,linear,replaceApp,runStatus,tool } from './server-fixture.js';
+import { agent,api,app,directory,fixtureRoot,initArtifactRepo,linear,replaceApp,runStatus,tool } from './server-fixture.js';
 
-const receipt=(id:string)=>join(directory,id+'.json');
+const receipt=(id:string)=>join(fixtureRoot,id+'.json');
 function spawn(id:string,flags=''){
   return tool('weave_spawn',{resultFile:receipt(id),toolArguments:{
     requestKey:id,cli:'codex',name:'历史角色 '+id,prompt:'[node='+id+'] 原始任务敏感材料 '+flags,task:'历史委托不应复制',
@@ -177,7 +177,9 @@ test('a suggested writable team needs affirmative approval and generates an inde
   const accepted=await api(path+'/confirm-intent','POST',{...input,approval:{...input.approval,teamWriter:'supervisor'}},202);
   const draft=accepted.session.draft;
   expect(draft.nodes.find((node:{id:string})=>node.id==='supervisor').team.permissionCeiling).toBe('workspace-write');
-  expect(draft.nodes.find((node:{id:string})=>node.id==='review')).toMatchObject({permission:'read-only',inputs:[{source:'supervisor.artifact'}]});
+  expect(draft.nodes.find((node:{id:string})=>node.id==='review')).toMatchObject({permission:'read-only',workspace:'worktree',inputs:expect.arrayContaining([
+    expect.objectContaining({source:'var.goal'}),expect.objectContaining({source:'supervisor.artifact'}),
+  ])});
   expect(draft.nodes.at(-1).deliver).toBe('supervisor.artifact');
   expect(versions(saved.id)).toBe(1);
 },18000);

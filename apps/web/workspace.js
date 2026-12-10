@@ -157,6 +157,9 @@ function renderRunner(){
   if(currentRun?.conflict)renderArtifactConflict(body,currentRun);
   if(sideTab==='result'&&currentRun?.release)renderPublishedArtifact(body,currentRun);
   if(sideTab==='result'&&currentRun){
+    if(currentRun.files?.length)renderFiles(body,currentRun);
+    if(currentRun.teamMerge)renderTeamMerge(body,currentRun);
+    if(currentRun.rejectedReview)renderReviewRework(body,currentRun);
     for(const meeting of currentRun.meetings??[])body.append(teamMeetingCard(currentRun,meeting));
     for(const team of currentRun.teams??[])body.append(teamBudgetPanel(currentRun,team));
     if(currentRun.status==='done'&&currentRun.members?.length)body.append(planButton('提取团队模板',()=>extractTeamTemplate(currentRun)));

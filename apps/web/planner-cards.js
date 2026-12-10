@@ -131,7 +131,7 @@ function runCard(run){
  const card=planCard('运行 · '+label,'activity','<p class="runVersion">正式版本 v'+esc(run.versionNumber)+'</p>'+
   (details?'<p class="runReason">'+esc(details)+'</p>':'')+
   '<ul class="planRunNodes">'+(run.nodeProgress||[]).map(node=>{
-   const live=runProgress.get(node.id), summary=live?.dispatchId===node.dispatchId&&live.seq>=node.seq?live.summary:node.summary;
+   const live=runProgress.get(node.id), summary=live&&live.dispatchId===node.dispatchId&&live.seq>=node.seq?live.summary:node.summary;
    const status=node.status;
    const phase=status==='waiting'&&waitingForMeeting(run,node.id)?'等待讨论':runStageLabels[status];
    return '<li><div><b>'+esc(node.name)+'</b><span class="runBadge '+esc(status||'queued')+'">'+esc(phase||'等待交接')+'</span></div>'+

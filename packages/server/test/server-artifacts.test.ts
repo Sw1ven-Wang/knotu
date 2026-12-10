@@ -10,7 +10,8 @@ import { commit, prepare } from '@weave/core';
 import type { Cli } from '@weave/core';
 import { startServer } from '../src/server.js';
 import { Store } from '../src/store.js';
-import { app, directory, api, start, end, link, agent, graph, linear, channel, launch, runStatus, initArtifactRepo, replaceApp } from './server-fixture.js';
+import { memberIsolationCommand } from '../src/member-isolation.js';
+import { app, directory, api, browserAuth, start, end, link, agent, graph, linear, channel, launch, runStatus, initArtifactRepo, replaceApp } from './server-fixture.js';
 
 const artifactField={name:'artifact',type:'artifact'} as const;
 const reviewer=agent('judge','claude',{permission:'read-only',prompt:'[node=judge] [approve-artifact]',
@@ -36,7 +37,7 @@ test('snapshots parallel writes, reviews exact merge, and publishes without touc
   expect(artifacts.map(item=>item.node)).toEqual(['a','b','join']);
   for(const item of artifacts)expect(git(directory,['rev-parse',String(item.sha)+'^{tree}']).trim()).toBe(item.tree);
   const registered=()=>app.store.db.prepare('SELECT path FROM worktrees WHERE run_id=?').all(run.id);
-  await vi.waitFor(()=>expect(registered()).toHaveLength(2));
+  await vi.waitFor(()=>expect(registered()).toHaveLength(3));
   app.store.db.prepare('UPDATE dispatches SET ended_at=? WHERE run_id=?')
     .run(new Date(Date.now()-8*86400000).toISOString(),run.id);
   await app.engine.worktrees.cleanup();
@@ -200,8 +201,8 @@ test('isolated runs use internal refs and history collection preserves published
   const finished=await runStatus(run.id,'done');
   expect(git(directory,['for-each-ref','--format=%(refname)','refs/heads/weave/']).trim())
     .toBe('refs/heads/'+finished.release.branch);
-  expect(git(directory,['for-each-ref','--format=%(refname)','refs/weave/runs/'+run.id+'/']).trim().split('\n')).toHaveLength(3);
-  expect((await api('workflows/'+run.workflowId+'/collect-history','POST',{includeResults:false})).removed).toHaveLength(6);
+  expect(git(directory,['for-each-ref','--format=%(refname)','refs/weave/runs/'+run.id+'/']).trim().split('\n')).toHaveLength(4);
+  expect((await api('workflows/'+run.workflowId+'/collect-history','POST',{includeResults:false})).removed).toHaveLength(7);
   expect(git(directory,['rev-parse',finished.release.branch]).trim()).toBe(finished.release.sha);
   expect(git(directory,['rev-parse','personal']).trim()).toBe(base);
   expect((await api('workflows/'+run.workflowId+'/collect-history','POST',{includeResults:true})).removed)
@@ -302,7 +303,7 @@ test('runs a writable parallel node with omitted workspace in an isolated direct
   await runStatus(run.id,'done');
   for(const row of app.store.dispatches(run.id)){
     const cwd=app.engine.sessions.get(row.session_id!).cwd;
-    if(row.node_key==='judge')expect(cwd).toBe(directory);
+    if(row.node_key==='judge')expect(cwd?.startsWith(app.engine.worktrees.root)).toBe(true);
     else {
       expect(cwd?.startsWith(app.engine.worktrees.root)).toBe(true);
       expect(await stat(cwd!).then(info=>info.isDirectory())).toBe(true);
@@ -384,3 +385,59 @@ exec "$FIXTURE_REAL_GIT" "$@"
   }finally{await writeFile(release,'release');}
   expect((await runStatus(waiting.id,'done',20000)).release.sha).toBeTruthy();
 },30000);
+
+test('materializes a file read-only, serves authenticated content and collects only unreferenced blobs',async()=>{
+  await initArtifactRepo();
+  const sender=agent('file','codex',{workspace:'worktree',fields:[artifactField],
+    prompt:'[node=file] [write=note.txt:<script>fixture</script>] [file-artifact]'});
+  const reader=agent('read','antigravity',{permission:'read-only',workspace:'worktree',prompt:'[node=read] [read-file-input]',
+    inputs:[{...artifactField,name:'report',source:'file.artifact',first:true,rework:true}]});
+  const first=await launch(linear('文件上下游',sender,reader));
+  const second=await launch(linear('相同内容',sender));
+  const [final,other]=await Promise.all([runStatus(first.id,'done'),runStatus(second.id,'done')]);
+  const [ref]=final.files,[shared]=other.files;
+  expect(ref.sha).toBe(shared.sha);
+  const content=app.url+'api/runs/'+first.id+'/artifacts/'+ref.id+'/content';
+  const auth={Origin:new URL(app.url).origin,...await browserAuth()};
+  expect((await fetch(content,{headers:{Origin:auth.Origin}})).status).toBe(401);
+  const preview=await fetch(content,{headers:auth});
+  expect(preview.headers.get('content-type')).toBe('text/plain; charset=utf-8');
+  expect(preview.headers.get('x-content-type-options')).toBe('nosniff');
+  expect(await preview.text()).toBe('<script>fixture</script>\n');
+  const attachment=await fetch(content+'?download=1',{headers:auth});
+  expect(attachment.headers.get('content-disposition')).toMatch(/^attachment;.*note.txt$/);
+  expect(attachment.headers.get('content-type')).toBe('application/octet-stream');
+  expect(await attachment.text()).toBe('<script>fixture</script>\n');
+  expect((await fetch(content.replace(ref.id,shared.id),{headers:auth})).status).toBe(404);
+  const blob=join(app.engine.artifacts.blobsRoot,ref.sha);
+  app.store.db.prepare("UPDATE dispatches SET ended_at='2000-01-01' WHERE run_id=?").run(first.id);
+  expect((await api('workflows/'+first.workflowId+'/collect-history','POST',{includeResults:false})).removedBlobs).toEqual([]);
+  expect((await fetch(content,{headers:auth})).status).toBe(404);
+  await access(blob);
+  await api('workflows/'+second.workflowId,'DELETE');
+  await expect(access(blob)).rejects.toMatchObject({code:'ENOENT'});
+  expect(git(directory,['for-each-ref','refs/weave/runs/'+second.id]).trim()).toBe('');
+},24000);
+
+test.skipIf(!memberIsolationCommand()).each(['codex','antigravity','claude'] as const)('isolates %s static turns from sibling state and mounts the repository read-only',async cli=>{
+  await initArtifactRepo();
+  const state=process.env.WEAVE_STATE_DIR!;
+  const sibling=join(state,'other.sqlite.secrets');
+  await mkdir(sibling,{recursive:true});
+  await writeFile(join(sibling,'fixture.txt'),'synthetic fixture');
+  await writeFile(join(state,'other.sqlite'),'synthetic fixture');
+  await mkdir(app.engine.artifacts.blobsRoot,{recursive:true});
+  await writeFile(join(app.engine.artifacts.blobsRoot,'fixture.txt'),'synthetic fixture');
+  const first=await launch(linear('隔离参考',agent('fixture','codex',{workspace:'worktree',prompt:'[node=fixture] [write=private.txt:fixture]'})));
+  await runStatus(first.id,'done');
+  const siblingCheckout=app.engine.sessions.get(app.store.dispatches(first.id)[0].session_id!).cwd!;
+  const paths=[join(state,'other.sqlite'),join(sibling,'fixture.txt'),join(app.engine.artifacts.blobsRoot,'fixture.txt'),
+    join(siblingCheckout,'private.txt')];
+  const config=Buffer.from(JSON.stringify({paths,repository:directory})).toString('base64url');
+  const run=await launch(linear('静态节点隔离',agent('inspect',cli,{workspace:'worktree',
+    prompt:'[node=inspect] [fixture-isolation='+config+'] [write=allowed.txt:fixture]'})));
+  await runStatus(run.id,'done');
+  const cwd=app.engine.sessions.get(app.store.dispatches(run.id)[0].session_id!).cwd!;
+  expect(await readFile(join(cwd,'allowed.txt'),'utf8')).toBe('fixture\n');
+  expect(await readFile(join(directory,'common.txt'),'utf8')).toBe('base\n');
+},20000);

@@ -49,9 +49,9 @@ export function gitEnvironment(base=process.env){
 }
 
 const execGit=promisify(execFile);
-export async function git(cwd: string, args: string[], limit = 4 * 1024 * 1024) {
+export async function git(cwd: string, args: string[], limit = 4 * 1024 * 1024, commitDate?:string) {
   const {stdout}=await execGit('git',gitArgs(cwd,args),{
-    cwd,env:gitEnvironment(),encoding:'utf8',maxBuffer:limit,timeout:30000,windowsHide:true,
+    cwd,env:{...gitEnvironment(),...(commitDate?{GIT_AUTHOR_DATE:commitDate,GIT_COMMITTER_DATE:commitDate}:{})},encoding:'utf8',maxBuffer:limit,timeout:30000,windowsHide:true,
   });
   return stdout;
 }
@@ -207,11 +207,11 @@ export class Worktrees {
     try{await git(this.workspace,['update-ref',name,base,'0'.repeat(base.length)]);}
     catch{throw new HttpError(409,'无法新建隔离引用（同名引用可能已存在）：'+name);}
   }
-  use(row: RunRow, node: Pick<AgentNode,'id'|'name'|'sessionPolicy'>, base: string) {
+  use(row: RunRow, node: Pick<AgentNode,'id'|'name'|'sessionPolicy'>, base?: string|null, exact=false) {
     const path=this.pathFor(row,node);
-    return this.withPath(path,()=>this.prepare(row,node,base,path));
+    return this.withPath(path,()=>this.prepare(row,node,base,path,exact));
   }
-  private async prepare(row:RunRow,node:Pick<AgentNode,'id'|'name'|'sessionPolicy'>,base:string,path:string){
+  private async prepare(row:RunRow,node:Pick<AgentNode,'id'|'name'|'sessionPolicy'>,requested:string|null|undefined,path:string,exact:boolean){
     this.assertPersistentAvailable(row,node);
     const persistent=node.sessionPolicy==='persistent';
     const repo=await this.repoRoot();
@@ -220,7 +220,12 @@ export class Worktrees {
       throw new HttpError(422,'Weave 状态目录必须在 Git 工作区之外。');
     const branch='refs/weave/runs/'+row.id+'/'+(/^[a-zA-Z0-9_-]{1,70}$/.test(node.id)?node.id:hash(node.id));
     const previous=this.tree(path);
-    if(previous?.run_id===row.id && previous.base===base && existsSync(path)) {checkedWorktree(path);return path;}
+    if(previous?.run_id===row.id&&existsSync(path)&&(!requested||previous.base===requested)){
+      checkedWorktree(path);
+      if(!exact||await head(path)===requested)return path;
+    }
+    const base=requested??row.base_sha;
+    if(!base)throw new HttpError(422,'运行没有 Git 基准。');
     if(previous && existsSync(path)) {
       if(!(await clean(path)))throw new HttpError(409,'隔离工作区有未提交改动，请先处理：'+path);
       const create=previous.branch!==branch;

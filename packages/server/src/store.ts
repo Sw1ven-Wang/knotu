@@ -58,7 +58,7 @@ export class Store {
     try {
       this.db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
       const version = Number(this.db.prepare('PRAGMA user_version').get()?.user_version);
-      if (version > 20) throw Error('此工作区数据库需要更新版本的 Weave。');
+      if (version > 21) throw Error('此工作区数据库需要更新版本的 Weave。');
       if (version === 0) this.transaction(() => this.db.exec(
         'CREATE TABLE workflows (id TEXT PRIMARY KEY, name TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);' +
         'CREATE TABLE workflow_versions (id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE, graph_json TEXT NOT NULL, created_at TEXT NOT NULL);' +
@@ -230,6 +230,10 @@ export class Store {
         CREATE INDEX dispatches_unclean ON dispatches(id) WHERE process_clean=0 OR cleanup_error IS NOT NULL;
         PRAGMA user_version=20;
       `));
+      if(version<21)this.transaction(()=>this.db.exec(`
+        CREATE TABLE workspace_settings (key TEXT PRIMARY KEY,value TEXT NOT NULL);
+        PRAGMA user_version=21;
+      `));
     } catch (error) { this.db.close(); throw error; }
   }
   transaction<T>(fn: () => T): T {
@@ -285,11 +289,15 @@ export class Store {
   pin(id: string, value: boolean) {
     if (!this.db.prepare('UPDATE workflows SET pinned=? WHERE id=?').run(Number(value), id).changes) throw new HttpError(404, '找不到工作流。');
   }
+  assertRemovable(id:string){
+    this.workflow(id);
+    if (this.db.prepare("SELECT id FROM runs WHERE workflow_id=? AND status='running'").get(id) ||
+      this.db.prepare("SELECT 1 FROM dispatches d JOIN runs r ON d.run_id=r.id WHERE r.workflow_id=? AND (d.status='running' OR d.process_clean=0 OR d.cleanup_error IS NOT NULL)").get(id))
+      throw new HttpError(409,'请先暂停运行。');
+  }
   remove(id: string) {
     this.transaction(() => {
-      this.workflow(id);
-      if (this.db.prepare("SELECT id FROM runs WHERE workflow_id=? AND status='running'").get(id) ||
-        this.db.prepare("SELECT 1 FROM dispatches d JOIN runs r ON d.run_id=r.id WHERE r.workflow_id=? AND (d.status='running' OR d.process_clean=0 OR d.cleanup_error IS NOT NULL)").get(id)) throw new HttpError(409, '请先暂停运行。');
+      this.assertRemovable(id);
       this.db.prepare('DELETE FROM workflows WHERE id=?').run(id);
     });
   }

@@ -145,12 +145,26 @@ async function inspectCliHost(){
 function cliSettings(note=''){
  if(running)return;
  const status='<div class="workspaceStatus"><div><b>本机工作区</b><button type="button" id="openEnvSettings">环境检测</button></div><code>'+esc(cliHost?.workspace||'')+'</code></div>';
- form('本机工作区',status+'<button type=button id="providerSettings">提供方配置</button>'+'<p id="cliStatusMessage" class="checkMessage" role="status">'+esc(note)+'</p>'+
+ form('本机工作区',status+'<button type=button id="providerSettings">提供方配置</button>'+'<label><input type="checkbox" id="staticIsolation" disabled> 静态受限节点外层隔离</label><p id="cliStatusMessage" class="checkMessage" role="status">'+esc(note)+'</p>'+
   select('dispatch','步骤执行方式',{pipeline:'允许不同步骤并行执行',serial:'一次执行一个步骤'},graph.dispatch||'pipeline')+
   field('limit','每次最多执行步数（0 为不限）',graph.limit,'number'),v=>{
    const limit=Number(v.limit);if(!v.limit.trim()||!Number.isSafeInteger(limit)||limit<0){$('#cliStatusMessage').textContent='请输入有效的步数上限。';return false}
    graph.dispatch=v.dispatch;graph.limit=limit;return true;
   });
+ const isolation=$('#staticIsolation');
+ cliApi('settings/isolation').then(state=>{
+  isolation.checked=state.staticIsolation;
+  isolation.disabled=false;
+ }).catch(error=>{if(isolation.isConnected)$('#cliStatusMessage').textContent=error.message});
+ isolation.onchange=async()=>{
+  const checked=isolation.checked;
+  isolation.disabled=true;
+  try{await cliApi('settings/isolation','PUT',{staticIsolation:checked})}
+  catch(error){
+   isolation.checked=!checked;
+   if(isolation.isConnected)$('#cliStatusMessage').textContent=error.message;
+  }finally{isolation.disabled=false}
+ };
  $('#providerSettings').onclick=configureProviders;
  $('#openEnvSettings').onclick=openEnvironment;
 }

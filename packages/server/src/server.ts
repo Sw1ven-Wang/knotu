@@ -5,7 +5,7 @@ import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { mkdir, realpath, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocket, WebSocketServer } from 'ws';
 import type { Cli, Data, Field } from '@weave/core';
@@ -113,15 +113,15 @@ export async function startServer(options: ServerOptions) {
   const defaultDatabase=databasePath(workspace);
   const staticPaths = [webRoot, join(webRoot, 'vendor'), join(webRoot, 'vendor', 'weave-core.js'), webManifestPath];
   const staticLocations = (await Promise.all(staticPaths.map(existingPath))).filter(path => path !== undefined);
-  const stateDirectory = await existingPath(dirname(defaultDatabase)) ?? dirname(defaultDatabase);
+  await mkdir(dirname(defaultDatabase),{recursive:true,mode:0o700});
+  const stateDirectory = await realpath(dirname(defaultDatabase));
   // Each workspace's registered isolation trees live beneath its own state root.
   if (staticLocations.some(path => insideDirectory(workspace, path) ||
     /^[a-f0-9]{64}\.sqlite\.work$/.test(relative(stateDirectory, path).split(sep)[0]))) {
     throw Error(unsafeWebRoot);
   }
   const database = options.database ?? defaultDatabase;
-  if(database===':memory:')await mkdir(dirname(defaultDatabase),{recursive:true,mode:0o700});
-  else prepareDatabase(database);
+  if(database!==':memory:')prepareDatabase(database);
   const release = lockWorkspace(database);
   let store: Store;
   let webAssets: Awaited<ReturnType<typeof loadWebAssets>>;
@@ -155,7 +155,7 @@ export async function startServer(options: ServerOptions) {
       if (socket.bufferedAmount > 8 * 1024 * 1024) socket.terminate();
       else socket.send(payload);
     }
-  }, providers, turnFiles, options.timeoutOverride,defaultDatabase+'.work',protectedPaths,()=>[...sessions.values()].flatMap(({cookie,key})=>[cookie,key]),{turnTimeoutMs:turnTimeoutSeconds*1000,idleTimeoutMs:idleTimeoutSeconds*1000,rateRetries,retryDelayMs},worktreeRetentionDays);
+  }, providers, turnFiles, options.timeoutOverride,join(stateDirectory,basename(defaultDatabase)+'.work'),protectedPaths,()=>[...sessions.values()].flatMap(({cookie,key})=>[cookie,key]),{turnTimeoutMs:turnTimeoutSeconds*1000,idleTimeoutMs:idleTimeoutSeconds*1000,rateRetries,retryDelayMs},worktreeRetentionDays);
   const environment=new Environment(workspace,dirname(database===':memory:'?defaultDatabase:resolve(database)),providers,maxCli,
     options.environmentTimeout,()=>engine.clis.enabled);
   const remedies=new Remedies(environment,engine,database,options.database===undefined?dirname(database):undefined);
@@ -171,9 +171,32 @@ export async function startServer(options: ServerOptions) {
 
   async function api(request: IncomingMessage, response: ServerResponse, pathname: string) {
     const method = request.method, [, , resource, id, action, child, extra] = pathname.split('/');
-    if (extra !== undefined) throw new HttpError(404, 'API 不存在。');
+    const artifactContent=resource==='runs'&&id&&action==='artifacts'&&child&&extra==='content'&&pathname.split('/').length===7;
+    if (extra !== undefined&&!artifactContent) throw new HttpError(404, 'API 不存在。');
     if (resource === 'status' && !id && method === 'GET') return send(response, 200, { workspace, gitWorkspace:Boolean(await engine.worktrees.baseline()), tools: await engine.detected(), enabledClis:engine.clis.enabled, plannerVersion: 1, maxCli, turnPeerVerified:process.platform==='linux', capabilities: engine.capabilities() });
     const query=new URL(request.url??'/', 'http://127.0.0.1').searchParams;
+    if(artifactContent){
+      if(method!=='GET')throw new HttpError(404,'API 不存在。');
+      const {content,name}=await engine.artifacts.content(id,child);
+      const download=query.get('download')==='1';
+      const filename=encodeURIComponent(name).replace(/[!'()*]/g,char=>'%'+char.charCodeAt(0).toString(16));
+      response.writeHead(200,{
+        'Content-Type':download?'application/octet-stream':'text/plain; charset=utf-8',
+        'Content-Disposition':(download?'attachment':'inline')+"; filename*=UTF-8''"+filename,
+        'X-Content-Type-Options':'nosniff','Cache-Control':'no-store','Content-Length':content.length,
+      });
+      response.end(content);
+      return;
+    }
+    if(resource==='settings'&&id==='isolation'&&!action&&(method==='GET'||method==='PUT')){
+      if(method==='PUT'){
+        const data=await body(request);
+        if(Object.keys(data).length!==1||typeof data.staticIsolation!=='boolean')
+          throw new HttpError(400,'请指定静态节点隔离开关。');
+        engine.setStaticIsolation(data.staticIsolation);
+      }
+      return send(response,200,{staticIsolation:engine.staticIsolation});
+    }
     if(resource==='settings'&&id==='clis'&&!action){
       if(method==='PUT'){
         const data=await body(request);
@@ -284,13 +307,13 @@ export async function startServer(options: ServerOptions) {
           const row = store.workflow(id), graph = graphFrom({ ...JSON.parse(row.graph_json), name: data.name });
           return send(response, 200, store.saveWorkflow(graph, id, false, version(data.versionId)));
         }
-        if (method === 'DELETE') { engine.removeWorkflow(id); return send(response, 200, { id }); }
+        if (method === 'DELETE') { await engine.removeWorkflow(id); return send(response, 200, { id }); }
       }
       if(id&&action==='collect-history'&&!child&&method==='POST'){
         const data=await body(request);
         if(typeof data.includeResults!=='boolean')throw new HttpError(400,'请指定是否删除结果分支。');
-        if(!(await engine.worktrees.baseline()))throw new HttpError(409,'历史 Git 引用清理需要 Git 项目。');
-        return send(response,200,await engine.worktrees.withPath(workspace,()=>collectHistory(store,workspace,id,data.includeResults as boolean)));
+        return send(response,200,await engine.worktrees.withPath(workspace,()=>engine.worktrees.withPath(engine.artifacts.blobsRoot,()=>
+          collectHistory(store,workspace,id,data.includeResults as boolean,{blobsRoot:engine.artifacts.blobsRoot,retentionDays:worktreeRetentionDays}))));
       }
       if(id&&action==='preflight'&&!child&&method==='POST'){
         const result = await remedies.preflight(id,query.get('refresh')==='1');
