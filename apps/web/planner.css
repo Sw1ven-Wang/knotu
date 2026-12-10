@@ -83,3 +83,6 @@ svg path.planRemoved{stroke-dasharray:4 7;opacity:.62;pointer-events:none}
 #plannerLaunch{min-height:30px;flex:none}
 @media(max-width:800px){#planningBanner{padding:8px}.planningCard{padding:12px}.planActions{gap:5px}}
 .planArchive{display:grid;gap:12px}
+
+.planningCard.teamMeetingCard { margin-top:10px; border-left:2px solid var(--wire); }
+.teamMeetingCard .teamConclusion { margin-top:8px; white-space:pre-line; }

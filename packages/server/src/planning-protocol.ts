@@ -9,6 +9,7 @@ export type Restatement = {
   goal: string; deliverable: string; acceptance: string;
   scope: PlanningScope; assumptions: string[]; roles: Role[];
   bounds: { limit: number; maxReworks?: number }; summary?: string; changes?: string[];
+  teamSuggestion?: {reason:string}; execution?:'fixed'|'dynamic';
 };
 export type PlanningOutput =
   | { stage: 'clarify'; questions: Question[]; notes?: string }
@@ -49,7 +50,7 @@ export function driver(value: unknown): Cli | 'auto' {
 
 function restatement(value: unknown, env: CompilePlanEnv): Restatement {
   const raw = planningObject(value,'复述');
-  planningKeys(raw,['goal','deliverable','acceptance','scope','assumptions','roles','bounds','summary','changes'],'复述');
+  planningKeys(raw,['goal','deliverable','acceptance','scope','assumptions','roles','bounds','summary','changes','teamSuggestion','execution'],'复述');
   const scope = select(raw.scope,['read-only','worktree','result-branch','current-branch'],'写入与发布范围');
   if ((scope === 'worktree' || scope === 'result-branch') && !env.gitWorkspace) throw new HttpError(422,'此范围需要有提交的 Git 仓库。');
   const roles = bounded(raw.roles,1,180,value => {
@@ -75,12 +76,16 @@ function restatement(value: unknown, env: CompilePlanEnv): Restatement {
   if (bounds.maxRework !== undefined && bounds.maxReworks !== undefined && bounds.maxRework !== bounds.maxReworks)
     throw new HttpError(400,'复述包含两个不同的返工上限。');
   const maxReworks = bounds.maxReworks ?? bounds.maxRework;
+  const suggestion=raw.teamSuggestion===undefined?undefined:planningObject(raw.teamSuggestion,'动态团队建议');
+  if(suggestion)planningKeys(suggestion,['reason'],'动态团队建议');
   return {
     goal: planningText(raw.goal,'目标',3000), deliverable: planningText(raw.deliverable,'交付物',1000),
     acceptance: planningText(raw.acceptance,'验收',1000), scope, roles, assumptions: stringList(raw.assumptions,12),
     bounds: { limit, ...(maxReworks === undefined ? {} : { maxReworks:integer(maxReworks,1,1000,'返工上限') }) },
     ...(raw.summary === undefined ? {} : { summary: planningText(raw.summary,'改动摘要',500) }),
     ...(raw.changes === undefined ? {} : { changes: stringList(raw.changes,20) }),
+    ...(suggestion?{teamSuggestion:{reason:planningText(suggestion.reason,'动态团队建议理由',500)}}:{}),
+    ...(raw.execution===undefined?{}:{execution:select(raw.execution,['fixed','dynamic'],'编排方式')}),
   };
 }
 
@@ -106,6 +111,7 @@ export function parsePlanningOutput(raw: Data, allowed: OutputStage[], env: Comp
   if (stage === 'restate') {
     planningKeys(raw,['stage','restatement','notes','summary','changes'],'复述回复');
     const value = planningObject(raw.restatement,'复述');
+    if(Object.hasOwn(value,'execution'))throw new HttpError(422,'由用户选择编排方式。');
     return { stage, restatement: restatement({ summary:raw.summary,changes:raw.changes,...value },env), ...notes };
   }
   planningKeys(raw,['stage','change','notes','walkthrough'],'草稿回复');
@@ -117,10 +123,14 @@ export function parsePlanningOutput(raw: Data, allowed: OutputStage[], env: Comp
 
 export function acceptIntent(current: Restatement, overrides: unknown, approval: unknown, env: CompilePlanEnv): Intent {
   const changes = overrides === undefined ? {} : planningObject(overrides,'复述调整');
-  planningKeys(changes,['scope','roles','bounds'],'复述调整');
+  planningKeys(changes,['scope','roles','bounds','execution'],'复述调整');
   const updated = restatement({ ...current, ...changes },env);
   const roles = updated.roles.filter(role => role.permission !== 'read-only').map(({ id, cli, permission }) => ({ id, cli, permission }));
-  const authorization = { scope: updated.scope, roles };
+  const dynamic=updated.execution==='dynamic';
+  if(dynamic&&(!updated.teamSuggestion||updated.scope!=='read-only'&&updated.scope!=='result-branch'))
+    throw new HttpError(422,'动态团队写入需要选择发布结果分支并通过独立审核。');
+  const authorization = { scope: updated.scope, roles,
+    ...(dynamic&&updated.scope==='result-branch'?{teamWriter:'supervisor'}:{}) };
   if (updated.scope !== 'read-only' && !samePlanValue(approval,authorization))
     throw new HttpError(422,'请明确确认写入范围及获准写入的节点、CLI 和权限。');
   return { restatement: updated, authorization };
@@ -177,5 +187,6 @@ export function planningInstructions(allowed: OutputStage[]) {
     '其余情况返回 {"stage":"restate","restatement":{"goal":"目标","deliverable":"交付物","acceptance":"验收","scope":"read-only","assumptions":[],"roles":[{"id":"节点ID","name":"角色名称","cli":"codex","permission":"read-only","responsibility":"职责"}],"bounds":{"limit":60}}}。',
     'scope 选 read-only、worktree（临时隔离工作区）、result-branch（发布结果分支）或 current-branch（直接写当前工作区）。写入须用户确认。bounds 仅含 limit 和可选的 maxReworks。简短的 summary 和 changes 写在 restatement 内。外层只放 stage、restatement 和可选 notes。改工作流时保留现有角色 ID。用户尚未确认，严禁输出 change。',
     '请使用 environment 给出的工作区、Git、CLI、沙箱与提供方事实，勿对这些提问。用户可在复述后调整权限和范围。',
+    '若下一步需根据发现临时分工，可在 restatement 加入 teamSuggestion:{reason:"为什么适合运行时招募"}。修改代码时使用 result-branch 范围并提及独立只读审核。由用户选择编排方式。',
   ].join('\n');
 }

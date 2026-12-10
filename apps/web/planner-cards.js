@@ -40,7 +40,7 @@ function clarifyCard(turn,interactive){
 }
 function restateCard(restatement,interactive,revision){
  const source=restatement;
- if(interactive&&intentForm?.revision!==revision)intentForm={revision,scope:source.scope,roles:structuredClone(source.roles),approved:false,open:false};
+ if(interactive&&intentForm?.revision!==revision)intentForm={revision,scope:source.scope,roles:structuredClone(source.roles),approved:false,open:false,execution:'fixed'};
  const values=interactive?intentForm:{scope:source.scope,roles:source.roles,open:false};
  const clis=Object.fromEntries(enabledCliIds().filter(id=>cliHost?.tools[id]).map(id=>[id,cliTools[id].title]));
  const scopes=Object.fromEntries(Object.entries(planScopes).filter(([id])=>cliHost?.gitWorkspace||!['worktree','result-branch'].includes(id)));
@@ -51,6 +51,8 @@ function restateCard(restatement,interactive,revision){
   (short?'<p class="planGoal">'+esc(source.summary)+'</p><ul>'+source.changes.map(item=>'<li>'+esc(item)+'</li>').join('')+'</ul>':
   '<p class="planGoal">'+esc(source.goal)+'</p><dl><dt>交付物</dt><dd>'+esc(source.deliverable)+'</dd><dt>验收</dt><dd>'+esc(source.acceptance)+'</dd></dl>')+
   '<label class="planScope">读写与发布范围'+(interactive?'<select data-plan-scope>'+planOptions(scopes,values.scope)+'</select>':'<strong>'+esc(planScopes[values.scope])+'</strong>')+'</label>'+
+  (source.teamSuggestion?'<div class="planAssumptions"><b>建议：动态团队</b><p>'+esc(source.teamSuggestion.reason)+'</p>'+
+    (interactive?'<label>编排方式<select data-plan-execution>'+planOptions({fixed:'固定步骤',dynamic:'动态团队'},values.execution)+'</select></label>':'')+'</div>':'')+
   (source.assumptions.length?'<div class="planAssumptions"><b>待确认的假设</b><ul>'+source.assumptions.map(p=>'<li>'+esc(p)+'</li>').join('')+'</ul></div>':'')+
   '<details '+(values.open?'open':'')+'><summary>分工与执行上限 <span>'+source.roles.length+' 个角色</span></summary>'+
   values.roles.map((role,i)=>'<div class="planRole"><b>'+esc(role.name)+'</b><p>'+esc(role.responsibility)+'</p>'+
@@ -63,13 +65,18 @@ function restateCard(restatement,interactive,revision){
  if(!interactive)return card;
  const grant=card.querySelector('.planGrant'),submit=planButton('确认需求，生成草稿',()=>{
   const roles=values.roles.filter(role=>role.permission!=='read-only').map(({id,cli,permission})=>({id,cli,permission}));
-  planningAction('confirm-intent',{overrides:{scope:values.scope,roles:values.roles},approval:values.scope==='read-only'?undefined:{scope:values.scope,roles}});
+  const teamWriter=values.execution==='dynamic'&&values.scope==='result-branch'?'supervisor':undefined;
+  planningAction('confirm-intent',{overrides:{scope:values.scope,roles:values.roles,execution:values.execution},
+   approval:values.scope==='read-only'?undefined:{scope:values.scope,roles,...(teamWriter?{teamWriter}:{})}});
  },true);
  const update=()=>{
   grant.hidden=values.scope==='read-only';
   const writing=values.roles.filter(role=>role.permission!=='read-only');
-  grant.querySelector('span').textContent='我授权'+planScopes[values.scope]+(writing.length?' · '+writing.map(role=>role.name).join('、'):'');
-  submit.disabled=(!grant.hidden&&!values.approved)||values.roles.some(role=>!clis[role.cli]);
+  const dynamic=values.execution==='dynamic', validScope=!dynamic||values.scope==='read-only'||values.scope==='result-branch';
+  grant.querySelector('span').textContent=validScope?'我授权'+planScopes[values.scope]+
+    (dynamic&&!grant.hidden?' · 允许主管招募可写成员':writing.length?' · '+writing.map(role=>role.name).join('、'):''):
+    '可写动态团队请选择“发布结果分支”。';
+  submit.disabled=!validScope||(!grant.hidden&&!values.approved)||values.roles.some(role=>!clis[role.cli]);
  };
  const resetGrant=()=>{values.approved=false;grant.querySelector('input').checked=false;update()};
  const updatePermissions=(i)=>{
@@ -79,6 +86,8 @@ function restateCard(restatement,interactive,revision){
  };
  card.querySelector('details').ontoggle=e=>{values.open=e.target.open};
  card.querySelector('[data-plan-scope]').onchange=e=>{values.scope=e.target.value;values.roles.forEach((_role,i)=>updatePermissions(i));resetGrant()};
+ const execution=card.querySelector('[data-plan-execution]');
+ if(execution)execution.onchange=e=>{values.execution=e.target.value;resetGrant()};
  for(const select of card.querySelectorAll('[data-role-cli]'))select.onchange=()=>{
   const i=Number(select.dataset.roleCli);values.roles[i].cli=select.value;updatePermissions(i);resetGrant();
  };
@@ -97,21 +106,38 @@ function outlineCard(turn,interactive){
  if(interactive)planActions(card,planButton('查看草稿',showCanvasDraft),planButton('确认结构',confirmPlanningStructure,true));
  return card;
 }
+function waitingForMeeting(run,owner){
+ return run?.meetings?.some(meeting=>(!owner||meeting.ownerId===owner)&&['queued','running'].includes(meeting.status));
+}
 function runCard(run){
- const details=run.waitingSharedWorkspace?'等待共享工作区':run.reason||(run.waiting?.length?'等待委托结果':run.status==='done'?'已完成 '+run.count+' 步':'');
+ const details=run.waitingSharedWorkspace?'等待共享工作区':run.reason||
+  (run.waiting?.length?(waitingForMeeting(run)?'等待讨论结论':'等待委托结果'):run.status==='done'?'已完成 '+run.count+' 步':'');
  const label={running:'运行中',paused:'已暂停',done:'已结束'}[run.status]||run.status;
  const card=planCard('运行 · '+label,'activity','<p class="runVersion">正式版本 v'+esc(run.versionNumber)+'</p>'+
   (details?'<p class="runReason">'+esc(details)+'</p>':'')+
   '<ul class="planRunNodes">'+(run.nodeProgress||[]).map(node=>{
    const live=runProgress.get(node.id), summary=live?.dispatchId===node.dispatchId&&live.seq>=node.seq?live.summary:node.summary;
    const status=node.status;
-   return '<li><div><b>'+esc(node.name)+'</b><span class="runBadge '+esc(status||'queued')+'">'+esc(runStageLabels[status]||'等待交接')+'</span></div>'+
+   const phase=status==='waiting'&&waitingForMeeting(run,node.id)?'等待讨论':runStageLabels[status];
+   return '<li><div><b>'+esc(node.name)+'</b><span class="runBadge '+esc(status||'queued')+'">'+esc(phase||'等待交接')+'</span></div>'+
     (summary?'<small>'+esc(summary)+'</small>':'')+'</li>';
   }).join('')+'</ul>'+
   (run.release?'<p class="planSha">已审核产物 <code>'+esc(run.release.sha.slice(0,12))+'</code></p>':''),'planRunCard');
+ for(const meeting of run.meetings??[])card.append(teamMeetingCard(run,meeting));
  const actions=[];
  if(run.status==='running')actions.push(planButton('暂停',stopRun));
  if(run.status==='paused')actions.push(planButton('继续',resumeRun));
+ if(run.status==='done'&&run.members?.length)actions.push(planButton('提取团队模板',()=>extractTeamTemplate(run)));
  actions.push(planButton(run.release?'查看 diff / 合并':'查看运行详情',()=>{sideTab='result';openPanel('run')}));
  planActions(card,...actions);return card;
+}
+function teamMeetingCard(run,meeting){
+ const label={queued:'等待讨论',running:'讨论进行中',done:'讨论结论',abstained:'讨论结束 · 全部弃权',
+  withdrawn:'讨论结束 · 成员已退出',budget:'讨论结束 · 预算已耗尽',deadline:'讨论结束 · 已到期',cancelled:'讨论已取消'}[meeting.status];
+ const members=new Map(run.members.map(member=>[member.id,member.name]));
+ const {round,transcript,conclusion}=meeting.state;
+ return planCard(label,'workflow','<p>'+esc(meeting.topic)+'</p><small>第 '+round+' / '+meeting.maxRounds+' 轮 · '+
+  meeting.members.length+' 位成员</small>'+(conclusion?'<div class="teamConclusion">'+esc(conclusion)+'</div>':'')+
+  (transcript.length?'<details><summary>查看发言</summary><ul>'+transcript.map(item=>
+    '<li><b>'+esc(members.get(item.node)||'成员')+'</b> · 第 '+item.round+' 轮 · '+esc(item.position)+'</li>').join('')+'</ul></details>':''),'teamMeetingCard');
 }

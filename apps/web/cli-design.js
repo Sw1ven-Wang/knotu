@@ -4,6 +4,8 @@ const cliTools={
   claude:{title:'Claude Code',command:'claude',logo:'claude-color',color:'peach',docs:'https://code.claude.com/docs/en/quickstart'}
 };
 const cliStarters={
+  'dynamic-read':{title:'动态团队 · 只读调研',description:'主管按发现招募和召集只读成员，最后汇总。',icon:'workflow',color:'lilac'},
+  'dynamic-write':{title:'动态团队 · 可写编码',description:'隔离修改代码，独立只读审核同一个提交后发布。',icon:'git-branch',color:'blue'},
   discussion:{title:'多 Agent 讨论',description:'Codex 主持，Claude Code 和 Antigravity 讨论设计方案。',icon:'workflow',color:'lilac'},
   leader:{title:'指导者委托',description:'Codex 分别委托给 Claude Code 和 Antigravity，再汇总交付。',icon:'git-branch',color:'lilac'},
   'code-review':{title:'代码改动与审核',description:'在独立工作区改代码，通过只读审核后发布 Git 产物。',icon:'git-branch',color:'blue'},

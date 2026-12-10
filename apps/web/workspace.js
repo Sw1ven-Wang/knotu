@@ -24,7 +24,7 @@ function engineName(){
   return cliHost?'本机 CLI':'待连接 CLI';
 }
 function nodeSub(n){
-  if(waiting.has(n.id))return '等待委托结果';
+  if(waiting.has(n.id))return waitingForMeeting(currentRun,n.id)?'等待讨论结论':'等待委托结果';
  if(active.has(n.id))return '正在处理';
   const meta=appearance(n);
   if(badgesDone.has(n.id))return '已完成 '+badgesDone.get(n.id)+' 次';
@@ -156,6 +156,10 @@ function renderRunner(){
   }
   if(currentRun?.conflict)renderArtifactConflict(body,currentRun);
   if(sideTab==='result'&&currentRun?.release)renderPublishedArtifact(body,currentRun);
+  if(sideTab==='result'&&currentRun){
+    for(const meeting of currentRun.meetings??[])body.append(teamMeetingCard(currentRun,meeting));
+    if(currentRun.status==='done'&&currentRun.members?.length)body.append(planButton('提取团队模板',()=>extractTeamTemplate(currentRun)));
+  }
   foot.innerHTML=running?btn('暂停运行','square','dark primary'):btn(ready?'再次运行':'运行工作流','play','dark primary');
   foot.querySelector('button').onclick=running?stopRun:launch;
   $('.engineLabel').classList.toggle('offline',!cliHost);
@@ -195,7 +199,15 @@ function library(recent=false){
 function templates(title='新建工作流'){
  if(running)return;
  openDialog(title,'<p>从空白画布开始，或选一条示例需求交给模型。</p><div class="templateMenu">'+Object.entries(cliStarters).map(([id,t])=>'<button class="templateCard" data-template="'+id+'">'+roleBadge(t)+'<span><b>'+t.title+'</b><small>'+t.description+'</small></span>'+I['chevron-right']+'</button>').join('')+'</div>');
- for(const b of dlg.querySelectorAll('[data-template]'))b.onclick=()=>activateDesign(newPlannerWorkspace(b.dataset.template));
+ for(const b of dlg.querySelectorAll('[data-template]'))b.onclick=()=>{
+  const id=b.dataset.template;
+  if(id==='dynamic-read'||id==='dynamic-write'){
+   const allowedClis=enabledCliIds().filter(cli=>cliHost?.tools[cli]);
+   if(!allowedClis.length){report('请先启用并安装至少一个 CLI。');return}
+   const supervisor=allowedClis[0],reviewer=id==='dynamic-write'?allowedClis[1]||supervisor:undefined;
+   activateDesign({...WeaveCore.dynamicTeamGraph({goal:'',supervisor,reviewer,allowedClis,limit:60}),uid:key()});
+  }else activateDesign(newPlannerWorkspace(id));
+ };
 }
 async function presentLogs(){
  openDialog('运行记录','<label>历史运行<select id="runHistory"><option value="">当前运行</option></select></label><div id="entries"></div>');drawLogs();

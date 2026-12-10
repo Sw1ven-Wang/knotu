@@ -124,6 +124,15 @@ function planningAction(action,payload={},method='POST'){
   updatePlanningSession(result.session||result);
  });
 }
+function extractTeamTemplate(run){
+ return changePlanning(async()=>{
+  await flushWorkflow();
+  const session=await cliApi('runs/'+run.id+'/team-template','POST');
+  if(dlg.open)dlg.close();
+  openPanel('chat');
+  updatePlanningSession(session);
+ });
+}
 function sendPlannerMessage(text,skipClarify=false){
  const message=text.trim();
  if((!message&&!skipClarify)||planningSession?.activeTurnId)return;

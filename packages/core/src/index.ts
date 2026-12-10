@@ -8,3 +8,5 @@ export * from './scheduler.js';
 export * from './workspace-defaults.js';
 export * from './plan-patch.js';
 export * from './team-policy.js';
+
+export { dynamicTeamGraph } from './dynamic-team.js';

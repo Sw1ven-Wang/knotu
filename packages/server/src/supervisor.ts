@@ -5,6 +5,7 @@ import { providerForCli } from './providers.js';
 import type { DispatchRow, Store } from './store.js';
 import type { Tool } from './agent-tools.js';
 import { memberIsolationCommand, memberIsolationIssue, memberSlots } from './member-isolation.js';
+import { conveneTool } from './team-meetings.js';
 
 type Args = Record<string,unknown>;
 type Reply = Record<string,string>;
@@ -20,6 +21,7 @@ export const supervisorTools:Tool[] = [
     required:['requestKey','name','cli','prompt','task']} },
   { name:'weave_dismiss',description:'解散当前团队中的空闲成员。',inputSchema:{type:'object',
     properties:{memberId:{type:'string'}},required:['memberId']} },
+  conveneTool,
 ];
 
 const budgetError='主管团队派发预算已用完。';
@@ -112,7 +114,7 @@ export class Supervisor {
     if (!teamId) return true;
     const active=Number(this.store.db.prepare(`SELECT count(*) AS n FROM dispatches d
       JOIN team_activations a ON d.team_id=a.id JOIN team_activations owner ON a.run_id=owner.run_id AND a.owner_node=owner.owner_node
-      WHERE owner.id=? AND d.turn_kind IN ('delegate','message') AND (d.status='running' OR d.process_clean=0)`).get(teamId)!.n);
+      WHERE owner.id=? AND d.turn_kind IN ('delegate','message','discussion') AND (d.status='running' OR d.process_clean=0)`).get(teamId)!.n);
     return active<this.policy(this.activation(teamId)).maxConcurrent;
   }
 
@@ -203,6 +205,9 @@ export class Supervisor {
     if (!this.isOwner(dispatch)||Object.keys(args).length!==1||typeof args.memberId!=='string'||
         !this.resolveMember(dispatch.run_id,args.memberId,dispatch.team_id)) return {error:'目标不是本次主管激活的可用成员。'};
     const target=args.memberId;
+    if(this.store.db.prepare(`SELECT 1 FROM team_meetings m, json_each(m.args_json,'$.members') member
+      WHERE m.team_id=? AND m.status IN ('queued','running') AND member.value=?`).get(dispatch.team_id!,target))
+      return {error:'成员正在参与讨论。'};
     if (this.store.db.prepare(`SELECT 1 FROM delegations WHERE run_id=? AND to_node=? AND status IN ('queued','running','interrupted')
       UNION SELECT 1 FROM mailbox WHERE run_id=? AND to_node=? AND status='queued'
       UNION SELECT 1 FROM dispatches WHERE run_id=? AND node_key=? AND (status='running' OR process_clean=0)`)

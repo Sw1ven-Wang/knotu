@@ -28,7 +28,8 @@ function displayRecord(entry){
 function applyRun(run,show=false){
  if(!show&&currentRun?.status==='running'&&currentRun.id!==run.id)return;
  if(run.workflowId!==graph.uid||currentRun?.id===run.id&&currentRun.revision>run.revision)return;
- const changed=JSON.stringify(currentRun?.conflict)!==JSON.stringify(run.conflict)||JSON.stringify(currentRun?.release)!==JSON.stringify(run.release)||currentRun?.id!==run.id||currentRun?.status!==run.status||currentRun?.cleanup?.length!==run.cleanup?.length;
+ const changed=JSON.stringify(currentRun?.conflict)!==JSON.stringify(run.conflict)||JSON.stringify(currentRun?.release)!==JSON.stringify(run.release)||
+  JSON.stringify(currentRun?.meetings)!==JSON.stringify(run.meetings)||currentRun?.id!==run.id||currentRun?.status!==run.status||currentRun?.cleanup?.length!==run.cleanup?.length;
  if(currentRun?.id!==run.id)runProgress.clear();
  const rosterChanged=(currentRun?.members?.length??0)!==(run.members?.length??0);
  currentRun=run;running=run.status==='running';active=new Set(run.active);waiting=new Set(run.waiting);

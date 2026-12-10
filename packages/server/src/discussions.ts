@@ -6,17 +6,27 @@ export type DiscussionState = {round:number;step:number;transcript:Speech[];brie
 export type DiscussionPhase = 'say'|'moderate'|'conclude';
 export const initialDiscussion=():DiscussionState=>({round:1,step:0,transcript:[],briefings:[],consensus:false});
 
-export function discussionTool(phase:DiscussionPhase) {
+export function discussionTool(phase:DiscussionPhase,team=false) {
   const properties:Record<string,unknown>=phase==='say'?
     {position:{type:'string',maxLength:300},reasoning:{type:'string',maxLength:2000},agree:{type:'boolean'}}:
     phase==='moderate'?{round_summary:{type:'string',maxLength:2000},decision:{type:'string',enum:['continue','stop']},conclusion:{type:'string',maxLength:24000}}:
     {conclusion:{type:'string',maxLength:24000}};
+  const required=Object.keys(properties).filter(key=>phase!=='moderate'||key!=='conclusion');
+  if(team&&phase==='say'){
+    properties.abstain={type:'boolean',description:'弃权。position、reasoning 和 agree 可省略。'};
+    properties.withdraw={type:'boolean',description:'退出本次讨论。position、reasoning 和 agree 可省略。'};
+  }
   return {name:phase==='say'?'weave_discuss_say':phase==='moderate'?'weave_moderate':'weave_conclude',
     description:'提交本次讨论回合的结构化结果。',inputSchema:{type:'object' as const,properties,
-      required:Object.keys(properties).filter(key=>phase!=='moderate'||key!=='conclusion')}};
+      required:team&&phase==='say'?[]:required}};
 }
 
-export function discussionIssue(phase:DiscussionPhase,data:Record<string,unknown>) {
+export function discussionIssue(phase:DiscussionPhase,data:Record<string,unknown>,team=false) {
+  if(team&&phase==='say'&&(data.abstain===true||data.withdraw===true)){
+    return Object.keys(data).length===1?'':'弃权或退出只提交一个标记。';
+  }
+  if(team&&phase==='say'&&Object.keys(data).some(key=>!['position','reasoning','agree'].includes(key)))
+    return '发言只接受立场、理由与同意标记。';
   const text=(value:unknown,max:number)=>typeof value==='string'&&value.trim()&&Array.from(value).length<=max;
   if(phase==='say')return text(data.position,300)&&text(data.reasoning,2000)&&typeof data.agree==='boolean'
     ?'':'请提交立场（1–300 字）、理由（1–2000 字）与布尔值 agree。';

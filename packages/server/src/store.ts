@@ -58,7 +58,7 @@ export class Store {
     try {
       this.db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
       const version = Number(this.db.prepare('PRAGMA user_version').get()?.user_version);
-      if (version > 18) throw Error('此工作区数据库需要更新版本的 Weave。');
+      if (version > 19) throw Error('此工作区数据库需要更新版本的 Weave。');
       if (version === 0) this.transaction(() => this.db.exec(
         'CREATE TABLE workflows (id TEXT PRIMARY KEY, name TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);' +
         'CREATE TABLE workflow_versions (id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE, graph_json TEXT NOT NULL, created_at TEXT NOT NULL);' +
@@ -207,6 +207,16 @@ export class Store {
         ALTER TABLE mailbox ADD COLUMN team_id TEXT;
         ALTER TABLE mailbox ADD COLUMN team_reserved INTEGER NOT NULL DEFAULT 0;
         PRAGMA user_version=18;
+      `));
+      if(version<19)this.transaction(()=>this.db.exec(`
+        CREATE TABLE team_meetings (
+          id TEXT PRIMARY KEY, team_id TEXT NOT NULL REFERENCES team_activations(id) ON DELETE CASCADE,
+          args_json TEXT NOT NULL, progress_json TEXT NOT NULL, status TEXT NOT NULL,
+          consumed INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX team_meetings_activation ON team_meetings(team_id,status);
+        ALTER TABLE planning_sessions ADD COLUMN template_seed_json TEXT;
+        PRAGMA user_version=19;
       `));
     } catch (error) { this.db.close(); throw error; }
   }

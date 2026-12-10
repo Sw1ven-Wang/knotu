@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { compilePlan, diffGraphs, PlanPatchError, samePlanValue, validatePlan } from '@weave/core';
+import { compilePlan, diffGraphs, dynamicTeamGraph, PlanPatchError, samePlanValue, validatePlan } from '@weave/core';
 import type { Cli, CompilePlanEnv, Data, Graph, Json } from '@weave/core';
 import { planningExcerpt } from './cli-environment.js';
 import type { Engine, Publish } from './engine.js';
@@ -11,6 +11,8 @@ import { stopRecordedProcess } from './process-tree.js';
 import type { ProcessIdentity } from './process-tree.js';
 import { claudeSandbox, PlanningAnswerError, resolveCommand } from './runner.js';
 import { HttpError } from './store.js';
+import { inspectTeam, staticTeamDraft } from './team-template.js';
+import { teamReleaseIssues } from './team-release.js';
 
 type Stage = 'collecting' | 'awaiting_intent' | 'drafting' | 'awaiting_structure' | 'confirmed' | 'abandoned';
 type Session = {
@@ -18,6 +20,7 @@ type Session = {
   driver_cli: Cli | 'auto'; restatement_json: string | null; accepted_intent_rev: number | null; intent_json: string | null;
   draft_graph_json: string | null; draft_revision: number | null; active_turn_id: string | null;
   confirmed_version_id: string | null; confirmed_from_revision: number | null; updated_at: string;
+  template_seed_json:string|null;
 };
 type Request = { kind: 'message' | 'intent' | 'retry-plan'; text?: string; skipClarify?: boolean; cli?: Cli | 'auto'; overrides?: unknown; approval?: unknown };
 type TurnOutput = PlanningOutput & { merged?: true };
@@ -137,6 +140,29 @@ export class Planning {
     return this.view(session);
   }
 
+  extractTeam(runId:string){
+    const run=this.store.run(runId),workflowId=run.workflow_id;
+    const session=this.store.transaction(()=>{
+      const existing=this.session(workflowId);
+      if(existing&&!closed(existing.stage))throw new HttpError(409,'请先结束或放弃当前规划，再提取团队。');
+      this.assertNoRetainedProcess(workflowId);
+      const restatement=inspectTeam(this.store,runId,this.environment(Boolean(run.base_sha)).enabledClis);
+      const id=randomUUID(),version=this.store.workflow(workflowId).version_id;
+      this.store.db.prepare(`INSERT INTO planning_sessions
+        (id,workflow_id,base_version_id,stage,driver_cli,restatement_json,template_seed_json,updated_at)
+        VALUES (?,?,?,'awaiting_intent','auto',?,?,?)`)
+        .run(id,workflowId,version,JSON.stringify(restatement),JSON.stringify(restatement.roles.map(role=>role.id)),this.store.timestamp());
+      this.store.db.prepare(`INSERT INTO planning_turns
+        (id,session_id,input_revision,request_key,request_json,cli,status,output_json,created_at)
+        VALUES (?,?,0,'template',?,?,'done',?,?)`)
+        .run(randomUUID(),id,JSON.stringify({kind:'message',text:'提取团队模板'}),restatement.roles[0].cli,
+          JSON.stringify({stage:'restate',restatement}),this.store.timestamp());
+      return this.requireSession(workflowId,id);
+    });
+    this.changed(session);
+    return this.view(session);
+  }
+
   private expect(session: Session, revision: unknown) {
     if (session.revision !== revision || closed(session.stage)) throw invalidRevision();
   }
@@ -177,7 +203,6 @@ export class Planning {
       this.expect(session,data.expectedRevision);
       if (session.active_turn_id) throw new HttpError(409,'已有活动规划回合。');
       this.assertNoRetainedProcess(workflowId);
-      if (!this.engine.hasPlanningCapacity()) throw new HttpError(429,'编排队列已满。');
       const env = this.environment(gitWorkspace);
       const choice = request.cli ?? session.driver_cli;
       const cli = choice === 'auto' ? env.enabledClis[0] : choice;
@@ -186,6 +211,29 @@ export class Planning {
       if (request.kind === 'intent') {
         if (session.stage !== 'awaiting_intent' || !session.restatement_json) throw new HttpError(409,'请先取得并查看复述。');
         const intent = acceptIntent(parse(session.restatement_json),request.overrides,request.approval,env);
+        if(session.template_seed_json||intent.restatement.execution==='dynamic'){
+          const baseVersion=this.store.workflow(workflowId).version_id;
+          if(baseVersion!==session.base_version_id)throw invalidRevision();
+          const {goal,roles,bounds}=intent.restatement;
+          if(session.template_seed_json&&!samePlanValue(parse(session.template_seed_json),roles.map(role=>role.id)))
+            throw new HttpError(422,'已提取的固定成员需要在草稿中调整。');
+          const draft=session.template_seed_json?staticTeamDraft(intent):dynamicTeamGraph({
+            goal,supervisor:roles[0].cli,reviewer:intent.authorization.teamWriter?(roles.find(role=>role.permission==='read-only')??roles[0]).cli:undefined,
+            allowedClis:[...new Set(roles.map(role=>role.cli))],limit:bounds.limit,
+          });
+          draft.uid=workflowId;
+          this.assertDraft(draft,this.store.version(baseVersion),intent,env);
+          this.store.db.prepare(`UPDATE planning_sessions SET stage='awaiting_structure',revision=?,accepted_intent_rev=?,
+            intent_json=?,restatement_json=?,draft_graph_json=?,draft_revision=?,updated_at=? WHERE id=?`)
+            .run(revision,revision,JSON.stringify(intent),JSON.stringify(intent.restatement),JSON.stringify(draft),revision,this.store.timestamp(),session.id);
+          this.store.db.prepare(`INSERT INTO planning_turns
+            (id,session_id,input_revision,request_key,request_json,cli,status,output_json,created_at)
+            VALUES (?,?,?,?,?,?,'done',?,?)`)
+            .run(id,session.id,revision,requestKey,JSON.stringify(request),cli,
+              JSON.stringify({stage:'plan',change:{},notes:session.template_seed_json?'请补全固定成员的任务，再确认结构。':'运行时由主管招募成员；请在画布中确认团队权限和交付路径。'}),
+              this.store.timestamp());
+          return {session:this.requireSession(workflowId,session.id),turn:this.turn(id)};
+        }
         this.store.db.prepare(`UPDATE planning_sessions SET stage='drafting',accepted_intent_rev=?,intent_json=?,restatement_json=? WHERE id=?`)
           .run(revision,JSON.stringify(intent),JSON.stringify(intent.restatement),session.id);
       } else if (request.kind === 'retry-plan') {
@@ -193,6 +241,7 @@ export class Planning {
       } else {
         if (!request.text && (session.stage !== 'collecting' || session.clarify_rounds === 0)) throw new HttpError(400,'请输入规划需求。');
       }
+      if (!this.engine.hasPlanningCapacity()) throw new HttpError(429,'编排队列已满。');
       this.store.db.prepare(`INSERT INTO planning_turns
         (id,session_id,input_revision,request_key,request_json,cli,status,created_at) VALUES (?,?,?,?,?,?,'queued',?)`)
         .run(id,session.id,revision,requestKey,JSON.stringify(request),cli,this.store.timestamp());
@@ -397,6 +446,10 @@ export class Planning {
     try {
       validatePlan(graph,base,{ ...env, authorization: intent.authorization },runnable);
       assertPlanBounds(graph,intent,runnable);
+      if(runnable){
+        const issues=teamReleaseIssues(graph,env.gitWorkspace);
+        if(issues.length)throw Error(issues.map(issue=>issue.summary).join('\n'));
+      }
       const roles = new Map(intent.restatement.roles.map(role => [role.id,role]));
       for (const node of graph.nodes) if (node.type === 'agent' && roles.has(node.id) && roles.get(node.id)!.cli !== node.cli)
         throw Error(node.name+'：执行 CLI 与已确认意图不一致。');

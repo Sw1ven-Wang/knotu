@@ -6,7 +6,7 @@ import type { AgentNode, Channel, Cli, Condition, Edge, Field, FieldMap, Graph, 
 
 export type PlanningScope = 'read-only' | 'worktree' | 'result-branch' | 'current-branch';
 export type PlanningRole = { id: string; cli: Cli; permission: Exclude<Permission, 'full'> };
-export type PlanAuthorization = { scope: PlanningScope; roles: readonly PlanningRole[] };
+export type PlanAuthorization = { scope: PlanningScope; roles: readonly PlanningRole[]; teamWriter?: string };
 export type CompilePlanEnv = {
   enabledClis: readonly Cli[];
   providerProfiles: readonly { id: string; kind: string }[];
@@ -33,6 +33,9 @@ export function assertPlanPermissions(graph: Graph, env: CompilePlanEnv) {
     if (node.providerProfile && !env.providerProfiles.some(profile => profile.id === node.providerProfile && profile.kind === providerKind))
       throw Error(node.name+'：提供方配置不存在或与节点 CLI 不匹配。');
     if (node.workspace === 'worktree' && !env.gitWorkspace) throw Error(node.name+'：隔离工作区需要有提交的 Git 仓库。');
+    if(node.team?.permissionCeiling==='workspace-write'&&
+      (!env.gitWorkspace||env.authorization?.scope!=='result-branch'||env.authorization.teamWriter!==node.id))
+      throw Error(node.name+'：可写动态团队需要单独确认写入和结果分支发布。');
     if (permission === 'read-only') continue;
     const { scope, roles } = env.authorization ?? { scope: 'read-only', roles: [] };
     const role = roles.find(item => item.id === node.id);

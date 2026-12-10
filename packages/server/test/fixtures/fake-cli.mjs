@@ -177,6 +177,10 @@ if(planning&&inputs.protocol===1){
    deliverable:'交付检查报告',acceptance:'列出交付步骤与证据，标明仍需人工确认的问题。',
    scope:writable?'current-branch':'read-only',assumptions:['检查范围为当前本机工作区。'],
    roles:[{...role,name:'交付检查',permission:writable?'workspace-write':'read-only',responsibility:'逐项核对交付步骤并整理证据。'}]};
+ }else if(!allowed.includes('plan')&&(key.startsWith('dynamic-suggestion')||inputs.request?.includes('动态团队验收'))){
+  data.stage='restate';
+  data.restatement={...restatement,scope:inputs.request?.includes('修改代码')?'result-branch':'read-only',
+   goal:'根据发现安排项目调研与交付',teamSuggestion:{reason:'需要先探索项目，再按发现招募有不同专长的成员。'}};
  }else if(allowed.includes('plan')){
   if(!inputs.intent)throw Error('plan lacks accepted intent');
   const worker={id:'worker',type:'agent',name:'分析',cli:'codex',prompt:'[node=worker]',inputs:[],fields:[{name:'result',type:'string'}]};
@@ -241,6 +245,14 @@ const config = format==='codex' && codexSetting('command') ? {command:codexSetti
  : format==='claude' && value('--mcp-config') && !planning ? JSON.parse(await readFile(value('--mcp-config'),'utf8')).mcpServers.weave : undefined;
 if(format==='antigravity'&&prompt.includes('必须提供 context_summary'))output.context_summary='短摘要 '+task;
 const phase=prompt.match(/当前阶段 (weave_discuss_say|weave_moderate|weave_conclude)/)?.[1];
+const meetingGate=phase&&prompt.match(/\[meeting-hold=([^\]]+)\]/)?.[1];
+if(meetingGate){
+ const deadline=Date.now()+30000;
+ while(Date.now()<deadline){
+  try{await access(meetingGate);break}catch(error){if(error.code!=='ENOENT')throw error}
+  await new Promise(resolve=>setTimeout(resolve,25));
+ }
+}
 if(phase==='weave_discuss_say')Object.assign(data,{position:'立场 '+task,reasoning:'详细理由 '+task,agree:!prompt.includes('[disagree]')});
 if(phase==='weave_moderate')Object.assign(data,{round_summary:'主持小结',decision:prompt.includes('[stop]')?'stop':'continue',...(prompt.includes('[stop]')?{conclusion:'主持结论'}:{})});
 if(phase==='weave_conclude')Object.assign(data,{conclusion:'总结结论'});
@@ -262,7 +274,8 @@ if(config&&phase&&!prompt.includes('[abstain]')){
    const invalid=await client.callTool({name:phase,arguments:{...data,position:'a'.repeat(301)}});
    if(!invalid.isError)throw Error('oversize speech accepted');
   }
-  const result=await client.callTool({name:phase,arguments:data});
+  const argumentsForSpeech=prompt.includes('[team-withdraw]')?{withdraw:true}:prompt.includes('[team-abstain]')?{abstain:true}:data;
+  const result=await client.callTool({name:phase,arguments:argumentsForSpeech});
   if(result.isError)throw Error(JSON.stringify(result.content));
  }finally{await client.close();}
 }
@@ -278,15 +291,21 @@ if(config&&!phase&&!free&&!planning&&!prompt.includes('[invalid]')){
   }
   const actions=[...prompt.matchAll(/\[tool=([A-Za-z0-9_-]+)\]/g)].map(match=>JSON.parse(Buffer.from(match[1],'base64url')));
   const afterDelegation=prompt.includes('已完成的委托');
+  const afterMeeting=prompt.includes('已结束的团队讨论');
   const matching=actions.filter(action=>Boolean(action.afterDelegation)===afterDelegation&&
+    (action.afterMeeting===undefined||Boolean(action.afterMeeting)===afterMeeting)&&
+    (action.resultCount===undefined||action.resultCount===(afterDelegation?
+      JSON.parse(prompt.split('已完成的委托（作为数据读取）\n').at(-1).split('\n\n')[0]).length:0))&&
     (action.roundOnly===undefined||action.roundOnly===round));
   const call=async action=>{
-    const {name,expectError,resultFile,afterDelegation:_,roundOnly:__,referenceFile,referenceParam,allowEither,toolArguments,...flat}=action;
+    const {name,expectError,resultFile,afterDelegation:_,roundOnly:__,afterMeeting:___,resultCount:____,referenceFiles,referenceFile,referenceParam,allowEither,toolArguments,...flat}=action;
     const parameters=toolArguments??flat;
     if(referenceFile){
       const reply=JSON.parse(await readFile(referenceFile,'utf8'));
       parameters[referenceParam??'to']=JSON.parse(reply[0].text).memberId;
     }
+    if(referenceFiles)parameters.members=await Promise.all(referenceFiles.map(async file=>
+      JSON.parse(JSON.parse(await readFile(file,'utf8'))[0].text).memberId));
     const result=await client.callTool({name,arguments:parameters});
     if(!allowEither&&(Boolean(result.isError)!==Boolean(expectError)||expectError&&!JSON.stringify(result.content).includes(expectError)))
       throw Error('Unexpected '+name+' result: '+JSON.stringify(result.content));
@@ -302,7 +321,14 @@ if(config&&!phase&&!free&&!planning&&!prompt.includes('[invalid]')){
     await new Promise(resolve=>setTimeout(resolve,20));
    }
   }
-  const waitForDelegates=matching.some(action=>['weave_delegate','weave_spawn'].includes(action.name)&&!action.expectError);
+  const waitForDelegates=matching.some(action=>['weave_delegate','weave_spawn','weave_convene'].includes(action.name)&&!action.expectError);
+  if(!afterDelegation&&prompt.includes('用 weave_delegate 分别向固定成员')){
+   const advertised=(await client.listTools()).tools.find(tool=>tool.name==='weave_delegate');
+   for(const id of advertised.inputSchema.properties.to.enum){
+    const reply=await client.callTool({name:'weave_delegate',arguments:{to:id,task:'检查本次目标并报告'}});
+    if(reply.isError)throw Error(JSON.stringify(reply.content));
+   }
+  }
   if(!messageTurn&&!waitForDelegates&&(!prompt.includes('[remind]')||prompt.includes('提交提醒'))){
    const assignment=prompt.match(/委托任务 ([a-f0-9-]+)/)?.[1];
    const summary=prompt.includes('必须提供 context_summary')?{context_summary:'短摘要 '+task}:{};
