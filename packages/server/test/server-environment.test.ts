@@ -1,7 +1,7 @@
 import { isLoopbackHost } from '../src/providers.js';
 import { runInNewContext } from 'node:vm';
 import { readFile, unlink } from 'node:fs/promises';
-import { git, head } from '../src/worktrees.js';
+import { git, head } from './git-fixture.js';
 import { writeFile } from 'node:fs/promises';
 import { createServer, request } from 'node:http';
 import { delimiter, join } from 'node:path';

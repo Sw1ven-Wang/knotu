@@ -374,7 +374,7 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
         stdin.on('error', () => {});
         try {
           if (child.pid && options.onProcess) {
-            identity = identifyProcess(child.pid);
+            identity = await identifyProcess(child.pid);
             options.onProcess(identity);
           }
           if (gated && !signal.aborted && child.connected) child.send('start', error => { if (error) stop(error); });

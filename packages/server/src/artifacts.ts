@@ -10,7 +10,7 @@ import type { DispatchRow, RunRow } from './store.js';
 type Artifact = Data & {id:string; kind:'git-commit'|'file'; sha:string};
 type Release = {sha:string; branch:string; merged_sha:string|null};
 const identity = (name: string) => ['-c','user.name=Weave Agent ('+name.replace(/[\x00-\x1f<>]/g,' ').slice(0,100)+')','-c','user.email=weave@localhost'];
-export const conflictFiles = (path:string) => git(path,['diff','--name-only','--diff-filter=U','-z']).split('\0').filter(Boolean);
+export const conflictFiles = async (path:string) => (await git(path,['diff','--name-only','--diff-filter=U','-z'])).split('\0').filter(Boolean);
 const changes = (path:string) => git(path,['status','--porcelain=v1','--untracked-files=all','--ignore-submodules=all']);
 const policy = ['-c','merge.ff=false','-c','merge.gpgSign=false'];
 
@@ -40,15 +40,15 @@ export class Artifacts {
     visit(value,0);
     return [...result.values()];
   }
-  private commitRef(row:RunRow,node:string,dispatch:string|null,cwd:string,parent:string):Artifact {
-    const sha=head(cwd);
-    const tree=git(cwd,['rev-parse','HEAD^{tree}']).trim();
+  private async commitRef(row:RunRow,node:string,dispatch:string|null,cwd:string,parent:string):Promise<Artifact> {
+    const sha=await head(cwd);
+    const tree=(await git(cwd,['rev-parse','HEAD^{tree}'])).trim();
     const artifact=this.record(row.id,node,dispatch,{kind:'git-commit',sha,tree,parent});
-    git(this.trees.workspace,['update-ref','refs/weave/artifacts/'+artifact.id,sha,'0'.repeat(sha.length)]);
-    const checkout=git(cwd,['rev-parse','--show-toplevel']).trim();
+    await git(this.trees.workspace,['update-ref','refs/weave/artifacts/'+artifact.id,sha,'0'.repeat(sha.length)]);
+    const checkout=(await git(cwd,['rev-parse','--show-toplevel'])).trim();
     const ref=this.store.db.prepare('SELECT branch FROM worktrees WHERE path=?').get(checkout)?.branch;
     if(typeof ref==='string'&&ref.startsWith('refs/weave/runs/'+row.id+'/'))
-      git(this.trees.workspace,['update-ref',ref,sha]);
+      await git(this.trees.workspace,['update-ref',ref,sha]);
     return artifact;
   }
   private file(row:RunRow,dispatch:DispatchRow,cwd:string,path:string):Artifact {
@@ -74,7 +74,7 @@ export class Artifacts {
     }finally{rmSync(temporary,{force:true});}
     return this.record(row.id,dispatch.node_key,dispatch.id,{kind:'file',sha,path:rel,bytes:content.length});
   }
-  capture(row:RunRow,dispatch:DispatchRow,node:AgentNode,cwd:string,output:Data,initialHead:string|null):Data {
+  async capture(row:RunRow,dispatch:DispatchRow,node:AgentNode,cwd:string,output:Data,initialHead:string|null):Promise<Data> {
     const stream=node.delivery==='stream'&&dispatch.turn_kind==='workflow';
     const fields={...(stream?output.item as Data:output)};
     const declared=schema(node).filter(field=>field.type==='artifact');
@@ -90,61 +90,60 @@ export class Artifacts {
     }
     let snapshot:Artifact|null=null;
     if(initialHead&&node.workspace==='worktree'&&node.permission!=='read-only'){
-      git(cwd,['add','-A','--',':/']);
-      const staged=git(cwd,['diff','--cached','--raw','--no-renames','--ignore-submodules=none','-z']);
-      const committed=git(cwd,['diff','--raw','--no-renames','--ignore-submodules=none','-z',initialHead,'HEAD','--']);
+      await git(cwd,['add','-A','--',':/']);
+      const staged=await git(cwd,['diff','--cached','--raw','--no-renames','--ignore-submodules=none','-z']);
+      const committed=await git(cwd,['diff','--raw','--no-renames','--ignore-submodules=none','-z',initialHead,'HEAD','--']);
       if([staged,committed].some(raw=>raw.split('\0').some((part,index)=>index%2===0&&/^:(?:160000 [0-7]+|[0-7]+ 160000) /.test(part))))
         throw Error('产物包含 Git 子模块或嵌套仓库变更，拒绝快照。');
-      if(staged)git(cwd,[...identity(node.name),'commit','-m','Weave run '+row.id+' node '+node.id+' dispatch '+dispatch.id]);
-      if(head(cwd)!==initialHead)snapshot=this.commitRef(row,node.id,dispatch.id,cwd,initialHead);
+      if(staged)await git(cwd,[...identity(node.name),'commit','-m','Weave run '+row.id+' node '+node.id+' dispatch '+dispatch.id]);
+      if(await head(cwd)!==initialHead)snapshot=await this.commitRef(row,node.id,dispatch.id,cwd,initialHead);
     }
     for(const field of declared)fields[field.name]=incoming.get(field.name)??snapshot;
     if(initialHead&&node.workspace==='worktree')this.store.log(row.id,[{title:'产物快照',nodeId:node.id,
       output:snapshot?JSON.stringify(snapshot):'本回合没有 Git 改动。'}]);
     return stream?{...output,item:fields}:fields;
   }
-  diff(row:RunRow,sha:string,stat=false){
+  async diff(row:RunRow,sha:string,stat=false){
     if(!row.base_sha)throw new HttpError(409,'运行没有 Git 基准。');
     const args=['diff','--no-ext-diff','--no-textconv',stat?'--stat':'--patch',row.base_sha,sha,'--'];
     try {
-      const content=git(this.trees.workspace,args,1024*1024);
+      const content=await git(this.trees.workspace,args,1024*1024);
       return content.length>24000?content.slice(0,24000)+'\n…（已截断）':content;
     }catch(error){
-      if((error as NodeJS.ErrnoException).code==='ENOBUFS')return '差异超过显示上限。';
+      if(['ENOBUFS','ERR_CHILD_PROCESS_STDIO_MAXBUFFER'].includes((error as NodeJS.ErrnoException).code??''))return '差异超过显示上限。';
       throw error;
     }
   }
-  mergeArtifacts(row:RunRow,node:{id:string;name:string},cwd:string,refs:Artifact[],finish=false){
+  async mergeArtifacts(row:RunRow,node:{id:string;name:string},cwd:string,refs:Artifact[],finish=false){
     const base=refs[0].sha;
     if(finish){
-      if(conflictFiles(cwd).length)throw new HttpError(409,'仍有未解决的冲突，请暂存解决后的文件。');
-      try{git(cwd,['rev-parse','--verify','MERGE_HEAD']);}
+      if((await conflictFiles(cwd)).length)throw new HttpError(409,'仍有未解决的冲突，请暂存解决后的文件。');
+      try{await git(cwd,['rev-parse','--verify','MERGE_HEAD']);}
       catch{
         // A resolver may already have committed the merge.
-        for(const ref of refs)git(cwd,['merge-base','--is-ancestor',ref.sha,'HEAD']);
-        if(changes(cwd))throw new HttpError(409,'请先提交解决冲突后的改动。');
+        for(const ref of refs)await git(cwd,['merge-base','--is-ancestor',ref.sha,'HEAD']);
+        if(await changes(cwd))throw new HttpError(409,'请先提交解决冲突后的改动。');
         return this.commitRef(row,node.id,null,cwd,base);
       }
-      git(cwd,[...identity(node.name),'commit','--no-edit']);
+      await git(cwd,[...identity(node.name),'commit','--no-edit']);
     }
-    const remaining=refs.filter(ref=>{
-      try{git(cwd,['merge-base','--is-ancestor',ref.sha,'HEAD']);return false;}catch{return true;}
-    });
-    for(const ref of remaining){
-      try{git(cwd,[...identity(node.name),...policy,'merge','--no-edit',ref.sha]);}
-      catch(error){if(conflictFiles(cwd).length)return null;throw error;}
+    for(const ref of refs){
+      try{await git(cwd,['merge-base','--is-ancestor',ref.sha,'HEAD']);continue;}
+      catch{ /* The merge handles invalid or unrelated references. */ }
+      try{await git(cwd,[...identity(node.name),...policy,'merge','--no-edit',ref.sha]);}
+      catch(error){if((await conflictFiles(cwd)).length)return null;throw error;}
     }
     return this.commitRef(row,node.id,null,cwd,base);
   }
-  release(row:RunRow,sha:string) {
+  async release(row:RunRow,sha:string) {
     const current=this.releaseView(row.id);
     if(current?.sha===sha)return;
     if(current)throw new HttpError(409,'此运行已发布不同版本的产物。');
     const branch='weave/result/'+shortRun(row.id);
     const zero='0'.repeat(sha.length);
-    try{git(this.trees.workspace,['update-ref','refs/heads/'+branch,sha,zero]);}
+    try{await git(this.trees.workspace,['update-ref','refs/heads/'+branch,sha,zero]);}
     catch{
-      if(git(this.trees.workspace,['rev-parse','--verify','refs/heads/'+branch]).trim()!==sha)
+      if((await git(this.trees.workspace,['rev-parse','--verify','refs/heads/'+branch])).trim()!==sha)
         throw new HttpError(409,'结果分支已指向其他提交。');
     }
     this.store.db.prepare('INSERT INTO releases(run_id,sha,branch) VALUES(?,?,?)').run(row.id,sha,branch);
@@ -152,33 +151,33 @@ export class Artifacts {
   releaseView(id:string){
     return this.store.db.prepare('SELECT sha,branch,merged_sha FROM releases WHERE run_id=?').get(id) as Release|undefined;
   }
-  mergeRelease(row:RunRow,mode:unknown){
+  async mergeRelease(row:RunRow,mode:unknown){
     const release=this.releaseView(row.id), cwd=this.trees.workspace;
     if(row.status!=='done'||!release)throw new HttpError(409,'没有已完成的发布。');
     if(mode!=='ff'&&mode!=='merge')throw new HttpError(400,'请选择快进或合并提交。');
-    try{git(cwd,['symbolic-ref','--quiet','HEAD']);}catch{throw new HttpError(409,'请先切到要合并的分支。');}
-    if(changes(cwd))throw new HttpError(409,'当前工作区有改动，请先提交或暂存。');
+    try{await git(cwd,['symbolic-ref','--quiet','HEAD']);}catch{throw new HttpError(409,'请先切到要合并的分支。');}
+    if(await changes(cwd))throw new HttpError(409,'当前工作区有改动，请先提交或暂存。');
     for (const marker of ['MERGE_HEAD','CHERRY_PICK_HEAD','REVERT_HEAD','REBASE_HEAD']){
       let inProgress=true;
-      try{git(cwd,['rev-parse','--verify',marker]);}catch{inProgress=false;}
+      try{await git(cwd,['rev-parse','--verify',marker]);}catch{inProgress=false;}
       if(inProgress)throw new HttpError(409,'当前分支有未完成的 Git 操作。');
     }
     if(mode==='merge'){
       for(const key of ['user.name','user.email']){
         try{
-          if(!git(cwd,['config','--get',key]).trim())throw Error('empty');
+          if(!(await git(cwd,['config','--get',key])).trim())throw Error('empty');
         }catch{throw new HttpError(409,'请先配置 Git '+key+'，以便使用你的身份创建合并提交。');}
       }
     }
-    try{git(cwd,['merge',mode==='ff'?'--ff-only':'--no-ff','--no-edit',release.sha]);}
+    try{await git(cwd,['merge',mode==='ff'?'--ff-only':'--no-ff','--no-edit',release.sha]);}
     catch(error){
       let merging=true;
-      try{git(cwd,['rev-parse','--verify','MERGE_HEAD']);}catch{merging=false;}
-      if(merging)git(cwd,['merge','--abort']);
+      try{await git(cwd,['rev-parse','--verify','MERGE_HEAD']);}catch{merging=false;}
+      if(merging)await git(cwd,['merge','--abort']);
       const detail=(error as {stderr?:string}).stderr?.trim().slice(0,1500);
       throw new HttpError(409,'无法合并结果。'+(detail?' '+detail:''));
     }
-    const sha=head(cwd);
+    const sha=await head(cwd);
     this.store.db.prepare('UPDATE releases SET merged_sha=? WHERE run_id=?').run(sha,row.id);
     return {sha};
   }

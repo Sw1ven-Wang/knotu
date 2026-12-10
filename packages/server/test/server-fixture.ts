@@ -1,4 +1,4 @@
-import { git, head } from '../src/worktrees.js';
+import { git, head } from './git-fixture.js';
 import { once } from 'node:events';
 import { writeFile, mkdtemp, rm } from 'node:fs/promises';
 import { request } from 'node:http';

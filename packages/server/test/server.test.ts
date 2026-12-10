@@ -230,7 +230,7 @@ test.skipIf(process.platform !== 'linux')('stops a recorded orphan before allowi
   const store = new Store(database);
   const orphan = spawn(process.execPath, ['-e','setTimeout(()=>{},30000)'], {detached:true,stdio:'ignore'});
   try {
-    const identity = identifyProcess(orphan.pid!);
+    const identity = await identifyProcess(orphan.pid!);
     const gone = once(orphan,'exit');
     // Model the on-disk state after the server dies and the child stays alive.
     store.db.prepare("UPDATE runs SET status='running' WHERE id=?").run(run.id);

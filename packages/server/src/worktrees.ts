@@ -1,4 +1,5 @@
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -45,26 +46,41 @@ export function gitEnvironment(base=process.env){
   return Object.assign(env,{GIT_TERMINAL_PROMPT:'0',GIT_EDITOR:'true',GIT_NO_REPLACE_OBJECTS:'1',LC_ALL:'C'});
 }
 
-export function git(cwd: string, args: string[], limit = 4 * 1024 * 1024) {
-  return execFileSync('git',gitArgs(cwd,args),{
-    cwd,env:gitEnvironment(),encoding:'utf8',stdio:['ignore','pipe','pipe'],maxBuffer:limit,timeout:30000,windowsHide:true,
+const execGit=promisify(execFile);
+export async function git(cwd: string, args: string[], limit = 4 * 1024 * 1024) {
+  const {stdout}=await execGit('git',gitArgs(cwd,args),{
+    cwd,env:gitEnvironment(),encoding:'utf8',maxBuffer:limit,timeout:30000,windowsHide:true,
   });
+  return stdout;
 }
 
-export const head = (path: string) => git(path,['rev-parse','--verify','HEAD^{commit}']).trim();
-const clean = (path: string) => !git(path,['status','--porcelain=v1','--untracked-files=all','--ignore-submodules=all']);
+export const head = async (path: string) => (await git(path,['rev-parse','--verify','HEAD^{commit}'])).trim();
+const clean = async (path: string) => !(await git(path,['status','--porcelain=v1','--untracked-files=all','--ignore-submodules=all']));
+
 type Tree = {path:string; run_id:string; base:string; persistent:number; branch:string; gitdir:string|null; marker:string|null};
 export class Worktrees {
-  constructor(private store: Store, readonly workspace: string, readonly root: string) {
+  private readonly locks=new Map<string,Promise<unknown>>();
+
+  constructor(private store: Store, readonly workspace: string, readonly root: string) {}
+
+  async withPath<T>(path:string,operation:()=>Promise<T>):Promise<T>{
+    const previous=this.locks.get(path);
+    const next=(previous??Promise.resolve()).catch(()=>{}).then(operation);
+    this.locks.set(path,next);
+    try{return await next;}
+    finally{if(this.locks.get(path)===next)this.locks.delete(path);}
+  }
+
+  async recover() {
     for(const row of this.store.db.prepare('SELECT * FROM worktrees').all() as Tree[]){
       registrations.set(row.path,{root:row.path,gitdir:row.gitdir,marker:row.marker});
       if(!row.gitdir&&existsSync(row.path)){
-        try{this.register(row.path);}catch{ /* Legacy worktree must prove its registration before use. */ }
+        try{await this.register(row.path);}catch{ /* Legacy worktree must prove its registration before use. */ }
       }
     }
   }
-  private register(path:string) {
-    const common=git(this.workspace,['rev-parse','--path-format=absolute','--git-common-dir']).trim();
+  private async register(path:string) {
+    const common=(await git(this.workspace,['rev-parse','--path-format=absolute','--git-common-dir'])).trim();
     const registry=join(common,'worktrees'), markerPath=join(path,'.git');
     for(const item of readdirSync(registry,{withFileTypes:true})){
       if(!item.isDirectory())continue;
@@ -79,16 +95,17 @@ export class Worktrees {
     }
     throw new HttpError(409,'找不到隔离工作区的 Git 登记：'+path);
   }
-  baseline(): string | null {
-    try {return head(this.workspace);} catch {return null;}
+  async baseline(): Promise<string | null> {
+    try {return await head(this.workspace);} catch {return null;}
   }
-  private repoRoot() {
-    return git(this.workspace,['rev-parse','--show-toplevel']).trim();
+  private async repoRoot() {
+    return (await git(this.workspace,['rev-parse','--show-toplevel'])).trim();
   }
-  cwd(path:string, create=false) {
-    const subdir=relative(this.repoRoot(),this.workspace);
+  async cwd(path:string, create=false) {
+    const root=await this.repoRoot();
+    const subdir=relative(root,this.workspace);
     if(!subdir)return path;
-    if(!inside(this.repoRoot(),this.workspace))throw new HttpError(409,'无法映射项目子目录。');
+    if(!inside(root,this.workspace))throw new HttpError(409,'无法映射项目子目录。');
     const cwd=join(path,subdir);
     if(create){
       checkedWorktree(path);
@@ -110,9 +127,9 @@ export class Worktrees {
   private tree(path: string) {
     return this.store.db.prepare('SELECT * FROM worktrees WHERE path=?').get(path) as Tree|undefined;
   }
-  dirtyPersistent(row: Pick<RunRow,'id'|'workflow_id'>, node: AgentNode): boolean {
+  async dirtyPersistent(row: Pick<RunRow,'id'|'workflow_id'>, node: AgentNode): Promise<boolean> {
     const path=this.pathFor(row,node);
-    return existsSync(path) && !clean(path);
+    return existsSync(path) && !(await clean(path));
   }
   assertPersistentAvailable(row:Pick<RunRow,'id'|'workflow_id'>, node:Pick<AgentNode,'id'|'name'|'sessionPolicy'>) {
     if(node.sessionPolicy!=='persistent')return;
@@ -126,14 +143,18 @@ export class Worktrees {
     if(owner)throw new HttpError(409,node.name+' 的跨运行隔离工作区正在使用，请先完成运行 '+owner.id+'。');
   }
 
-  private createRef(name:string,base:string) {
-    try{git(this.workspace,['update-ref',name,base,'0'.repeat(base.length)]);}
+  private async createRef(name:string,base:string) {
+    try{await git(this.workspace,['update-ref',name,base,'0'.repeat(base.length)]);}
     catch{throw new HttpError(409,'无法新建隔离引用（同名引用可能已存在）：'+name);}
   }
   use(row: RunRow, node: Pick<AgentNode,'id'|'name'|'sessionPolicy'>, base: string) {
+    const path=this.pathFor(row,node);
+    return this.withPath(path,()=>this.prepare(row,node,base,path));
+  }
+  private async prepare(row:RunRow,node:Pick<AgentNode,'id'|'name'|'sessionPolicy'>,base:string,path:string){
     this.assertPersistentAvailable(row,node);
-    const path=this.pathFor(row,node), persistent=node.sessionPolicy==='persistent';
-    const repo=this.repoRoot();
+    const persistent=node.sessionPolicy==='persistent';
+    const repo=await this.repoRoot();
     const rel=relative(repo,path);
     if(!rel || (!rel.startsWith('..'+sep) && rel!=='..' && !isAbsolute(rel)))
       throw new HttpError(422,'Weave 状态目录必须在 Git 工作区之外。');
@@ -141,26 +162,26 @@ export class Worktrees {
     const previous=this.tree(path);
     if(previous?.run_id===row.id && previous.base===base && existsSync(path)) {checkedWorktree(path);return path;}
     if(previous && existsSync(path)) {
-      if(!clean(path))throw new HttpError(409,'隔离工作区有未提交改动，请先处理：'+path);
+      if(!(await clean(path)))throw new HttpError(409,'隔离工作区有未提交改动，请先处理：'+path);
       const create=previous.branch!==branch;
-      if(create)this.createRef(branch,base);
-      try{git(path,['checkout','--detach',base]);}
+      if(create)await this.createRef(branch,base);
+      try{await git(path,['checkout','--detach',base]);}
       catch(error){
-        if(create)git(this.workspace,['update-ref','-d',branch,base]);
+        if(create)await git(this.workspace,['update-ref','-d',branch,base]);
         throw error;
       }
     }else{
       mkdirSync(this.root,{recursive:true,mode:0o700});
       if(existsSync(path))throw new HttpError(409,'隔离工作区路径已被占用。');
       // Record ownership before invoking Git so recovery can remove an incomplete worktree.
-      this.createRef(branch,base);
+      await this.createRef(branch,base);
       this.store.db.prepare('INSERT OR REPLACE INTO worktrees(path,run_id,base,persistent,branch) VALUES(?,?,?,?,?)').run(path,row.id,base,Number(persistent),branch);
-      try{git(this.workspace,['worktree','add','--detach',path,base]);}
+      try{await git(this.workspace,['worktree','add','--detach',path,base]);}
       catch(error){
-        git(this.workspace,['update-ref','-d',branch,base]);
+        await git(this.workspace,['update-ref','-d',branch,base]);
         throw error;
       }
-      this.register(path);
+      await this.register(path);
     }
     this.store.db.prepare('UPDATE worktrees SET run_id=?,base=?,branch=? WHERE path=?').run(row.id,base,branch,path);
     return path;
@@ -177,40 +198,41 @@ export class Worktrees {
       "AND (s.cwd=w.path OR instr(s.cwd,w.path||?)=1) AND d.ended_at>=?)"
     ).all(sep,cutoff) as Tree[];
   }
-  private owns(row:Tree) {
+  private async owns(row:Tree) {
     if(row.path===this.root||!inside(this.root,row.path)||!row.gitdir||!row.marker)return false;
-    const common=git(this.workspace,['rev-parse','--path-format=absolute','--git-common-dir']).trim();
+    const common=(await git(this.workspace,['rev-parse','--path-format=absolute','--git-common-dir'])).trim();
     const registry=join(common,'worktrees');
     return dirname(row.gitdir)===registry&&realpathSync(row.gitdir)===row.gitdir&&
       readFileSync(join(row.gitdir,'gitdir'),'utf8').trim()===join(row.path,'.git')&&
       (checkedWorktree(row.path).length>0);
   }
   pendingCleanup(){return this.completedTrees().map(row=>row.path);}
-  private removeCompleted(row:Tree) {
+  private async removeCompleted(row:Tree) {
     if(row.path===this.root||!inside(this.root,row.path))
       throw new HttpError(409,'路径不在 Weave 登记的工作区根目录中。');
     if(existsSync(row.path)){
       let owned=false;
-      try{owned=this.owns(row);}catch{ /* No authority to remove this path. */ }
+      try{owned=await this.owns(row);}catch{ /* No authority to remove this path. */ }
       if(!owned)throw new HttpError(409,'无法验证 Git 工作区登记。');
-      if(!clean(row.path))throw new HttpError(409,'工作区包含未提交改动。');
+      if(!(await clean(row.path)))throw new HttpError(409,'工作区包含未提交改动。');
     }else if(row.gitdir&&existsSync(row.gitdir)){
       throw new HttpError(409,'工作区目录已不存在，Git 登记仍在。');
     }
-    try {git(this.workspace,['worktree','remove',row.path]);}
-    catch (error) {if(existsSync(row.path) || git(this.workspace,['worktree','list','--porcelain']).includes('worktree '+row.path)) throw error;}
+    try {await git(this.workspace,['worktree','remove',row.path]);}
+    catch (error) {if(existsSync(row.path) || (await git(this.workspace,['worktree','list','--porcelain'])).includes('worktree '+row.path)) throw error;}
     this.store.db.prepare('DELETE FROM worktrees WHERE path=?').run(row.path);
     registrations.delete(row.path);
   }
-  cleanupOne(path:string){
+  cleanupOne(path:string){return this.withPath(path,()=>this.cleanPath(path));}
+  private async cleanPath(path:string){
     const row=this.completedTrees().find(row=>row.path===path);
     if(!row)throw new HttpError(409,'此工作区已回收或仍被派发引用。');
-    this.removeCompleted(row);
+    await this.removeCompleted(row);
   }
-  cleanup() {
+  async cleanup() {
     let removed=0;
     for(const row of this.completedTrees()) {
-      try{this.removeCompleted(row);removed++;}
+      try{await this.cleanupOne(row.path);removed++;}
       catch{ /* Keep the record for recovery or inspection. */ }
     }
     return removed;

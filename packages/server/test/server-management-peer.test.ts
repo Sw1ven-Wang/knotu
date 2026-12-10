@@ -14,7 +14,7 @@ test.skipIf(process.platform!=='linux')('rejects normal management requests from
   const closed=once(client,'exit');
   await once(client,'spawn');
   try{
-    const identity=identifyProcess(client.pid!);
+    const identity=await identifyProcess(client.pid!);
     app.store.db.prepare("INSERT INTO environment_deep(cli,result,process_json) VALUES('codex','{}',?)").run(JSON.stringify(identity));
     const response=once(client,'message');
     client.send({url:app.url,token:app.token});

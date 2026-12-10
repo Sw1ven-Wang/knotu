@@ -1,4 +1,5 @@
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { readFileSync, readdirSync, readlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
@@ -16,12 +17,14 @@ function proc(pid: number) {
   }
 }
 const windowsExe = (relative: string) => join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', relative);
-function windowsBirth(pid: number): string {
-  return execFileSync(windowsExe('WindowsPowerShell/v1.0/powershell.exe'), ['-NoProfile', '-NonInteractive', '-Command',
+const exec=promisify(execFile);
+async function windowsBirth(pid: number): Promise<string> {
+  const {stdout}=await exec(windowsExe('WindowsPowerShell/v1.0/powershell.exe'), ['-NoProfile', '-NonInteractive', '-Command',
     '$p=Get-CimInstance Win32_Process -Filter "ProcessId=' + pid + '"; if($p){$p.CreationDate.ToUniversalTime().Ticks}'],
-  { encoding: 'utf8', windowsHide: true, timeout: 3500 }).trim();
+  { encoding: 'utf8', windowsHide: true, timeout: 3500 });
+  return stdout.trim();
 }
-export function identifyProcess(pid: number): ProcessIdentity {
+export async function identifyProcess(pid: number): Promise<ProcessIdentity> {
   const base = { pid, platform: process.platform, startedAt: new Date().toISOString() };
   if (process.platform === 'linux') {
     const leader = proc(pid);
@@ -29,7 +32,7 @@ export function identifyProcess(pid: number): ProcessIdentity {
     return { ...base, pgid: pid, birth: linuxBoot() + ':' + leader.start };
   }
   if (process.platform === 'win32') {
-    const birth = windowsBirth(pid);
+    const birth = await windowsBirth(pid);
     if (!birth) throw Error('无法确认 CLI 进程启动时间。');
     return { ...base, pgid: null, birth };
   }
@@ -66,10 +69,10 @@ export async function stopRecordedProcess(identity: ProcessIdentity, rootExited 
       return !linuxSessionGroups(identity).size;
     }
     if (process.platform === 'win32') {
-      const birth = windowsBirth(identity.pid);
+      const birth = await windowsBirth(identity.pid);
       if (!birth || birth !== identity.birth) return false; // The UI requests operator confirmation when the root cannot be identified.
-      execFileSync(windowsExe('taskkill.exe'), ['/PID', String(identity.pid), '/T', '/F'], { windowsHide: true, timeout: 6000 });
-      return windowsBirth(identity.pid) !== identity.birth;
+      await exec(windowsExe('taskkill.exe'), ['/PID', String(identity.pid), '/T', '/F'], { windowsHide: true, timeout: 6000 });
+      return await windowsBirth(identity.pid) !== identity.birth;
     }
     return rootExited;
   } catch { return false; }

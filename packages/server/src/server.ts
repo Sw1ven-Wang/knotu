@@ -121,7 +121,7 @@ export async function startServer(options: ServerOptions) {
   async function api(request: IncomingMessage, response: ServerResponse, pathname: string) {
     const method = request.method, [, , resource, id, action, child, extra] = pathname.split('/');
     if (extra !== undefined) throw new HttpError(404, 'API 不存在。');
-    if (resource === 'status' && !id && method === 'GET') return send(response, 200, { workspace, gitWorkspace:Boolean(engine.worktrees.baseline()), tools: await engine.detected(), enabledClis:engine.clis.enabled, plannerVersion: 1, maxCli, turnPeerVerified:process.platform==='linux', capabilities: engine.capabilities() });
+    if (resource === 'status' && !id && method === 'GET') return send(response, 200, { workspace, gitWorkspace:Boolean(await engine.worktrees.baseline()), tools: await engine.detected(), enabledClis:engine.clis.enabled, plannerVersion: 1, maxCli, turnPeerVerified:process.platform==='linux', capabilities: engine.capabilities() });
     const query=new URL(request.url??'/', 'http://127.0.0.1').searchParams;
     if(resource==='settings'&&id==='clis'&&!action){
       if(method==='PUT'){
@@ -212,13 +212,13 @@ export async function startServer(options: ServerOptions) {
           const row = store.workflow(id), graph = graphFrom({ ...JSON.parse(row.graph_json), name: data.name });
           return send(response, 200, store.saveWorkflow(graph, id, false, version(data.versionId)));
         }
-        if (method === 'DELETE') { store.remove(id); engine.worktrees.cleanup(); return send(response, 200, { id }); }
+        if (method === 'DELETE') { engine.removeWorkflow(id); return send(response, 200, { id }); }
       }
       if(id&&action==='collect-history'&&!child&&method==='POST'){
         const data=await body(request);
         if(typeof data.includeResults!=='boolean')throw new HttpError(400,'请指定是否删除结果分支。');
-        if(!engine.worktrees.baseline())throw new HttpError(409,'历史 Git 引用清理需要 Git 项目。');
-        return send(response,200,collectHistory(store,workspace,id,data.includeResults));
+        if(!(await engine.worktrees.baseline()))throw new HttpError(409,'历史 Git 引用清理需要 Git 项目。');
+        return send(response,200,await engine.worktrees.withPath(workspace,()=>collectHistory(store,workspace,id,data.includeResults as boolean)));
       }
       if(id&&action==='preflight'&&!child&&method==='POST'){
         return send(response,200,await remedies.preflight(id,query.get('refresh')==='1'));
@@ -233,26 +233,26 @@ export async function startServer(options: ServerOptions) {
             if(check.blocked)return send(response,422,{error:'运行前检查发现阻止启动的问题。',...check});
             if(store.workflow(id).version_id!==versionId)throw new HttpError(409,'画布已更新，请重新执行运行前检查。');
           }
-          return send(response,201,engine.start(id));
+          return send(response,201,await engine.start(id,query.get('preflight')??undefined));
         }
       }
     }
     if (resource === 'runs' && id) {
-      if (!action && method === 'GET') return send(response, 200, engine.view(id));
-      if(action==='resolve-conflict'&&!child&&method==='POST')return send(response,200,engine.resolveConflict(id,(await body(request)).node));
+      if (!action && method === 'GET') {await engine.refreshConflict(id);return send(response,200,engine.view(id));}
+      if(action==='resolve-conflict'&&!child&&method==='POST')return send(response,200,await engine.resolveConflict(id,(await body(request)).node));
       if(action==='result'&&!child&&method==='GET'){
         const row=store.run(id), release=engine.artifacts.releaseView(id);
         if(!release)throw new HttpError(404,'找不到发布结果。');
-        return send(response,200,{...release,base:row.base_sha,stat:engine.artifacts.diff(row,release.sha,true),diff:engine.artifacts.diff(row,release.sha)});
+        return send(response,200,{...release,base:row.base_sha,stat:await engine.artifacts.diff(row,release.sha,true),diff:await engine.artifacts.diff(row,release.sha)});
       }
-      if(action==='merge-result'&&!child&&method==='POST')return send(response,200,engine.artifacts.mergeRelease(store.run(id),(await body(request)).mode));
+      if(action==='merge-result'&&!child&&method==='POST')return send(response,200,await engine.mergeRelease(id,(await body(request)).mode));
       if (action === 'logs' && !child && method === 'GET') { store.run(id); return send(response, 200, store.logs(id, true)); }
       if (action === 'dispatches' && !child && method === 'GET') { store.run(id); return send(response, 200, store.dispatches(id)); }
       if (action === 'pause' && !child && method === 'POST') return send(response, 200, engine.pause(id));
       if ((action === 'continue' && !child || action === 'retry' && child) && method === 'POST') {
         const data = await body(request), limit = data.limit;
         if (limit !== undefined && (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 0)) throw new HttpError(400, '执行上限无效。');
-        return send(response, 200, engine.continue(id, child, limit as number | undefined));
+        return send(response, 200, await engine.continue(id, child, limit as number | undefined));
       }
     }
     if (resource === 'plans' && !id && method === 'POST') {

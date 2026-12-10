@@ -15,12 +15,12 @@ if(process.env.WEAVE_M6_FAKE==='1'){
   for(const cli of ['CODEX','CLAUDE','ANTIGRAVITY'])process.env['WEAVE_TEST_CLI_'+cli]=fileURLToPath(new URL('fake-cli.mjs',import.meta.url));
 }
 const fake=process.env.WEAVE_M6_FAKE==='1';
-git(workspace,['init','-b','main']);
+await git(workspace,['init','-b','main']);
 await writeFile(join(workspace,'base.txt'),'Weave M6 smoke\n');
 await writeFile(join(workspace,'common.txt'),'base\n');
-git(workspace,['add','.']);
-git(workspace,['-c','user.name=Weave Test','-c','user.email=smoke@localhost','commit','-m','base']);
-const base=head(workspace);
+await git(workspace,['add','.']);
+await git(workspace,['-c','user.name=Weave Test','-c','user.email=smoke@localhost','commit','-m','base']);
+const base=await head(workspace);
 const app=await startServer({workspace,database:join(parent,'state.sqlite'),port:0,maxCli:2});
 const stateRoot=app.engine.worktrees.root;
 let turns=0;
@@ -86,7 +86,7 @@ async function run(graph,expected){
 try{
   const {flow,snapshot}=await run(fake?simple(false):design,'done');
   const result=await api('runs/'+snapshot.id+'/result');
-  if(head(workspace)!==base||result.sha!==snapshot.release.sha)throw Error('Release mutated the project or did not match.');
+  if((await head(workspace))!==base||result.sha!==snapshot.release.sha)throw Error('Release mutated the project or did not match.');
   if(fake){
     const paused=await run(simple(true),'paused');
     const browserFile=process.env.WEAVE_M6_BROWSER_FILE;
@@ -95,8 +95,8 @@ try{
     await new Promise(resolve=>process.once('SIGTERM',resolve));
   }else{
     const merged=await api('runs/'+snapshot.id+'/merge-result','POST',{mode:'ff'});
-    console.log(JSON.stringify({merged:merged.sha,head:head(workspace),turns}));
-    if(merged.sha!==result.sha||head(workspace)!==result.sha)throw Error('Release was not fast-forwarded.');
+    console.log(JSON.stringify({merged:merged.sha,head:await head(workspace),turns}));
+    if(merged.sha!==result.sha||(await head(workspace))!==result.sha)throw Error('Release was not fast-forwarded.');
     for(const node of ['lead','claude']){
       const [session]=await api('workflows/'+flow.id+'/sessions/'+node);
       if(!session?.canTakeOver||!session.cwd)throw Error('Persistent worktree session was not retained.');

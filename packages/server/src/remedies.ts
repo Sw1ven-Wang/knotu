@@ -96,7 +96,7 @@ export class Remedies {
       const effect='仅回收已登记、干净且没有在途派发的隔离工作区。';
       tasks.push({check:{id:'host.collect-worktrees.'+index,label:title,status:'warn',summary:effect,detail:path,durationMs:0},
         target:path,remedy:auto('collect-worktrees',title,effect),manualCommand:'git worktree list',
-        run:()=>{this.engine.worktrees.cleanupOne(path);return '已回收隔离工作区。';}});
+        run:async()=>{await this.engine.worktrees.cleanupOne(path);return '已回收隔离工作区。';}});
     }
     add(()=>this.modes().length,'fix-state-permissions','修正 Weave 状态权限','将 Weave 所有的状态目录设为 0700，状态文件和密钥设为 0600。',resolve(this.database),()=>{
       const changed=this.modes().filter(fixMode);
@@ -174,18 +174,17 @@ export class Remedies {
         '生成工作流新版本。此节点的工作文件会直接写入共享项目目录。','workspace','shared'));
       explain(manual('创建首个提交','在仓库中审核要纳入版本控制的文件并提交一次，然后重新检测。'));
     }else if(check.id==='host.head'&&check.condition==='head-missing'){
-      try{
-        if(git(this.engine.workspace,['rev-parse','--is-inside-work-tree']).trim()==='true'){
-          tasks.push(make(confirm('create-initial-commit','创建空的初始提交','在当前 Git 分支添加一个空提交，使用当前 Git 用户身份，保留已暂存文件。','可用 Git 手动移除该提交。若已经共享，请与协作者协调。'),()=>{
-            try{git(this.engine.workspace,['rev-parse','--verify','HEAD']);}
-            catch{
-              git(this.engine.workspace,['commit','--allow-empty','--only','-m','Initialize project']);
-              return '已创建初始提交。';
-            }
-            throw new HttpError(409,'当前分支已有提交，请重新检测。');
-          },['host.head','host.clean'],this.engine.workspace));
-        }
-      }catch{ /* A project without Git does not get a commit action. */ }
+      tasks.push(make(confirm('create-initial-commit','创建空的初始提交','在当前 Git 分支添加一个空提交，使用当前 Git 用户身份，保留已暂存文件。','可用 Git 手动移除该提交。若已经共享，请与协作者协调。'),()=>
+        this.engine.worktrees.withPath(this.engine.workspace,async ()=>{
+          if((await git(this.engine.workspace,['rev-parse','--is-inside-work-tree'])).trim()!=='true')
+            throw new HttpError(409,'当前目录不是 Git 工作区。');
+          try{await git(this.engine.workspace,['rev-parse','--verify','HEAD']);}
+          catch{
+            await git(this.engine.workspace,['commit','--allow-empty','--only','-m','Initialize project']);
+            return '已创建初始提交。';
+          }
+          throw new HttpError(409,'当前分支已有提交，请重新检测。');
+        }),['host.head','host.clean'],this.engine.workspace));
     }
     if(!tasks.length&&check.fix&&check.status!=='ok')explain(manual('手动处理',check.fix.text,check.fix.command));
     return tasks;

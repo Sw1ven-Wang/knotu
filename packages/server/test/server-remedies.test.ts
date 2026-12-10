@@ -3,7 +3,7 @@ import { basename, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { expect, test, vi } from 'vitest';
 import { installCli, installSocat, dependencyCommand } from '../src/remedy-host.js';
-import { git, head } from '../src/worktrees.js';
+import { git, head } from './git-fixture.js';
 import { startServer } from '../src/server.js';
 import { Environment } from '../src/environment.js';
 import { Remedies } from '../src/remedies.js';
@@ -303,7 +303,7 @@ test('collects a completed registered tree and preserves a user worktree',async(
   const flow=await api('workflows','POST',{graph:linear('Worktree audit',agent('main','codex',{workspace:'worktree',permission:'read-only'}))},201);
   const started=await api('workflows/'+flow.id+'/runs','POST',undefined,201);
   await runStatus(started.id,'done');
-  const recorded=app.engine.worktrees.use(app.store.run(started.id),{id:'cleanup-fixture',name:'Cleanup'},base);
+  const recorded=await app.engine.worktrees.use(app.store.run(started.id),{id:'cleanup-fixture',name:'Cleanup'},base);
   expect(await stat(recorded)).toBeTruthy();
   const untracked=join(recorded,'user-tmp');
   await writeFile(untracked,'pending user change');

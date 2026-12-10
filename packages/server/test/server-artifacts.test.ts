@@ -1,4 +1,4 @@
-import { git, head } from '../src/worktrees.js';
+import { git, head } from './git-fixture.js';
 import { runInNewContext } from 'node:vm';
 import * as core from '@weave/core';
 import { writeFile, readFile, rm, stat } from 'node:fs/promises';
@@ -130,7 +130,7 @@ test('recovery removes only recorded orphan worktrees',async()=>{
   const root=app.engine.worktrees.root;
   const user=join(root,'user-owned');
   git(directory,['worktree','add','--detach',user,base]);
-  const orphan=app.engine.worktrees.use({id:randomUUID(),workflow_id:wf.id} as ReturnType<Store['run']>,agent('a','codex'),base);
+  const orphan=await app.engine.worktrees.use({id:randomUUID(),workflow_id:wf.id} as ReturnType<Store['run']>,agent('a','codex'),base);
   expect((await stat(orphan)).isDirectory()).toBe(true);
   await app.close();
   replaceApp(await startServer({workspace:directory,port:0,database:join(directory,'weave.sqlite')}));
@@ -144,7 +144,7 @@ test('disables fsmonitor and rejects nested repository links during artifact cap
   await runStatus(run.id,'done');
   const row=app.store.run(run.id);
   const node=agent('a','codex',{workspace:'worktree',fields:[artifactField]});
-  const checkout=app.engine.worktrees.use(row,node,base);
+  const checkout=await app.engine.worktrees.use(row,node,base);
   const nested=join(directory,'nested-fixture');
   const {mkdir,rename}=await import('node:fs/promises');
   await mkdir(nested);
@@ -154,7 +154,7 @@ test('disables fsmonitor and rejects nested repository links during artifact cap
   expect(git(nested,['config','--get','core.fsmonitor']).trim()).toBe('false');
   await rename(nested,join(checkout,'nested'));
   const dispatch=app.store.dispatches(run.id)[0];
-  expect(()=>app.engine.artifacts.capture(row,dispatch,node,checkout,{artifact:null},base)).toThrow(/拒绝快照/);
+  await expect(app.engine.artifacts.capture(row,dispatch,node,checkout,{artifact:null},base)).rejects.toThrow(/拒绝快照/);
   expect(head(checkout)).toBe(base);
   expect(app.store.db.prepare('SELECT id FROM artifacts WHERE run_id=?').all(run.id)).toEqual([]);
   await writeFile(join(checkout,'.git'),'gitdir: invalid\n');
@@ -224,7 +224,7 @@ test('does not reset an existing internal checkout ref',async()=>{
   await runStatus(run.id,'done');
   const ref='refs/weave/runs/'+run.id+'/a';
   git(directory,['update-ref',ref,base]);
-  expect(()=>app.engine.worktrees.use(app.store.run(run.id),agent('a','codex'),base)).toThrow(/无法新建隔离引用/);
+  await expect(app.engine.worktrees.use(app.store.run(run.id),agent('a','codex'),base)).rejects.toThrow(/无法新建隔离引用/);
   expect(git(directory,['rev-parse',ref]).trim()).toBe(base);
 },15000);
 

@@ -82,7 +82,7 @@ export function toolClient(path: string) {
 async function callTurnTool(origin:string, token:string, input:unknown) {
   const response=await fetch(origin+'/turn-tools',{
     method:'POST',redirect:'error',headers:{'content-type':'application/json',authorization:'Bearer '+token},
-    body:JSON.stringify(input),signal:AbortSignal.timeout(10000),
+    body:JSON.stringify(input),signal:AbortSignal.timeout(40000),
   });
   const value=await response.json() as {error?:string;tools?:Tool[]};
   if(!response.ok)throw Error(value.error??'工具请求失败。');
