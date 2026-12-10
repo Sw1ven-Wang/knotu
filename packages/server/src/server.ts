@@ -2,11 +2,10 @@ import { Environment } from './environment.js';
 import { Remedies } from './remedies.js';
 import { collectHistory } from './git-history.js';
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { createReadStream } from 'node:fs';
 import { mkdir, realpath, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocket, WebSocketServer } from 'ws';
 import type { Cli, Data, Field } from '@weave/core';
@@ -15,14 +14,11 @@ import { TurnFiles } from './turn-files.js';
 import { Engine } from './engine.js';
 import { asObject, fields, graphFrom } from './graph.js';
 import { cliIds } from './runner.js';
+import { loadWebAssets, webManifestPath } from './web-assets.js';
 import { databasePath, HttpError, lockWorkspace, prepareDatabase, removeLegacyWorkspaceToken, Store } from './store.js';
 
 const defaultWeb = fileURLToPath(new URL('../../../apps/web/', import.meta.url));
 const maxBody = 2 * 1024 * 1024;
-const contentTypes: Record<string, string> = {
-  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
-  '.svg': 'image/svg+xml', '.png': 'image/png', '.txt': 'text/plain; charset=utf-8', '.ico': 'image/x-icon',
-};
 export type ServerOptions = { workspace: string; port?: number; maxCli?: number; database?: string; webRoot?: string; timeoutOverride?: number; environmentTimeout?: number; turnTimeoutSeconds?:number; idleTimeoutSeconds?:number; rateRetries?:number; retryDelayMs?:number; bootstrapTtlMs?:number; worktreeRetentionDays?:number };
 
 function secured(response: ServerResponse) {
@@ -115,7 +111,7 @@ export async function startServer(options: ServerOptions) {
     throw Error('隔离工作区保留天数必须是 0–365 的整数。');
   const webRoot = await realpath(resolve(options.webRoot ?? defaultWeb));
   const defaultDatabase=databasePath(workspace);
-  const staticPaths = [webRoot, join(webRoot, 'vendor'), join(webRoot, 'vendor', 'weave-core.js')];
+  const staticPaths = [webRoot, join(webRoot, 'vendor'), join(webRoot, 'vendor', 'weave-core.js'), webManifestPath];
   const staticLocations = (await Promise.all(staticPaths.map(existingPath))).filter(path => path !== undefined);
   const stateDirectory = await existingPath(dirname(defaultDatabase)) ?? dirname(defaultDatabase);
   // Each workspace's registered isolation trees live beneath its own state root.
@@ -128,6 +124,7 @@ export async function startServer(options: ServerOptions) {
   else prepareDatabase(database);
   const release = lockWorkspace(database);
   let store: Store;
+  let webAssets: Awaited<ReturnType<typeof loadWebAssets>>;
   try {
     store = new Store(database);
     try {
@@ -137,6 +134,7 @@ export async function startServer(options: ServerOptions) {
           throw Error(unsafeWebRoot);
         }
       }
+      webAssets = await loadWebAssets(webRoot);
       removeLegacyWorkspaceToken(database);
     } catch (error) { store.db.close(); throw error; }
   } catch (error) { release(); throw error; }
@@ -371,18 +369,10 @@ export async function startServer(options: ServerOptions) {
       let decoded: string;
       try { decoded = pathname === '/' ? '/index.html' : decodeURIComponent(pathname); }
       catch { throw new HttpError(400, '请求路径编码无效。'); }
-      const path = resolve(webRoot, '.' + decoded), type = contentTypes[extname(path)];
-      if (!path.startsWith(webRoot + sep) || !type) throw new HttpError(404, '资源不存在。');
-      const real = await realpath(path).catch(() => '');
-      if (!real.startsWith(webRoot + sep)) {
-        if (pathname === '/vendor/weave-core.js') throw new HttpError(503, '请先运行 npm run build。');
-        throw new HttpError(404, '资源不存在。');
-      }
-      const info = await stat(real);
-      if (!info.isFile()) throw new HttpError(404, '资源不存在。');
-      response.writeHead(200, { 'Content-Type': type, 'Content-Length': info.size });
-      if (request.method === 'HEAD') response.end();
-      else createReadStream(real).on('error', () => response.destroy()).pipe(response);
+      const asset = webAssets.get(decoded);
+      if (!asset) throw new HttpError(404, '资源不存在。');
+      response.writeHead(200, { 'Content-Type': asset.contentType, 'Content-Length': asset.contents.length });
+      response.end(request.method === 'HEAD' ? undefined : asset.contents);
     } catch (error) {
       if (response.headersSent) { response.destroy(); return; }
       if (error instanceof HttpError) send(response, error.status, { error: error.message });

@@ -1,7 +1,8 @@
 import './state-setup.js';
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readFile, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { startServer } from '../src/server.js';
 import { databasePath, Store } from '../src/store.js';
@@ -49,4 +50,35 @@ it('rejects a Web root inside a worktree registered outside the managed state di
       .run(webRoot, 'old-run', 'base', 0, '');
   } finally { store.db.close(); }
   await expect(startServer({workspace, database, webRoot, port:0})).rejects.toThrow('必须位于工作区与隔离 worktree 之外');
+});
+
+const installedWebRoot = fileURLToPath(new URL('../../../apps/web/', import.meta.url));
+
+it('serves only built assets and keeps serving the verified bytes after startup', async () => {
+  await cp(installedWebRoot, webRoot, {recursive:true});
+  await writeFile(join(webRoot, 'extra.html'), '<h1>Unlisted preview</h1>');
+  await writeFile(join(webRoot, 'brands', 'extra.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>');
+  const app = await startServer({workspace, webRoot, database:':memory:', port:0});
+  try {
+    const page = await readFile(join(webRoot, 'index.html'), 'utf8');
+    const initial = await fetch(app.url);
+    expect(initial.status).toBe(200);
+    expect(await initial.text()).toBe(page);
+    const core = await fetch(app.url + 'vendor/weave-core.js', {method:'HEAD'});
+    expect(core.status).toBe(200);
+    expect(core.headers.get('content-type')).toBe('text/javascript; charset=utf-8');
+    expect(Number(core.headers.get('content-length'))).toBeGreaterThan(0);
+    for (const name of ['extra.html', 'brands/extra.svg', 'package.json', 'vendor/web-manifest.json']) {
+      expect((await fetch(app.url + name)).status, name).toBe(404);
+    }
+    await writeFile(join(webRoot, 'index.html'), '<h1>Edited after startup</h1>');
+    expect(await (await fetch(app.url)).text()).toBe(page);
+  } finally { await app.close(); }
+});
+
+it('rejects assets that differ from their build manifest on startup', async () => {
+  await cp(installedWebRoot, webRoot, {recursive:true});
+  await writeFile(join(webRoot, 'bootstrap.js'), '// changed since build');
+  await expect(startServer({workspace, webRoot, database:':memory:', port:0}))
+    .rejects.toThrow('请在可信安装目录运行 npm run build');
 });
