@@ -6,7 +6,7 @@ import { createReadStream } from 'node:fs';
 import { mkdir, realpath, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { dirname, extname, join, resolve, sep } from 'node:path';
+import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocket, WebSocketServer } from 'ws';
 import type { Cli, Data, Field } from '@weave/core';
@@ -88,6 +88,20 @@ function authorize(request:IncomingMessage,port:number,session:BrowserSession|un
     !matchesToken(cookies[0].slice(name.length),session.cookie))throw new HttpError(401,loginRequired);
 }
 
+function insideDirectory(directory: string, path: string): boolean {
+  const difference = relative(directory, path);
+  return difference !== '..' && !difference.startsWith('..' + sep) && !isAbsolute(difference);
+}
+
+async function existingPath(path: string): Promise<string | undefined> {
+  try { return await realpath(path); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+}
+
+const unsafeWebRoot = 'Weave 界面目录和构建产物必须位于工作区与隔离 worktree 之外。请从另一个可信安装目录启动 Weave。';
+
 export async function startServer(options: ServerOptions) {
   const workspace = await realpath(options.workspace);
   if (!(await stat(workspace)).isDirectory()) throw Error('请选择存在的工作区目录。');
@@ -101,13 +115,31 @@ export async function startServer(options: ServerOptions) {
     throw Error('隔离工作区保留天数必须是 0–365 的整数。');
   const webRoot = await realpath(resolve(options.webRoot ?? defaultWeb));
   const defaultDatabase=databasePath(workspace);
+  const staticPaths = [webRoot, join(webRoot, 'vendor'), join(webRoot, 'vendor', 'weave-core.js')];
+  const staticLocations = (await Promise.all(staticPaths.map(existingPath))).filter(path => path !== undefined);
+  const stateDirectory = await existingPath(dirname(defaultDatabase)) ?? dirname(defaultDatabase);
+  // Each workspace's registered isolation trees live beneath its own state root.
+  if (staticLocations.some(path => insideDirectory(workspace, path) ||
+    /^[a-f0-9]{64}\.sqlite\.work$/.test(relative(stateDirectory, path).split(sep)[0]))) {
+    throw Error(unsafeWebRoot);
+  }
   const database = options.database ?? defaultDatabase;
   if(database===':memory:')await mkdir(dirname(defaultDatabase),{recursive:true,mode:0o700});
   else prepareDatabase(database);
   const release = lockWorkspace(database);
   let store: Store;
-  try { removeLegacyWorkspaceToken(database); store = new Store(database); }
-  catch (error) { release(); throw error; }
+  try {
+    store = new Store(database);
+    try {
+      for (const {path} of store.db.prepare('SELECT path FROM worktrees').all()) {
+        const registered = await existingPath(String(path));
+        if (registered && staticLocations.some(location => insideDirectory(registered, location))) {
+          throw Error(unsafeWebRoot);
+        }
+      }
+      removeLegacyWorkspaceToken(database);
+    } catch (error) { store.db.close(); throw error; }
+  } catch (error) { release(); throw error; }
   const sessions=new Map<string,BrowserSession>();
   let nonce=randomBytes(32).toString('base64url'), expires=0;
   const sockets = new WebSocketServer({ noServer: true, maxPayload: 1024,
