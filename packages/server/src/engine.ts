@@ -31,7 +31,9 @@ import type { DispatchRow, RunRow } from './store.js';
 import { Planning } from './planning.js';
 
 type Plan = { id: string; cli: Cli; body: PromptInput; status: 'running' | 'done' | 'failed' | 'cancelled'; output?: Data; error?: string };
-type PlanningProcess = { onProcess: (identity: ProcessIdentity) => void; onCleanup: (clean: boolean) => void };
+type PlanningProcess = {
+  onProcess: (identity: ProcessIdentity) => void; onCleanup: (clean: boolean) => void; onPlanningAnswer: (text:string) => void;
+};
 class MissingSubmission extends Error {}
 class WaitingForDelegation extends Error {}
 type Active = { controller: AbortController; done: Promise<void> };
@@ -1087,6 +1089,7 @@ export class Engine {
         } : planningProcess ? {
           onProcess: planningProcess.onProcess,
           onCleanup: clean => planningProcess.onCleanup(clean && !this.crashing),
+          onPlanningAnswer:planningProcess.onPlanningAnswer,
         } : {
           onProcess:identity=>{planningIdentity=identity;this.planningProcesses.set(identity.pid,identity);},
           onCleanup:clean=>{if(clean&&planningIdentity)this.planningProcesses.delete(planningIdentity.pid);},

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { compilePlan, diffGraphs, samePlanValue, validatePlan } from '@weave/core';
+import { compilePlan, diffGraphs, PlanPatchError, samePlanValue, validatePlan } from '@weave/core';
 import type { Cli, CompilePlanEnv, Data, Graph, Json } from '@weave/core';
+import { planningExcerpt } from './cli-environment.js';
 import type { Engine, Publish } from './engine.js';
 import { graphFrom } from './graph.js';
 import { mergePlanningGraph } from './planning-merge.js';
@@ -24,12 +25,21 @@ type Turn = {
   id: string; session_id: string; input_revision: number; request_key: string; request_json: string; cli: Cli;
   status: 'queued' | 'running' | 'done' | 'failed' | 'cancelled' | 'interrupted' | 'conflict';
   output_json: string | null; stashed_draft_json: string | null; error: string | null; process_json: string | null;
+  initial_answer_json:string|null; repair_answer_json:string|null;
   repair_count: number; created_at: string;
 };
 
 const parse = <T>(value: string): T => JSON.parse(value) as T;
 const read = <T>(value: string | null): T | null => value === null ? null : parse<T>(value);
-const detail = (error: unknown) => (error instanceof Error ? error.message : '规划回合失败。').slice(0,1500);
+const detail = (error: unknown) => planningExcerpt(error instanceof Error ? error.message : '规划回合失败。',1500).text;
+const answerLimit = 16*1024;
+
+function repairFeedback(error:unknown, fallbackPath:string, fallbackValue:unknown) {
+  const issue = error instanceof PlanPatchError ? error : undefined;
+  const value = issue ? issue.value : fallbackValue;
+  return { message:detail(error), path:issue?.path ?? fallbackPath,
+    value:planningExcerpt(typeof value==='string'?value:JSON.stringify(value)??'(省略)',1024).text };
+}
 const invalidRevision = () => new HttpError(409,'规划已在其他回合或页面更新，请重新加载。');
 const closed = (stage: Stage) => stage === 'confirmed' || stage === 'abandoned';
 const cleanupError = '无法确认旧规划 CLI 进程已停止，请结束该进程后重试。';
@@ -66,7 +76,7 @@ export class Planning {
     };
   }
 
-  private view(session: Session, beforeTurnId?: string) {
+  private view(session: Session, beforeTurnId?: string, diagnosticTurnId?: string) {
     const draft = read<Graph>(session.draft_graph_json);
     const base = draft ? this.store.version(session.base_version_id) : null;
     const diff = base && draft ? diffGraphs(base,draft) : null;
@@ -91,7 +101,10 @@ export class Planning {
       } : null,
       activeTurnId: session.active_turn_id, confirmedVersionId: session.confirmed_version_id,
       updatedAt: session.updated_at, beforeTurnId: turns[30] ? turns[29].id : null,
-      turns: turns.slice(0,30).reverse().map(turn => this.viewTurn(turn)),
+      turns: turns.slice(0,30).reverse().map(turn => ({
+        ...this.viewTurn(turn),
+        ...(turn.id===diagnosticTurnId ? { diagnostics:{ initial:read(turn.initial_answer_json), repair:read(turn.repair_answer_json) } } : {}),
+      })),
     };
   }
 
@@ -99,10 +112,10 @@ export class Planning {
     this.publish({ type: 'planning', workflowId: session.workflow_id, sessionId: session.id, revision: session.revision });
   }
 
-  get(workflowId: string, sessionId?: string, beforeTurnId?: string) {
+  get(workflowId: string, sessionId?: string, beforeTurnId?: string, diagnosticTurnId?: string) {
     this.store.workflow(workflowId);
     const session = sessionId === undefined ? this.session(workflowId) : this.requireSession(workflowId,sessionId);
-    return session ? this.view(session,beforeTurnId) : null;
+    return session ? this.view(session,beforeTurnId,diagnosticTurnId) : null;
   }
 
   create(workflowId: string, data: Record<string,unknown>) {
@@ -263,11 +276,11 @@ export class Planning {
         latest_run_digest: this.engine.latestPlanningRun(session.workflow_id),
       };
       const task = planningInstructions(allowed);
-      let repair: string | undefined;
+      let repair: ReturnType<typeof repairFeedback> | undefined;
       for (let attempt = 0; attempt < 2; attempt++) {
         if (!this.active(turn) || signal.aborted) return;
         this.engine.clis.assertEnabled(turn.cli);
-        let output: Data;
+        let output: Data, raw: string | undefined;
         try {
           output = await this.engine.executePlanningTurn(turn.cli,{
             task, inputs: parse<Data>(JSON.stringify({ ...context, repair })), fields: [], round: 1, planning: true,
@@ -279,10 +292,18 @@ export class Planning {
             onCleanup: clean => {
               if (clean) this.store.db.prepare('UPDATE planning_turns SET process_json=NULL WHERE id=?').run(turn.id);
             },
+            onPlanningAnswer: text => {
+              if (!this.active(turn)||signal.aborted) return;
+              const excerpt=planningExcerpt(text,answerLimit);
+              raw=excerpt.text;
+              const statement=attempt===0 ? 'UPDATE planning_turns SET initial_answer_json=? WHERE id=?' :
+                'UPDATE planning_turns SET repair_answer_json=? WHERE id=?';
+              this.store.db.prepare(statement).run(JSON.stringify(excerpt),turn.id);
+            },
           });
         } catch (error) {
           if (!(error instanceof PlanningAnswerError)) throw error;
-          repair = detail(error);
+          repair = repairFeedback(error,'$',raw);
           if (attempt === 0 && this.beginRepair(turn,signal)) continue;
           throw error;
         }
@@ -298,7 +319,7 @@ export class Planning {
             this.assertDraft(draft,base,intent!,env);
           }
         } catch (error) {
-          repair = detail(error);
+          repair = repairFeedback(error,allowed.includes('plan')?'$.change':'$',allowed.includes('plan')?output.change??output:output);
           if (attempt === 0 && this.beginRepair(turn,signal)) continue;
           throw error;
         }

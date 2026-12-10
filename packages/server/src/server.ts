@@ -251,7 +251,8 @@ export async function startServer(options: ServerOptions) {
     }
     if (resource === 'workflows') {
       if (id && action === 'planning' && !extra) {
-        if (!child && method === 'GET') return send(response,200,engine.planning.get(id,query.get('sessionId')??undefined,query.get('beforeTurnId')??undefined));
+        if (!child && method === 'GET') return send(response,200,engine.planning.get(id,query.get('sessionId')??undefined,
+          query.get('beforeTurnId')??undefined,query.get('diagnosticTurnId')??undefined));
         if (!child && method === 'POST') return send(response,201,engine.planning.create(id,await body(request)));
         if (!child && method === 'DELETE') return send(response,200,engine.planning.cancel(id,await body(request),true));
         if (child === 'turns' && method === 'POST') return send(response,202,await engine.planning.input(id,await body(request)));

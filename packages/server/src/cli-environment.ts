@@ -36,3 +36,12 @@ export function redactSecrets<T>(value: T, secrets: string[]): T {
   };
   return scrub(value) as T;
 }
+
+export function planningExcerpt(value: string, maxBytes: number) {
+  const safe = value
+    .replace(/\bBearer\s+[^\s"'\\,;]+/gi,'Bearer [已隐藏]')
+    .replace(/\b(?:sk-(?:proj-)?|gh[pousr]_|github_pat_)[A-Za-z0-9_-]{12,}/g,'[已隐藏]')
+    .replace(/(["']?(?:api[-_ ]?key|authorization|access[-_ ]?token|password|secret)["']?\s*[:=]\s*)(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s,;}]+)/gi,'$1[已隐藏]');
+  const bytes = Buffer.from(safe);
+  return { text:new TextDecoder().decode(bytes.subarray(0,maxBytes),{stream:true}),truncated:bytes.length>maxBytes };
+}

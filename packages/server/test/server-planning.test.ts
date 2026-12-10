@@ -268,3 +268,70 @@ test('runs the current saved version while a separate draft is awaiting structur
   expect((await api(url)).draft).toEqual(draft.draft);
   expect(counts()).toEqual([1,1,1]);
 });
+
+test.each(['outline','delivery-object','delivery-null','delivery-blank','delivery-short'])
+  ('normalizes the delivery reference through the planning CLI (%s)', async key => {
+    const {url,session}=await begin();
+    const stated=await say(url,session,'restate','只读检查并交付结果');
+    await accept(url,stated,key);
+    const ready=await finished(url,key);
+    expect(ready.draft?.nodes.find(node=>node.type==='end')).toMatchObject({deliver:'worker.result'});
+    expect(ready.turns.at(-1)?.repairCount).toBe(0);
+  });
+
+test('keeps both diagnostic outputs when a delivery reference and its repair fail', async () => {
+  const {url,session}=await begin();
+  const stated=await say(url,session,'restate','只读检查并交付结果');
+  await accept(url,stated,'reject-delivery');
+  const failed=await finished(url,'reject-delivery','failed');
+  const turn=failed.turns.at(-1)!;
+  expect(turn.error).toContain('节点ID.字段名');
+  expect(turn.repairCount).toBe(1);
+  expect(turn).not.toHaveProperty('diagnostics');
+  const row=app.store.db.prepare('SELECT initial_answer_json,repair_answer_json FROM planning_turns WHERE id=?').get(turn.id)!;
+  for(const value of [row.initial_answer_json,row.repair_answer_json]){
+    const raw=JSON.parse(String(value));
+    expect(raw).toMatchObject({text:expect.stringContaining('"field":"missing"'),truncated:false});
+  }
+  await api(url+'/turns','POST',{...revision(failed),requestKey:'retry-draft'},202);
+  const retry=await finished(url,'retry-draft');
+  expect(retry.acceptedIntentRevision).toBe(failed.acceptedIntentRevision);
+  expect(retry.stage).toBe('awaiting_structure');
+});
+
+test('captures and redacts malformed model text before JSON parsing and caps its byte size', async () => {
+  const {url,session}=await begin();
+  const stated=await say(url,session,'restate','只读检查并交付结果');
+  await accept(url,stated,'repair-diagnostic');
+  const retrieved=await finished(url,'repair-diagnostic');
+  const response=await api(url+'?diagnosticTurnId='+retrieved.turns.at(-1)!.id);
+  const {initial,repair}=response.turns.at(-1).diagnostics;
+  expect(initial.truncated).toBe(true);
+  expect(initial.text).toContain('[已隐藏]');
+  expect(initial.text).not.toContain('fake-sensitive-credential');
+  expect(Buffer.byteLength(initial.text)).toBeLessThanOrEqual(16*1024);
+  expect(repair.text).toContain('"stage":"plan"');
+});
+
+test('replays the recorded Claude and Codex planning outputs with the observed protocol deviations', async()=>{
+  const first=await begin();
+  const claude=await say(first.url,first.session,'replay-claudeRestatement','帮我看一下这个项目的代码有没有问题');
+  expect(claude.restatement).toMatchObject({
+    scope:'read-only',summary:expect.stringContaining('只读代码审查'),
+    changes:expect.arrayContaining([expect.stringContaining('synthesize')]),bounds:{limit:40,maxReworks:1},
+  });
+  expect(claude.turns.at(-1)?.repairCount).toBe(0);
+  const second=await begin();
+  const codex=await say(second.url,second.session,'replay-codexRestatement','帮我看一下这个项目的代码有没有问题');
+  await accept(second.url,codex,'replay-codexDraft');
+  const outlined=await finished(second.url,'replay-codexDraft');
+  expect(outlined.turns.at(-1)?.repairCount).toBe(0);
+  expect(outlined.draft?.nodes).toEqual(expect.arrayContaining([
+    expect.objectContaining({id:'end',deliver:'code-review.report'}),
+    expect.objectContaining({id:'code-review',fields:expect.arrayContaining([
+      expect.objectContaining({name:'reviewState',publish:'reviewState'}),
+    ])}),
+  ]));
+  expect(outlined.draft?.edges.find(edge=>edge.to==='review-loop')?.phases)
+    .toMatchObject({first:{op:'equals',field:'needsRework',value:'true'},rework:{op:'never'}});
+});

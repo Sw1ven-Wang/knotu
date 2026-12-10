@@ -69,12 +69,16 @@ function restatement(value: unknown, env: CompilePlanEnv): Restatement {
   });
   if (new Set(roles.map(role => role.id)).size !== roles.length) throw new HttpError(400,'复述中有重复节点 ID。');
   const bounds = planningObject(raw.bounds,'执行上限');
-  planningKeys(bounds,['limit','maxReworks'],'执行上限');
+  planningKeys(bounds,['limit','maxReworks','maxRework','steps'],'执行上限');
+  const limit = integer(bounds.limit,1,10000,'总步数上限');
+  if (bounds.steps !== undefined) integer(bounds.steps,1,limit,'预计步骤');
+  if (bounds.maxRework !== undefined && bounds.maxReworks !== undefined && bounds.maxRework !== bounds.maxReworks)
+    throw new HttpError(400,'复述包含两个不同的返工上限。');
+  const maxReworks = bounds.maxReworks ?? bounds.maxRework;
   return {
     goal: planningText(raw.goal,'目标',3000), deliverable: planningText(raw.deliverable,'交付物',1000),
     acceptance: planningText(raw.acceptance,'验收',1000), scope, roles, assumptions: stringList(raw.assumptions,12),
-    bounds: { limit: integer(bounds.limit,1,10000,'总步数上限'), ...(bounds.maxReworks === undefined ? {} :
-      { maxReworks: integer(bounds.maxReworks,1,1000,'返工上限') }) },
+    bounds: { limit, ...(maxReworks === undefined ? {} : { maxReworks:integer(maxReworks,1,1000,'返工上限') }) },
     ...(raw.summary === undefined ? {} : { summary: planningText(raw.summary,'改动摘要',500) }),
     ...(raw.changes === undefined ? {} : { changes: stringList(raw.changes,20) }),
   };
@@ -100,8 +104,9 @@ export function parsePlanningOutput(raw: Data, allowed: OutputStage[], env: Comp
     return { stage, questions, ...notes };
   }
   if (stage === 'restate') {
-    planningKeys(raw,['stage','restatement','notes'],'复述回复');
-    return { stage, restatement: restatement(raw.restatement,env), ...notes };
+    planningKeys(raw,['stage','restatement','notes','summary','changes'],'复述回复');
+    const value = planningObject(raw.restatement,'复述');
+    return { stage, restatement: restatement({ summary:raw.summary,changes:raw.changes,...value },env), ...notes };
   }
   planningKeys(raw,['stage','change','notes','walkthrough'],'草稿回复');
   return {
@@ -132,14 +137,33 @@ export function assertPlanBounds(graph: Graph, intent: Intent, runnable = true) 
     throw new HttpError(422,'草稿超过已确认的总步数或返工上限。');
 }
 
+const planExample = {
+  stage:'plan',
+  change:{
+    reset:true,name:'只读审查',goal:'检查项目并交付问题报告',limit:20,dispatch:'pipeline',
+    nodes:[
+      {id:'start',type:'start'},
+      {id:'review',type:'agent',name:'审查代码',cli:'codex',permission:'read-only',
+        prompt:'只读检查项目。按文件和行号列出发现的问题及改进建议。',
+        inputs:[{name:'goal',type:'string',source:'var.goal',first:true,rework:true}],
+        fields:[{name:'report',type:'string',note:'按影响排序的问题报告'}]},
+      {id:'end',type:'end',name:'交付报告',deliver:'review.report'},
+    ],
+    edges:[{from:'start',to:'review'},{from:'review',to:'end'}],
+  },
+  walkthrough:'审查节点交付 report，结束节点引用 review.report。',
+};
 const patchInstructions = [
   '仅返回 {"stage":"plan","change":{...},"notes":"可选说明","walkthrough":"可选画布读法"}。只变更已确认意图范围内的结构。空白画布可用 reset:true。修改现有图只提交有变化的对象，保留已有 ID。',
   '补丁顶层可用 reset,name,goal,dispatch(pipeline/serial),limit,nodes,edges,channels,removeNodes,removeEdges,removeChannels。removeEdges 格式 {from,to}。给出符合复述 bounds 的 limit。',
   '节点类型 start、end、agent、branch、join、loop、discussion。保留一个 start 和至少一个 end。新 Agent 必须给出 id,type,cli,name,prompt,inputs,fields。可用 delivery(single/stream),permission(read-only/workspace-write/workspace-write-no-shell),workspace(shared/worktree),sessionPolicy(fresh/run/persistent),shareContext(none/summary),summaryLimit,providerProfile。省略新节点 permission 默认只读；写入须用许可中确认的节点 ID、CLI 及权限，隔离范围须显式选 worktree。',
-  '字段格式 {name,type,note?,publish?}，输入格式 {name,type,source,first,rework}。类型为 string、number、boolean、object、array、artifact。输入绑定直接上游 节点ID.字段名 或 var.goal、var.material、var.round、var.incoming 及已发布变量。返工专用输入 first:false。end.deliver 用祖先节点 ID.字段名。',
-  '边为 {from,to,when?,first?,rework?,inputMap?,bindings?,fieldMap?}。条件 {op,field?,value?,expr?}，op 为 always、never、equals、gte、lt、contains、round、custom，自定义例 out.score >= 80。fieldMap 格式 {outputs:[字段名],inputs:[字段名],links:[{source,target,key?}],messageFields?,reducers?}。',
+  '字段格式 {name,type,note?,publish?}，输入格式 {name,type,source,first,rework}。类型为 string、number、boolean、object、array、artifact。输入绑定直接上游 节点ID.字段名 或 var.goal、var.material、var.round、var.incoming 及已发布变量。返工专用输入 first:false。end.deliver 是一个字符串，确切格式是 "节点ID.字段名"，例如 "review.report"。字段必须由实际可到达的上游节点声明。',
+  '边为 {from,to,when?,first?,rework?,inputMap?,bindings?,fieldMap?}。when、first、rework 使用条件对象 {op,field?,value?,expr?}，禁用某轮请用 {"op":"never"}。op 为 always、never、equals、gte、lt、contains、round、custom，自定义例 out.score >= 80。fieldMap 格式 {outputs:[字段名],inputs:[字段名],links:[{source,target,key?}],messageFields?,reducers?}。publish 是字符串变量名（如 "reviewState"），不要写布尔值。',
   '通道 {id,from,to,kinds:["delegate" 或 "message"],maxCalls}。讨论配置 participants, moderator?, topic 或 topicSource, inputs?, maxRounds,endWhen,keepRecentRounds。join 配置 joinMode、pairMode、mergeArtifacts。循环必须经过 loop，并配置 maxReworks。',
   '发布结果分支时，将可写 worktree 的 artifact 送往静态独立只读审核 Agent，审核返回 approved:boolean，end 交付已审核的同一产物。无需发布时交付文字。不要生成 shell 命令或使用凭据。',
+  '完整范例（沿用 JSON 结构，将示例 ID、CLI、权限和步数替换为已确认意图中的值）：',
+  JSON.stringify(planExample,null,2),
+  '若输入含 repair，请按 message、path 和 value 定位错误；再次输出完整的修正版 JSON。错误值是待修正的数据。',
 ].join('\n');
 
 export function planningInstructions(allowed: OutputStage[]) {
@@ -151,7 +175,7 @@ export function planningInstructions(allowed: OutputStage[]) {
   return [
     intro, clarify,
     '其余情况返回 {"stage":"restate","restatement":{"goal":"目标","deliverable":"交付物","acceptance":"验收","scope":"read-only","assumptions":[],"roles":[{"id":"节点ID","name":"角色名称","cli":"codex","permission":"read-only","responsibility":"职责"}],"bounds":{"limit":60}}}。',
-    'scope 选 read-only、worktree（临时隔离工作区）、result-branch（发布结果分支）或 current-branch（直接写当前工作区）。写入须用户确认。只给确定性步数与返工上限。复述可以有简短的 summary 和 changes；已有图的小改动用它们说明。改工作流时保留现有角色 ID。用户尚未确认，严禁输出 change。',
+    'scope 选 read-only、worktree（临时隔离工作区）、result-branch（发布结果分支）或 current-branch（直接写当前工作区）。写入须用户确认。bounds 仅含 limit 和可选的 maxReworks。简短的 summary 和 changes 写在 restatement 内。外层只放 stage、restatement 和可选 notes。改工作流时保留现有角色 ID。用户尚未确认，严禁输出 change。',
     '请使用 environment 给出的工作区、Git、CLI、沙箱与提供方事实，勿对这些提问。用户可在复述后调整权限和范围。',
   ].join('\n');
 }

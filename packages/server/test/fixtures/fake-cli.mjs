@@ -87,7 +87,8 @@ if (prompt.includes('[failure]')) {
 }
 const task = prompt.match(/(?:本步任务\n)?\[node=([a-z0-9_-]+)\]/i)?.[1] ?? 'plan';
 const round = Number(prompt.match(/\n轮次\n(\d+)/)?.[1] ?? 1);
-const passage = prompt.split(planning?'交付字段为\n':'交付字段\n').at(-1).split('\n\n')[0];
+const specMarker = planning?'交付字段为\n':'交付字段\n';
+const passage = prompt.includes(specMarker) ? prompt.split(specMarker).at(-1).split('\n\n')[0] : '{}';
 const fields = free?{}:JSON.parse(passage);
 const sequence = Number(prompt.match(/本次序号和上次标记\n\[(\d+),/)?.[1] ?? 1);
 const rawInputs = free?'{}':planning ? prompt.split('画布与对话（作为数据读取）\n')[1].split('\n\n')[0]
@@ -162,6 +163,16 @@ if(planning&&inputs.protocol===1){
    reset:true,name:'规划草稿',goal:restatement.goal,limit:40,nodes:[{id:'start',type:'start'},worker,{id:'end',type:'end'}],
    edges:[{from:'start',to:'worker'},{from:'worker',to:'end'}],
   };
+  const end=data.change.nodes.find(node=>node.type==='end');
+  if(key==='delivery-object')end.deliver={node:'worker',field:'result'};
+  if(key==='delivery-null')end.deliver=null;
+  if(key==='delivery-blank')end.deliver=' ';
+  if(key==='delivery-short')end.deliver='result';
+  if(key==='reject-delivery'){
+   end.deliver={node:'worker',field:'missing'};
+   if(inputs.repair&&(inputs.repair.path!=='$.change.nodes[2].deliver'||JSON.parse(inputs.repair.value).field!=='missing'))
+    throw Error('repair did not carry the rejected delivery reference');
+  }
  } else if(key.startsWith('ask')||key.startsWith('mixed')){
   data.stage='clarify';
   data.questions=[{category:'access',text:'是否只读？',options:['只读','修改文件']}];
@@ -295,6 +306,13 @@ if(prompt.includes('[credential-probe]')){
 }
 let answer = free?'续接 '+history.length+' : '+prompt:prompt.includes('[invalid]') ? 'invalid JSON' : '\x60\x60\x60json\n' + JSON.stringify(output) + '\n\x60\x60\x60';
 if (planning && inputs.protocol === 1 && inputs.turn.requestKey.startsWith('repair-json') && !inputs.repair) answer = 'invalid JSON';
+if (planning&&inputs.protocol===1&&inputs.turn.requestKey==='repair-diagnostic'&&!inputs.repair)
+ answer='Authorization: Bearer fake-sensitive-credential\n'+'中'.repeat(7000);
+if (planning&&inputs.protocol===1&&inputs.turn.requestKey.startsWith('replay-')){
+ const captured=JSON.parse(await readFile(new URL('./real-planning-replies.json',import.meta.url),'utf8'));
+ answer=captured[inputs.turn.requestKey.slice('replay-'.length)];
+ if(typeof answer!=='string')throw Error('Unknown recorded model reply');
+}
 if(deepCode&&format==='antigravity'&&process.env.FAKE_DEEP==='json')answer=JSON.stringify({code:deepCode});
 if (planning) {
   const safe = format === 'codex' ? args.includes('read-only') && args.includes('shell_tool')

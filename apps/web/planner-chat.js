@@ -284,8 +284,11 @@ function paintPlannerMessages(){
   }else if(output?.stage==='plan')card=outlineCard(turn,idle&&turn===currentOutline&&planningSession.stage==='awaiting_structure');
   if(card){card.dataset.revision=planningSession.revision;list.append(card)}
   if(!output&&turn===last&&!['queued','running','done'].includes(turn.status)){
-   const state=planCard(planStageLabels[turn.status]||'规划状态','activity','<p>'+esc(turn.error||'可以继续调整规划。')+'</p>');
-   if(idle&&planningSession.stage==='drafting')planActions(state,planButton('重试生成草稿',()=>planningAction('turns',{})));
+   const retryDraft=idle&&planningSession.stage==='drafting';
+   const state=planCard(retryDraft&&turn.status==='failed'?'草稿生成失败':planStageLabels[turn.status]||'规划状态',
+    'activity','<p>'+esc(turn.error||'可以继续调整规划。')+'</p>'+
+    (retryDraft?'<small>已保留确认的需求。重试会继续生成草稿。</small>':''));
+   if(retryDraft)planActions(state,planButton('重试生成草稿',()=>planningAction('turns',{cli:plannerDriverChoice}),true));
    else if(idle&&turn.input.text)planActions(state,planButton('重试本轮',()=>sendPlannerMessage(turn.input.text,turn.input.skipClarify)));
    list.append(state);
   }

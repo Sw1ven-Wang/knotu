@@ -1,4 +1,4 @@
-import { fieldTypes, inputSources, schema, validFieldName } from './contracts.js';
+import { ancestors, fieldTypes, inputSources, schema, validFieldName } from './contracts.js';
 import { phaseRule } from './routing.js';
 import { validateGraph } from './validate.js';
 import { worktreeDefaults } from './workspace-defaults.js';
@@ -89,6 +89,16 @@ function flag(value: unknown, fallback: boolean): boolean {
   if (typeof value !== 'boolean') throw Error('需要布尔值');
   return value;
 }
+export class PlanPatchError extends Error {
+  constructor(message:string, readonly path:string, readonly value:unknown) { super(message); }
+}
+function at<T>(path:string, value:unknown, operation:()=>T):T {
+  try { return operation(); }
+  catch(error) {
+    if (error instanceof PlanPatchError) throw error;
+    throw new PlanPatchError((error as Error).message,path,value);
+  }
+}
 function fields(raw: unknown, inputs: true): Input[];
 function fields(raw: unknown, inputs?: false): Field[];
 function fields(raw: unknown, inputs = false): Field[] {
@@ -101,7 +111,8 @@ function fields(raw: unknown, inputs = false): Field[] {
     seen.add(name);
     return inputs
       ? { name, type, source: text(field.source, '输入来源', 220), first: flag(field.first, true), rework: flag(field.rework, true) }
-      : { name, type, note: field.note ? text(field.note, '字段用途', 1000) : '', publish: field.publish ? fieldName(field.publish) : '' };
+      : { name, type, note: field.note ? text(field.note, '字段用途', 1000) : '',
+        publish: field.publish === true ? name : field.publish ? fieldName(field.publish) : '' };
   });
   if (!inputs && !result.length) throw Error('CLI 步骤至少需要一个交付字段');
   return result;
@@ -116,7 +127,7 @@ function rule(raw: unknown): Condition {
   return { op, value: String(condition.value), ...(op !== 'round' ? { field: fieldName(condition.field) } : {}) };
 }
 
-function changeNode(flow: Graph, patch: Record<string, unknown>, env: CompilePlanEnv) {
+function changeNode(flow: Graph, patch: Record<string, unknown>, env: CompilePlanEnv, path:string) {
   const nodeId = id(patch.id);
   let node = flow.nodes.find(item => item.id === nodeId);
   const kind = choice(patch.type ?? node?.type, ['agent','start','end','branch','join','loop','discussion'], '节点类型');
@@ -144,10 +155,11 @@ function changeNode(flow: Graph, patch: Record<string, unknown>, env: CompilePla
   if (node.type === 'agent') {
     if (patch.cli !== undefined) node.cli = choice(patch.cli, env.enabledClis, '执行工具');
     if (patch.prompt !== undefined) node.prompt = text(patch.prompt, '本步任务', 24000);
-    if (patch.fields !== undefined) node.fields = fields(patch.fields);
-    if (patch.inputs !== undefined) node.inputs = fields(patch.inputs, true);
+    if (patch.fields !== undefined) node.fields = at(path+'.fields',patch.fields,()=>fields(patch.fields));
+    if (patch.inputs !== undefined) node.inputs = at(path+'.inputs',patch.inputs,()=>fields(patch.inputs,true));
     if (patch.delivery !== undefined) node.delivery = choice(patch.delivery, ['single','stream'], '输出方式');
-    if (patch.permission !== undefined) node.permission = choice(patch.permission, ['read-only','workspace-write','workspace-write-no-shell'], '节点权限');
+    if (patch.permission !== undefined) node.permission = at(path+'.permission',patch.permission,()=>
+      choice(patch.permission,['read-only','workspace-write','workspace-write-no-shell'],'节点权限'));
     if (patch.workspace !== undefined) node.workspace = choice(patch.workspace, ['shared','worktree'], '工作区');
     if (patch.sessionPolicy !== undefined) node.sessionPolicy = choice(patch.sessionPolicy, ['fresh','run','persistent'], '会话策略');
     if (patch.shareContext !== undefined) node.shareContext = choice(patch.shareContext, ['none','summary'], '上下文共享');
@@ -172,7 +184,35 @@ function changeNode(flow: Graph, patch: Record<string, unknown>, env: CompilePla
   if (node.type === 'join' && patch.mergeArtifacts !== undefined) node.mergeArtifacts = flag(patch.mergeArtifacts, false);
   if (node.type === 'join' && patch.pairMode !== undefined) node.pairMode = choice(patch.pairMode, ['task','arrival'], '汇合配对方式');
   if (node.type === 'end' && patch.finish !== undefined) node.finish = choice(patch.finish, ['all','first'], '交付方式');
-  if (node.type === 'end' && patch.deliver !== undefined) node.deliver = text(patch.deliver, '最终交付字段', 160);
+  if (node.type === 'end' && Object.hasOwn(patch,'deliver')) node.deliver = at(path+'.deliver',patch.deliver,()=>delivery(patch.deliver));
+}
+
+function delivery(value: unknown): string | undefined {
+  if (value == null || typeof value === 'string' && !value.trim()) return undefined;
+  if (typeof value === 'string') return text(value,'最终交付字段（节点ID.字段名）',165);
+  const ref = object(value,'最终交付字段');
+  keys(ref,['node','field'],'最终交付字段');
+  return id(ref.node)+'.'+fieldName(ref.field);
+}
+
+function normalizeDeliveries(flow: Graph, patches: Record<string,unknown>[]) {
+  for (const end of flow.nodes) {
+    if (end.type !== 'end' || end.deliver === 'auto') continue;
+    const upstream = new Set(flow.edges.filter(edge=>edge.to===end.id).map(edge=>edge.from));
+    const prior = upstream.size === 1 ? flow.nodes.find(node=>upstream.has(node.id)) : undefined;
+    const fields = prior ? schema(prior) : [];
+    if (end.deliver === undefined) {
+      if (prior && fields.length === 1) end.deliver = prior.id+'.'+fields[0].name;
+    } else if (prior && fields.some(field=>field.name===end.deliver)) {
+      end.deliver = prior.id+'.'+end.deliver;
+    }
+    if (end.deliver === undefined || ancestors(flow,end.id).some(node=>
+      schema(node).some(field=>node.id+'.'+field.name===end.deliver))) continue;
+    const index = patches.findIndex(patch=>patch.id===end.id);
+    const path = index < 0 ? '$.change (end '+end.id+'.deliver)' : '$.change.nodes['+index+'].deliver';
+    throw new PlanPatchError('交付节点「'+end.name+'」需要选择实际声明的上游字段，格式为 节点ID.字段名。',
+      path,index < 0 ? end.deliver : patches[index].deliver ?? end.deliver);
+  }
 }
 
 function edgeReference(value: unknown) {
@@ -196,10 +236,13 @@ function changeEdge(flow: Graph, patch: Record<string, unknown>) {
   }
   if (patch.first !== undefined || patch.rework !== undefined) {
     const copy = ({ op, field, value, expr }: Condition): Condition => op === 'custom' ? { op, expr } : { op, field, value: value ?? '' };
-    edge.phases = {
-      first: patch.first === undefined ? copy(phaseRule(edge,'first')) : rule(patch.first),
-      rework: patch.rework === undefined ? copy(phaseRule(edge,'rework')) : rule(patch.rework),
+    const forPhase = (phase:'first'|'rework'):Condition => {
+      const value = patch[phase];
+      if (value === false) return { op:'never',value:'' };
+      if (value === undefined || value === true) return copy(phaseRule(edge,phase));
+      return rule(value);
     };
+    edge.phases = { first:forPhase('first'),rework:forPhase('rework') };
   }
   if (patch.fieldMap !== undefined) {
     if (patch.fieldMap === null) delete edge.fieldMap;
@@ -308,7 +351,10 @@ export function compilePlan(base: Graph, change: unknown, env: CompilePlanEnv): 
   if (new Set(nodes.map(node => node.id)).size !== nodes.length ||
       new Set(edges.map(edge => { const { from, to } = edgeReference(edge); return from+'>'+to; })).size !== edges.length)
     throw Error('一次修改中出现重复节点或连线');
-  nodes.forEach(node => changeNode(next,node,env));
+  nodes.forEach((node,index)=>{
+    const path = '$.change.nodes['+index+']';
+    at(path,node,()=>changeNode(next,node,env,path));
+  });
   if (reset) {
     const positions = new Map(base.nodes.map(node => [node.id,node]));
     for (const node of next.nodes) {
@@ -318,7 +364,7 @@ export function compilePlan(base: Graph, change: unknown, env: CompilePlanEnv): 
       if (previous.y !== undefined) node.y = previous.y;
     }
   }
-  edges.forEach(edge => changeEdge(next,edge));
+  edges.forEach((edge,index)=>at('$.change.edges['+index+']',edge,()=>changeEdge(next,edge)));
   const removedChannels = new Set(list(patch.removeChannels ?? [],'移除通道',550).map(id));
   next.channels = next.channels.filter(channel => !removedChannels.has(channel.id));
   const changedChannels = new Set<string>();
@@ -337,7 +383,8 @@ export function compilePlan(base: Graph, change: unknown, env: CompilePlanEnv): 
     else next.channels.push(channel);
   }
   const effective = worktreeDefaults(next,env.gitWorkspace);
-  validatePlan(effective,reset ? undefined : base,env);
+  normalizeDeliveries(effective,nodes);
+  at('$.change',change,()=>validatePlan(effective,reset ? undefined : base,env));
   return effective;
 }
 
