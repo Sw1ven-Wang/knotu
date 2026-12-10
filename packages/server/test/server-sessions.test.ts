@@ -116,8 +116,8 @@ test('observes the combined workflow and planner subprocess budget', async ()=>{
   await connect();
   const probe=join(directory,'processes.ndjson');
   const barrier=join(directory,'release-overlap');
-  const slow=agent('slow','codex',{prompt:'[node=slow] [probe='+probe+'] [wait-for='+barrier+']'});
-  const fast=agent('fast','codex',{prompt:'[node=fast] [probe='+probe+']'});
+  const slow=agent('slow','codex',{permission:'read-only',prompt:'[node=slow] [probe='+probe+'] [wait-for='+barrier+']'});
+  const fast=agent('fast','codex',{permission:'read-only',prompt:'[node=fast] [probe='+probe+']'});
   const fixture=graph('共享进程预算',[start,slow,fast,end],[link('start','slow'),link('start','fast'),link('slow','end'),link('fast','end')]);
   const {id}=await api('workflows','POST',{graph:fixture},201);
   const run=await api('workflows/'+id+'/runs','POST',undefined,201);

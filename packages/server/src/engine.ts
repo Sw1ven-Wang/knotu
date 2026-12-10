@@ -39,6 +39,9 @@ export class Engine {
   readonly channels: AgentChannels;
   readonly sessions: Sessions;
   private readonly adapters: Map<Cli, CliAdapter>;
+  private readonly waitingShared = new Set<string>();
+  private sharedWriter: string | undefined;
+  private sharedWaitInPass = false;
   private readonly activeDiscussions=new Set<string>();
   private readonly planningProcesses=new Map<number,ProcessIdentity>();
   private readonly stateReadDeny:string[];
@@ -173,7 +176,7 @@ export class Engine {
     const row = this.store.run(id), state = this.store.state(row);
     const dispatches = this.store.dispatches(id), cleanup = this.blockedProcesses(row.workflow_id);
     return { id, workflowId: row.workflow_id, versionId: row.workflow_version_id, status: row.status,
-      revision: row.revision, cleanup, reason: cleanup[0]?.reason ?? row.reason, failedNode: state.failedNode, count: state.count, goal: state.goal, material: state.material,
+      revision: row.revision, cleanup, waitingSharedWorkspace: row.status==='running'&&this.waitingShared.has(id), reason: cleanup[0]?.reason ?? row.reason, failedNode: state.failedNode, count: state.count, goal: state.goal, material: state.material,
       release:this.artifacts.releaseView(id), conflict:this.conflict(id),
       outputs: state.outputs, missing: summarize(this.store.version(row.workflow_version_id), state).missing,
       active: dispatches.filter(dispatch => dispatch.status === 'running' && dispatch.turn_kind !== 'takeover').map(dispatch => dispatch.node_key),
@@ -218,9 +221,26 @@ export class Engine {
     if(!available)throw new HttpError(422,node.name+'：'+reason);
   }
 
+  private writesShared(node:AgentNode, cwd?:string|null): boolean {
+    return node.permission!=='read-only'&&(cwd?cwd===this.workspace:node.workspace!=='worktree');
+  }
+
+  private sharedBusy(): boolean {
+    return Boolean(this.sharedWriter||this.store.db.prepare(
+      'SELECT 1 FROM dispatches d JOIN agent_sessions s ON d.session_id=s.id WHERE s.cwd=? AND d.cleanup_error IS NOT NULL LIMIT 1'
+    ).get(this.workspace));
+  }
+
+  private mayWriteShared(node:AgentNode,cwd?:string|null):boolean {
+    if(!this.writesShared(node,cwd)||!this.sharedBusy())return true;
+    this.sharedWaitInPass=true;
+    return false;
+  }
+
   start(workflowId: string) {
     this.assertProcessSafety(workflowId);
     const id = randomUUID();
+    let startWarning:string|undefined;
     this.store.transaction(() => {
       const base=this.worktrees.baseline(), version=this.store.workflow(workflowId);
       const graph=worktreeDefaults(this.store.version(version.version_id),Boolean(base));
@@ -241,13 +261,18 @@ export class Engine {
         this.worktrees.assertPersistentAvailable({id,workflow_id:workflowId},node);
         if(node.sessionPolicy==='persistent'&&this.worktrees.dirtyPersistent({id,workflow_id:workflowId},node))throw new HttpError(409,'持久隔离工作区有未提交改动：'+node.name);
       }
+      if(graph.nodes.some(node=>node.type==='agent'&&this.writesShared(node))&&
+        (this.sharedBusy()||this.store.runningIds().some(runId=>
+          this.runGraph(this.store.run(runId)).nodes.some(node=>node.type==='agent'&&this.writesShared(node)))))
+        startWarning='已有运行可能写入共享工作区。共享写入会排队，可改用隔离工作区并行运行。';
       const state = createRun(graph);
       this.store.db.prepare("INSERT INTO runs (id,workflow_id,workflow_version_id,status,state_json,started_at,base_sha,workspace_defaults) VALUES (?,?,?,'running',?,?,?,1)")
         .run(id, workflowId, version.version_id, JSON.stringify(state), this.store.timestamp(),base);
+      if(startWarning)this.store.log(id,[{title:'共享工作区',output:startWarning}]);
     });
     this.changed(id);
     this.schedule();
-    return this.view(id);
+    return {...this.view(id),startWarning};
   }
 
   pause(id: string, reason='运行已暂停') {
@@ -261,6 +286,7 @@ export class Engine {
       this.store.writeRun(id, resume(this.store.state(row)), 'paused', reason);
       return dispatches;
     });
+    this.waitingShared.delete(id);
     for (const dispatch of cancelled) {
       this.active.get(dispatch.id)?.controller.abort();
       this.dispatchEvent(dispatch, 'cancelled');
@@ -318,7 +344,14 @@ export class Engine {
     if (this.lastLaunch !== 'plan') this.launchNextPlan();
     let operations = 0;
     for (const id of this.store.runningIds()) {
+      this.sharedWaitInPass=false;
       while (operations++ < 100 && this.advance(id)) {}
+      const waiting=this.sharedWaitInPass&&this.store.run(id).status==='running';
+      if(waiting!==this.waitingShared.has(id)){
+        if(waiting)this.waitingShared.add(id);
+        else this.waitingShared.delete(id);
+        this.changed(id);
+      }
       if (operations >= 100) { this.schedule(); break; }
     }
     while (this.launchNextPlan()) {}
@@ -357,7 +390,7 @@ export class Engine {
       const node = getNode(graph, token.id);
       if(node.type==='join'&&node.mergeArtifacts)return !state.running.length;
       if (node.type !== 'agent') return true;
-      if (this.active.size >= this.maxCli) return false;
+      if (!this.mayWriteShared(node)||this.active.size >= this.maxCli) return false;
       const session = this.sessions.select(row, node);
       return !session || !this.sessions.busy(session.id);
     });
@@ -407,10 +440,10 @@ export class Engine {
       this.changed(row.id);
       return true;
     }
-    if(this.active.size>=this.maxCli)return false;
     const step=discussionStep(node,progress)!;
     const participant=getNode(graph,step.nodeId);
     if(participant.type!=='agent')throw Error('讨论参与者已失效。');
+    if(!this.mayWriteShared(participant)||this.active.size>=this.maxCli)return false;
     const preferred=this.sessions.select(row,participant);
     if(preferred&&this.sessions.busy(preferred.id))return false;
     let prepared;
@@ -466,7 +499,7 @@ export class Engine {
       });
       this.dispatchEvent(dispatch,output?'done':'failed');
       this.changed(row.id);
-    },error=>this.publish({type:'error',runId:row.id,message:message(error)}),key);
+    },error=>this.publish({type:'error',runId:row.id,message:message(error)}),{discussionId:key,writer:this.writesShared(participant)});
     return true;
   }
 
@@ -480,7 +513,7 @@ export class Engine {
     for(const dispatch of dispatches){
       if(dispatch.status!=='waiting'||this.active.has(dispatch.id)||this.channels.pending(dispatch.id))continue;
       const node=getNode(graph,dispatch.node_key);
-      if(node.type!=='agent')continue;
+      if(node.type!=='agent'||!this.mayWriteShared(node))continue;
       const request=dispatch.turn_kind==='delegate'?this.delegateRequest(dispatch):this.workflowRequest(graph,state,dispatch);
       this.store.db.prepare("UPDATE dispatches SET status='running' WHERE id=?").run(dispatch.id);
       this.dispatchEvent(dispatch,'running');
@@ -497,7 +530,7 @@ export class Engine {
         return true;
       }
       const node=getNode(graph,assignment.to_node);
-      if(node.type!=='agent')continue;
+      if(node.type!=='agent'||!this.mayWriteShared(node))continue;
       const session=this.sessions.select(row,node);
       if(session&&this.sessions.busy(session.id)){
         // A persistent session waiting in another Run cannot acquire this Run's waiting session.
@@ -517,7 +550,7 @@ export class Engine {
       const node=getNode(graph,item.to_node);
       if(node.type!=='agent')continue;
       const session=this.sessions.messageSession(row,node);
-      if(!session||this.sessions.busy(String(session.id)))continue;
+      if(!session||!this.mayWriteShared(node,session.cwd)||this.sessions.busy(session.id))continue;
       this.reserveAux(row,node,'message',undefined,String(session.id));
       return true;
     }
@@ -939,11 +972,13 @@ export class Engine {
     this.assertProcessSafety(this.sessions.get(id).workflow_id);
     if (!prompt.trim() || prompt.length > 24000) throw new HttpError(400,'请输入有效的对话内容。');
     if (this.active.size >= this.maxCli) throw new HttpError(409,'本机 CLI 并发槽位已满，请稍后继续。');
-    const { dispatch, node } = this.store.transaction(() => {
+    const { dispatch, node, writer } = this.store.transaction(() => {
       const session = this.sessions.get(id);
       if (!this.sessions.canTakeOver(session)) throw new HttpError(409,'任务执行中不可接管，或此会话尚无可恢复的 CLI ID。');
       const row = this.store.run(session.run_id), graph = this.runGraph(row), node = getNode(graph,session.node_key);
       if (node.type!=='agent') throw new HttpError(409,'此节点没有可恢复的 Agent。');
+      const writer=this.writesShared(node,session.cwd);
+      if(writer&&this.sharedBusy())throw new HttpError(409,'等待共享工作区，请稍后接管。');
       this.assertPermission(node);
       if (node.providerProfile) this.providers.load(node.providerProfile,node.cli);
       const dispatch: DispatchRow = { id:randomUUID(), run_id:row.id, token_id:randomUUID(), node_key:node.id,
@@ -951,7 +986,7 @@ export class Engine {
       this.store.db.prepare("INSERT INTO dispatches (id,run_id,token_id,node_key,session_id,attempt,status,started_at,turn_kind) VALUES (?,?,?,?,?,1,'running',?,'takeover')")
         .run(dispatch.id,row.id,dispatch.token_id,node.id,session.id,this.store.timestamp());
       this.store.db.prepare("UPDATE agent_sessions SET status='busy' WHERE id=?").run(session.id);
-      return {dispatch,node};
+      return {dispatch,node,writer};
     });
     this.dispatchEvent(dispatch,'running');
     this.track(dispatch.id,async signal=>{
@@ -968,14 +1003,16 @@ export class Engine {
         this.sessions.idle(dispatch.session_id);
       });
       this.dispatchEvent(dispatch,status);
-    },error=>this.publish({type:'error',runId:dispatch.run_id,message:message(error)}));
+    },error=>this.publish({type:'error',runId:dispatch.run_id,message:message(error)}),{writer});
     return dispatch;
   }
 
-  private track(id: string, operation: (signal: AbortSignal) => Promise<void>, onError: (error: unknown) => void, discussionId?:string) {
+  private track(id: string, operation: (signal: AbortSignal) => Promise<void>, onError: (error: unknown) => void, {discussionId,writer=false}:{discussionId?:string;writer?:boolean}={}) {
+    if(writer)this.sharedWriter=id;
     const controller = new AbortController();
     const done = Promise.resolve().then(() => operation(controller.signal)).catch(onError).finally(() => {
       this.active.delete(id);
+      if(this.sharedWriter===id)this.sharedWriter=undefined;
       if(!this.closed)this.worktrees.cleanup();
       if(discussionId)this.activeDiscussions.delete(discussionId);
       this.schedule();
@@ -990,6 +1027,7 @@ export class Engine {
   }
 
   private launchDispatch(dispatch: DispatchRow, node: AgentNode, request: AgentRequest, resuming=false) {
+    const retained=dispatch.turn_kind==='message'&&dispatch.session_id?this.sessions.get(dispatch.session_id).cwd:undefined;
     this.track(dispatch.id, async signal => {
       if(this.pauseForDisabledCli(dispatch.run_id,node))return;
       let result: { output: Data; contextSummary?:string } | { error: string };
@@ -1056,7 +1094,7 @@ export class Engine {
         this.dispatchEvent(dispatch,status);
         this.changed(dispatch.run_id);
       }
-    }, error => this.publish({ type: 'error', runId: dispatch.run_id, message: message(error) }));
+    }, error => this.publish({ type: 'error', runId: dispatch.run_id, message: message(error) }),{writer:this.writesShared(node,retained)});
   }
 
   plan(input: { id: string; cli: Cli; body: PromptInput }): Plan {

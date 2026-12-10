@@ -108,3 +108,7 @@ git branch -D -- weave/abc123/build
 ## 开发验证
 
 `npm test` 使用假 CLI。完整套件最多使用两个 Vitest worker，耗时取决于本机，可在后台运行并查看完整日志。可在 Linux 使用 `npm run smoke:cli` 验证真实 CLI 对模拟端点的请求。经授权使用模型额度时，先运行 `npm run build`，再运行 `node packages/server/test/fixtures/m6-smoke.mjs`，脚本在临时仓库验证委托、产物合并、审核、发布及手动合并，最多启动 12 个 CLI 回合。
+
+### 共享工作区排队
+
+每个项目同一时间只派发一个可写的共享工作区回合。其他 Run 仍可启动，轮到可写节点时会显示「等待共享工作区」。只读节点和独立 worktree 的节点不受此排队限制，还会受到本机 CLI 并发上限约束。

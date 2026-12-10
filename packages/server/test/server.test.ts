@@ -186,7 +186,7 @@ test.each([['[failure]', '退出'], ['[invalid]', 'JSON'], ['[delay=1500]', '等
 
 test('enforces one shared two-process limit across workflow dispatch and planning', async () => {
   await connect();
-  const three = ['a', 'b', 'c'].map(id => agent(id, 'codex', { prompt: '[node=' + id + '] [delay=160]' }));
+  const three = ['a', 'b', 'c'].map(id => agent(id, 'codex', { permission: 'read-only', prompt: '[node=' + id + '] [delay=160]' }));
   const fixture = graph('并发上限', [start, ...three, end], three.flatMap(a => [link('start', a.id), link(a.id, 'end')]));
   const { id } = await api('workflows', 'POST', { graph: fixture }, 201);
   const run = await api('workflows/' + id + '/runs', 'POST', undefined, 201);
