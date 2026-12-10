@@ -14,7 +14,7 @@ const httpStatus=(reason:string,codes:string)=>new RegExp(
 ).test(reason);
 
 export function classifyFailure(reason:string):FailureKind {
-  if(/insufficient[_ -]quota|quota.{0,30}(?:exhausted|exceeded)|(?:monthly|weekly|daily|billing|usage)[_ -]?(?:quota|limit)|credit balance|(?:out of|no remaining) credits|额度.{0,6}(?:不足|用完|耗尽)|欠费/i.test(reason))
+  if(/insufficient[_ -]quota|quota.{0,30}(?:exhausted|exceeded)|(?:monthly|weekly|daily|billing|usage)[_ -]?(?:quota|limit)|credit balance|(?:5|five)[ _-]?hour limit (?:reached|hit)|(?:you['’]ve|you have) hit your (?:ChatGPT )?(?:usage )?limit|quota[_ -]?(?:exhausted|limit reached)|resource[_ -]exhausted.{0,90}(?:quota|daily)|(?:out of|no remaining) credits|额度.{0,6}(?:不足|用完|耗尽)|欠费/i.test(reason))
     return 'quota_exhausted';
   if(/(?:http(?: status)?[ :]+|status(?: code)?[ :]+)401\b|unauthorized|authentication (?:failed|required)|invalid[_ -]?(?:api key|token)|not logged in|token (?:has )?expired|未登录|认证失败/i.test(reason))
     return 'authentication';
@@ -42,20 +42,54 @@ export function parseQuotaResetAt(reason:string, now=Date.now()):number|undefine
     const at=now+Number(retry[1])*1000;
     if(Number.isSafeInteger(at)&&at>now&&at<=8.64e15)return at;
   }
+  const relative=reason.match(/(?:resets?|try again) in\s+([\dhms .a-z]+)(?=[^\w\s]|$)/i)?.[1];
+  if(relative){
+    const units={h:3600,m:60,s:1};
+    const seconds=[...relative.matchAll(/(\d+)\s*(h(?:ours?)?|m(?:in(?:ute)?s?)?|s(?:ec(?:ond)?s?)?)\b/gi)]
+      .reduce((sum,part)=>sum+Number(part[1])*units[part[2][0].toLowerCase() as keyof typeof units],0);
+    const at=now+seconds*1000;
+    if(seconds>0&&Number.isSafeInteger(at)&&at<=8.64e15)return at;
+  }
+  const pipe=reason.match(/\|\s*(\d{10}|\d{13})\b/);
+  if(pipe){
+    const at=Number(pipe[1])*(pipe[1].length===10?1000:1);
+    if(at>now)return at;
+  }
   const dated=reason.match(/(?:reset(?:s)?(?:[-_ ]at|[-_ ]time)?|retry[-_ ]after|try again (?:at|on)|重置(?:时间)?)[ "'=:：]+([^\n"]+)/i)?.[1];
   if(!dated)return;
   const iso=dated.match(/^\d{4}-\d\d-\d\d(?:[T ]\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:\s*(?:Z|[+-]\d\d:?\d\d))?)?/i)?.[0];
   const epoch=dated.match(/^\d{10}(?:\d{3})?\b/)?.[0];
   let at=iso?Date.parse(iso):epoch?Number(epoch)*(epoch.length===10?1000:1):Date.parse(dated.replace(/[.;]$/,''));
   if(!Number.isFinite(at)){
-    const clock=dated.match(/^(\d{1,2}):(\d{2})(?:\s*([ap]m))?\b/i);
-    if(!clock)return;
-    const hour=Number(clock[1]),minutes=Number(clock[2]),meridiem=clock[3]?.toLowerCase();
+    const clock=dated.match(/^(\d{1,2})(?::(\d{2}))?(?:\s*([ap]m))?\b/i);
+    if(!clock||!clock[2]&&!clock[3])return;
+    const hour=Number(clock[1]),minutes=Number(clock[2]??0),meridiem=clock[3]?.toLowerCase();
     if(hour>(meridiem?12:23)||minutes>59||meridiem&&hour===0)return;
-    const local=new Date(now);
-    local.setHours(meridiem?hour%12+(meridiem==='pm'?12:0):hour,minutes,0,0);
-    if(local.getTime()<=now)local.setDate(local.getDate()+1);
-    at=local.getTime();
+    const hours=meridiem?hour%12+(meridiem==='pm'?12:0):hour;
+    const timezone=dated.match(/\(([A-Za-z_]+(?:\/[A-Za-z_+-]+)+)\)/)?.[1];
+    if(timezone){
+      try{
+        const formatter=new Intl.DateTimeFormat('en-CA',{timeZone:timezone,hourCycle:'h23',year:'numeric',
+          month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit'});
+        const wall=(time:number)=>{
+          const parts=Object.fromEntries(formatter.formatToParts(time).map(part=>[part.type,Number(part.value)]));
+          return Date.UTC(parts.year,parts.month-1,parts.day,parts.hour,parts.minute,parts.second);
+        };
+        const local=new Date(wall(now));
+        local.setUTCHours(hours,minutes,0,0);
+        const toReal=(target:number)=>{
+          const guess=target+Math.floor(now/1000)*1000-wall(now);
+          return guess+target-wall(guess);
+        };
+        at=toReal(local.getTime());
+        if(at<=now){local.setUTCDate(local.getUTCDate()+1);at=toReal(local.getTime());}
+      }catch{return;}
+    }else{
+      const local=new Date(now);
+      local.setHours(hours,minutes,0,0);
+      if(local.getTime()<=now)local.setDate(local.getDate()+1);
+      at=local.getTime();
+    }
   }
   return at>now&&at<=8.64e15?at:undefined;
 }

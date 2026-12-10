@@ -377,10 +377,11 @@ export class Store {
         FROM events e JOIN dispatches d ON d.id=e.dispatch_id JOIN team_activations a ON a.id=d.team_id
         WHERE a.run_id=l.run_id AND a.owner_node=l.owner_node AND d.status IN ('running','waiting','retrying')
       ),active_since)-active_since)),active_count=0,active_since=NULL WHERE active_count>0;`);
-      this.db.prepare("UPDATE dispatches SET status='interrupted',ended_at=? WHERE status IN ('running','waiting','retrying')").run(now);
-      this.db.exec(`UPDATE delegations SET status='cancelled',team_reserved=0 WHERE team_id IS NULL AND status IN ('queued','running');
+      const quotaPaused="run_id IN (SELECT id FROM runs WHERE status='paused' AND reason LIKE '额度等待 · %')";
+      this.db.prepare("UPDATE dispatches SET status='interrupted',ended_at=? WHERE status IN ('running','waiting','retrying') AND NOT (status='waiting' AND "+quotaPaused+")").run(now);
+      this.db.exec(`UPDATE delegations SET status='cancelled',team_reserved=0 WHERE team_id IS NULL AND status IN ('queued','running') AND NOT (${quotaPaused});
         UPDATE delegations SET status='interrupted',team_reserved=0 WHERE team_id IS NOT NULL AND status='running';
-        UPDATE mailbox SET status='cancelled',team_reserved=0 WHERE status='queued' AND team_id IS NULL;`);
+        UPDATE mailbox SET status='cancelled',team_reserved=0 WHERE status='queued' AND team_id IS NULL AND NOT (${quotaPaused});`);
       for (const id of ids) this.writeRun(id, reset(this.state(this.run(id))), 'paused', this.dispatches(id).find(dispatch=>dispatch.cleanup_error)?.cleanup_error ?? 'Weave 已重启，请确认后重试。');
     });
   }

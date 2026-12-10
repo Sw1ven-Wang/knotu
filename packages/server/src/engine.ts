@@ -46,7 +46,8 @@ type DiscussionTurnResult =
   | {outcome:'spoke';speech:Data}
   | {outcome:'abstained';explicit:boolean;error?:string}
   | {outcome:'withdrawn'|'cancelled'}
-  | {outcome:'budget_paused'|'hard_failure';error:string};
+  | {outcome:'budget_paused'|'hard_failure';error:string}
+  | {outcome:'quota_paused';failure:TurnFailure};
 class WaitingForDelegation extends Error {}
 type Execution = {dispatch?:DispatchRow;node?:AgentNode;freeText?:string;discussion?:DiscussionPhase;
   overrideCwd?:string;planningProcess?:PlanningProcess;cycle?:AttemptCycle;outputSchema?:Record<string,unknown>};
@@ -435,7 +436,12 @@ export class Engine {
       if (limit !== undefined) this.store.db.prepare('UPDATE runs SET budget_json=? WHERE id=?').run(JSON.stringify({ limit }), id);
       if(this.closed)throw new HttpError(409,'Weave 正在关闭。');
       this.quota.consume(id,scheduledAt);
-      this.store.writeRun(id, resume(this.store.state(row)), 'running');
+      const state=resume(this.store.state(row));
+      if(row.reason?.startsWith('额度等待 · ')){
+        const waiting=new Set(allDispatches.filter(dispatch=>dispatch.turn_kind==='workflow'&&dispatch.status==='waiting').map(dispatch=>dispatch.token_id));
+        state.running=this.store.state(row).running.filter(token=>waiting.has(token));
+      }
+      this.store.writeRun(id,state,'running');
     });
     this.quota.disarm(id);
     this.changed(id);
@@ -694,6 +700,7 @@ export class Engine {
         dispatch,speaker:participant,phase:step.phase,round:progress.round,topic:String(topic??''),
         background:inputs,history:discussionBackground(progress,node.keepRecentRounds??1),signal,
       });
+      if(result.outcome==='quota_paused'){this.pauseAuxQuota(dispatch,result.failure);return;}
       if(result.outcome==='cancelled')return;
       if(result.outcome==='budget_paused'){this.pause(row.id,result.error);return}
       const output=result.outcome==='spoke'?result.speech:undefined;
@@ -721,6 +728,29 @@ export class Engine {
       this.changed(row.id);
     },error=>this.publish({type:'error',runId:row.id,message:message(error)}),{discussionId:key,writer:this.writesShared(participant)});
     return true;
+  }
+
+  private pauseAuxQuota(dispatch:DispatchRow,failure:TurnFailure){
+    if(this.closed||this.store.dispatch(dispatch.id)?.status!=='running')return;
+    const row=this.store.run(dispatch.run_id);
+    const safe=this.store.dispatch(dispatch.id)?.process_clean===1&&
+      this.store.dispatches(row.id).every(item=>item.id===dispatch.id||item.status!=='running');
+    if(!safe){
+      this.pause(row.id,failure.message+' 有并行派发或进程尚待清理，请检查后继续。');
+      return;
+    }
+    const reason='额度等待 · '+failure.message+(failure.afterSideEffects?' 本回合已有副作用，请检查后手动继续。':'');
+    this.store.transaction(()=>{
+      this.store.db.prepare("UPDATE dispatches SET status='failed',ended_at=? WHERE id=?").run(this.store.timestamp(),dispatch.id);
+      if(dispatch.turn_kind==='delegate')
+        this.store.db.prepare("UPDATE delegations SET status='queued' WHERE child_dispatch_id=? AND status='running'").run(dispatch.id);
+      this.sessions.idle(dispatch.session_id);
+      this.store.writeRun(row.id,this.store.state(row),'paused',reason);
+      this.store.log(row.id,[{title:'额度暂停',nodeId:dispatch.node_key,output:reason}]);
+    });
+    this.quota.failure(row.id,failure,true);
+    this.dispatchEvent(dispatch,'failed');
+    this.changed(row.id);
   }
 
   private cancelChannels(id:string, preserveMailbox=false, preserveTeam=false){
@@ -797,6 +827,7 @@ export class Engine {
         dispatch,speaker,phase:'say',round:progress.round,topic:node.topic??'',
         background:{},history:discussionBackground(progress,1),signal,
       });
+      if(result.outcome==='quota_paused'){this.pauseAuxQuota(dispatch,result.failure);return;}
       if(result.outcome==='cancelled')return;
       if(result.outcome==='budget_paused'){this.pause(row.id,result.error);return}
       if(result.outcome==='hard_failure'){
@@ -1211,6 +1242,7 @@ export class Engine {
         if(cancelled())return {outcome:'cancelled'};
         const error=message(cause);
         if(cause instanceof TeamBudgetPauseError)return {outcome:'budget_paused',error};
+        if(cause instanceof TurnFailure&&cause.kind==='quota_exhausted')return {outcome:'quota_paused',failure:cause};
         if(!(cause instanceof MissingSubmission)){
           this.emitTurnEvent(dispatch,this.sessions.sequence(dispatch.id)+1,{kind:'error',text:error});
           return {outcome:'hard_failure',error};
@@ -1703,7 +1735,10 @@ export class Engine {
           this.changed(dispatch.run_id);
           return;
         }
-        if(error instanceof TurnFailure&&error.kind==='quota_exhausted')quotaError=error;
+        if(error instanceof TurnFailure&&error.kind==='quota_exhausted'){
+          if(dispatch.turn_kind==='delegate'){this.pauseAuxQuota(dispatch,error);return;}
+          quotaError=error;
+        }
         const hasEffects=error instanceof TurnFailure&&error.afterSideEffects&&
           (error.kind==='quota_exhausted'||error.kind==='rate_limit');
         result = { error: message(error)+(hasEffects?' 本回合已有副作用，请检查现场后手动继续。':'') };

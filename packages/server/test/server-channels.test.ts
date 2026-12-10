@@ -372,3 +372,16 @@ test.skipIf(process.platform!=='linux')('refreshes a failed Bubblewrap mount nam
     expect((await capability()).available).toBe(true);
   }
 },16000);
+
+test('resumes a quota-paused discussion at its unfinished speech',async()=>{
+  const design=debate([
+    agent('first','codex',{permission:'read-only',prompt:'[node=first]'}),
+    agent('second','codex',{permission:'read-only',prompt:'[node=second] [quota-once='+join(fixtureRoot,'discussion-quota')+']'}),
+  ],{maxRounds:1,endWhen:'maxRounds'});
+  const run=await launch(design);
+  const paused=await runStatus(run.id,'paused');
+  expect(paused.autoResumeAt).toBeGreaterThan(Date.now());
+  expect(paused.discussions[0].state.transcript).toHaveLength(1);
+  const final=await runStatus(run.id,'done');
+  expect(final.discussions[0].state.transcript.map((entry:{node:string})=>entry.node)).toEqual(['first','second']);
+},15000);

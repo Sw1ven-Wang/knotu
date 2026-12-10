@@ -21,6 +21,11 @@ test('distinguishes quota, rate limits, and other CLI failures',()=>{
   expect(parseQuotaResetAt('quota exhausted, Retry-After: 120',now)).toBe(now+120000);
   expect(parseQuotaResetAt('quota exhausted, resets at 2026-12-10T13:00:00Z',now)).toBe(now+3600000);
   expect(parseQuotaResetAt('quota exhausted',now)).toBeUndefined();
+  expect(classifyFailure("You've hit your limit · resets 3pm (Asia/Shanghai)")).toBe('quota_exhausted');
+  expect(parseQuotaResetAt("You've hit your limit · resets 3pm (Asia/Shanghai)",now)).toBe(Date.parse('2026-12-11T07:00:00Z'));
+  expect(parseQuotaResetAt('Claude AI usage limit reached|1796907600',now)).toBe(1796907600000);
+  expect(parseQuotaResetAt('Codex usage limit. Try again in 2 hours 15 minutes.',now)).toBe(now+8100000);
+  expect(classifyFailure('Antigravity RESOURCE_EXHAUSTED: daily model quota reached')).toBe('quota_exhausted');
 });
 
 test('caps cumulative rate backoff at thirty seconds even with a large base delay',()=>{
@@ -146,3 +151,20 @@ test.each([['codex','partial'],['claude','partial'],['antigravity','partial'],['
     expect(paused.reason).toContain('已有副作用');
     expect((await readFile(probe,'utf8')).match(/"action":"start"/g)).toHaveLength(1);
   },12000);
+
+test('quota pause retries the same delegated task without waking the parent early',async()=>{
+  await reopen();
+  const lead=agent('lead','codex',{prompt:'[node=lead] '+tool('weave_delegate',{to:'member',task:'检查材料'})});
+  const member=agent('member','codex',{prompt:'[node=member] [quota-once='+join(fixtureRoot,'delegation')+']'});
+  const design=linear('委托额度',lead);
+  design.nodes.push(member);
+  design.channels=[channel('lead','member')];
+  const run=await launch(design);
+  const paused=await runStatus(run.id,'paused');
+  expect(paused.autoResumeAt).toBeGreaterThan(Date.now());
+  expect(app.store.dispatches(run.id).filter(turn=>turn.turn_kind==='workflow')).toHaveLength(1);
+  await runStatus(run.id,'done');
+  const jobs=app.store.db.prepare('SELECT status FROM delegations WHERE run_id=?').all(run.id);
+  expect(jobs).toEqual([{status:'done'}]);
+  expect(app.store.dispatches(run.id).filter(turn=>turn.turn_kind==='delegate').map(turn=>turn.status)).toEqual(['failed','done']);
+},15000);
