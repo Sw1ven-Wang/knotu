@@ -14,7 +14,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { retryDelay, TurnFailure } from './turn-failure.js';
 import { randomUUID } from 'node:crypto';
 import { agentOutput, ancestors, commit, createRun, fail, getNode, reserveDispatches, prepare, resume, schema, summarize, validateGraph, worktreeDefaults } from '@weave/core';
-import type { AgentNode, AgentRequest, Cli, Data, DiscussionNode, Graph, Json, RunState, Token, Transition } from '@weave/core';
+import type { AgentNode, AgentRequest, Cli, ControlNode, Data, DiscussionNode, Graph, Json, RunState, Token, Transition } from '@weave/core';
 import { buildPrompt, claudeSandbox, cliCapabilities, cliIds, makeAdapter, parseFinal, resolveCommand } from './runner.js';
 import type { CliAdapter, PromptInput } from './runner.js';
 import { applyDiscussion, discussionBackground, discussionIssue, discussionStep, discussionTool, initialDiscussion } from './discussions.js';
@@ -55,7 +55,7 @@ export class Engine {
   private scheduled = false;
   private pumping:Promise<void>|undefined;
   private cleanupJob:Promise<unknown>|undefined;
-  private readonly controlWork=new Set<string>();
+  private readonly controlWork=new Map<string,Promise<void>>();
   private cleanupRequested=false;
   private lastLaunch: 'work' | 'plan' = 'work';
   private closed = false;
@@ -357,7 +357,7 @@ export class Engine {
       const dispatch=this.store.dispatch(key);
       return dispatch&&this.store.run(dispatch.run_id).workflow_id===id;
     });
-    if(activeRun||[...this.controlWork].some(run=>this.store.run(run).workflow_id===id))
+    if(activeRun||[...this.controlWork.keys()].some(run=>this.store.run(run).workflow_id===id))
       throw new HttpError(409,'请等待该运行的派发及 Git 操作结束后再删除。');
     this.store.remove(id);
     this.cleanWorktrees();
@@ -420,7 +420,7 @@ export class Engine {
 
   private async advance(id: string): Promise<boolean> {
     const row = this.store.run(id);
-    if (row.status !== 'running') return false;
+    if (row.status !== 'running'||this.controlWork.has(id)) return false;
     const graph = this.runGraph(row), state = this.store.state(row);
     const cleanup = this.blockedProcesses(row.workflow_id)[0];
     if (cleanup) {
@@ -761,46 +761,13 @@ export class Engine {
     }
     if (node.type !== 'agent') {
       this.store.writeRun(row.id,reserved,'running');
-      this.controlWork.add(row.id);
-      let artifact:Json=null, failure:string|undefined;
-      try {
-        if(node.type==='join'&&node.mergeArtifacts){
-          const refs=this.artifacts.references(row.id,token.parts).filter(ref=>ref.kind==='git-commit');
-          if(refs.length){
-            const path=await this.worktrees.use(row,{id:node.id,name:node.name},refs[0].sha);
-            const saved=this.conflict(row.id);
-            artifact=await this.worktrees.withPath(path,()=>this.artifacts.mergeArtifacts(row,node,path,refs,Boolean(saved)));
-            if(!artifact){
-              const files=await conflictFiles(path);
-              this.store.transaction(()=>{
-                this.store.db.prepare('INSERT INTO artifact_conflicts(run_id,token_id,path,payload) VALUES(?,?,?,?) ON CONFLICT(run_id) DO UPDATE SET payload=excluded.payload')
-                  .run(row.id,token.uid,path,JSON.stringify(files));
-                this.store.writeRun(row.id,resume(this.store.state(this.store.run(row.id))),'paused','产物合并冲突，请解决后继续。');
-              });
-              this.changed(row.id);
-              return;
-            }
-            this.store.db.prepare('DELETE FROM artifact_conflicts WHERE run_id=?').run(row.id);
-          }
-        }
-        if(node.type==='end'){
-          commit(graph,reserved,token.uid,{artifact});
-          await this.publishArtifact(row,graph,token,node.deliver);
-        }
-      }catch(error){failure=message(error);}
-      finally{this.controlWork.delete(row.id);}
-      this.store.transaction(()=>{
-        const latest=this.store.run(row.id), current=this.store.state(latest);
-        if(latest.status!=='running'||!current.running.includes(token.uid))return;
-        let transition:Transition;
-        try{
-          transition=failure===undefined?commit(graph,current,token.uid,{artifact}):fail(graph,current,token.uid,failure);
-        }catch(error){transition=fail(graph,current,token.uid,message(error));}
-        this.apply(row.id,graph,transition);
+      const operation=this.finishControl(row,graph,reserved,token,node).catch(error=>{
+        this.publish({type:'error',runId:row.id,message:message(error)});
+      }).finally(()=>{
+        this.controlWork.delete(row.id);
+        this.schedule();
       });
-      this.cancelInactive(row.id);
-      if(this.store.run(row.id).status==='done')this.cleanWorktrees();
-      this.changed(row.id);
+      this.controlWork.set(row.id,operation);
       return;
     }
     const dispatch: DispatchRow = this.store.transaction(() => {
@@ -828,6 +795,47 @@ export class Engine {
     }
     this.lastLaunch = 'work';
     this.launchDispatch(dispatch, node, request);
+  }
+
+  private async finishControl(row:RunRow,graph:Graph,reserved:RunState,token:Token,node:ControlNode){
+    let artifact:Json=null, failure:string|undefined;
+    try {
+      if(node.type==='join'&&node.mergeArtifacts){
+        const refs=this.artifacts.references(row.id,token.parts).filter(ref=>ref.kind==='git-commit');
+        if(refs.length){
+          const path=await this.worktrees.use(row,{id:node.id,name:node.name},refs[0].sha);
+          const saved=this.conflict(row.id);
+          artifact=await this.worktrees.withPath(path,()=>this.artifacts.mergeArtifacts(row,node,path,refs,Boolean(saved)));
+          if(!artifact){
+            const files=await conflictFiles(path);
+            this.store.transaction(()=>{
+              this.store.db.prepare('INSERT INTO artifact_conflicts(run_id,token_id,path,payload) VALUES(?,?,?,?) ON CONFLICT(run_id) DO UPDATE SET payload=excluded.payload')
+                .run(row.id,token.uid,path,JSON.stringify(files));
+              this.store.writeRun(row.id,resume(this.store.state(this.store.run(row.id))),'paused','产物合并冲突，请解决后继续。');
+            });
+            this.changed(row.id);
+            return;
+          }
+          this.store.db.prepare('DELETE FROM artifact_conflicts WHERE run_id=?').run(row.id);
+        }
+      }
+      if(node.type==='end'){
+        commit(graph,reserved,token.uid,{artifact});
+        await this.publishArtifact(row,graph,token,node.deliver);
+      }
+    }catch(error){failure=message(error);}
+    this.store.transaction(()=>{
+      const latest=this.store.run(row.id), current=this.store.state(latest);
+      if(latest.status!=='running'||!current.running.includes(token.uid))return;
+      let transition:Transition;
+      try{
+        transition=failure===undefined?commit(graph,current,token.uid,{artifact}):fail(graph,current,token.uid,failure);
+      }catch(error){transition=fail(graph,current,token.uid,message(error));}
+      this.apply(row.id,graph,transition);
+    });
+    this.cancelInactive(row.id);
+    if(this.store.run(row.id).status==='done')this.cleanWorktrees();
+    this.changed(row.id);
   }
 
   private apply(id: string, graph: Graph, transition: Transition) {
@@ -1279,7 +1287,7 @@ export class Engine {
     this.closed = true;
     for (const active of this.active.values()) active.controller.abort();
     await Promise.allSettled([...this.active.values()].map(active => active.done));
-    await Promise.allSettled([this.pumping,this.cleanupJob]);
+    await Promise.allSettled([this.pumping,this.cleanupJob,...this.controlWork.values()]);
   }
 }
 function message(error: unknown): string { return (error instanceof Error ? error.message : String(error)).slice(0, 1800); }

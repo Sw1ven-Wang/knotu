@@ -1,8 +1,9 @@
 import { git, head } from './git-fixture.js';
 import { runInNewContext } from 'node:vm';
 import * as core from '@weave/core';
-import { writeFile, readFile, rm, stat, mkdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { writeFile, readFile, rm, stat, mkdir, access } from 'node:fs/promises';
+import { delimiter, join } from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { expect, test, vi } from 'vitest';
 import { commit, prepare } from '@weave/core';
@@ -355,3 +356,31 @@ test('honors zero retention on startup recovery',async()=>{
   replaceApp(await startServer({workspace:directory,database:join(directory,'weave.sqlite'),port:0,worktreeRetentionDays:0}));
   expect(await api('environment/worktrees')).toMatchObject({retentionDays:0,count:0,bytes:0,trees:[]});
 },20000);
+
+
+test.skipIf(process.platform!=='linux')('schedules an independent Run while a Git join is blocked',async()=>{
+  await initArtifactRepo();
+  const gitPath=execFileSync('which',['git'],{encoding:'utf8'}).trim();
+  const ready=join(directory,'merge-ready'), release=join(directory,'merge-release');
+  await writeFile(join(directory,'git'),`#!/bin/sh
+case " $* " in
+  *" merge --no-edit "*)
+    touch "$FIXTURE_MERGE_READY"
+    while test ! -f "$FIXTURE_MERGE_RELEASE"; do sleep 0.02; done
+    ;;
+esac
+exec "$FIXTURE_REAL_GIT" "$@"
+`,{mode:0o700});
+  vi.stubEnv('FIXTURE_MERGE_READY',ready);
+  vi.stubEnv('FIXTURE_MERGE_RELEASE',release);
+  vi.stubEnv('FIXTURE_REAL_GIT',gitPath);
+  vi.stubEnv('PATH',directory+delimiter+process.env.PATH);
+  const waiting=await launch(artifactGraph());
+  try{
+    await vi.waitFor(()=>access(ready),{timeout:10000});
+    const quick=await launch(linear('Independent Run',agent('read','codex',{permission:'read-only'})));
+    await runStatus(quick.id,'done',8000);
+    expect((await api('runs/'+waiting.id)).status).toBe('running');
+  }finally{await writeFile(release,'release');}
+  expect((await runStatus(waiting.id,'done',20000)).release.sha).toBeTruthy();
+},30000);
