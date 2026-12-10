@@ -2,12 +2,17 @@ import { ancestors, goalInput, hasInputSource, inputSources, schema } from './co
 import { fieldMapIssue } from './field-map.js';
 import { conditionIssue, phaseNames, phaseRule } from './routing.js';
 import type { Graph, Issue, Phase } from './types.js';
+import { teamPolicyIssue } from './team-policy.js';
 
 /** Use connected:false for the canvas, where incomplete designs can be edited. */
 export function validateGraph(graph: Graph, { connected = true }: { connected?: boolean } = {}): Issue[] {
   const issues: Issue[] = [];
   const byId = new Map(graph.nodes.map(node => [node.id, node]));
   if (byId.size !== graph.nodes.length) issues.push({ code: 'duplicate-node', message: '节点 ID 重复' });
+  for (const node of graph.nodes) if (node.type==='agent' && node.team!==undefined) {
+    const issue = teamPolicyIssue(node.team) || (node.permission==='full'?'主管 Agent 不支持完全访问。':'');
+    if (issue) issues.push({code:'team',nodeId:node.id,message:node.name+'：'+issue});
+  }
   if (new Set(graph.edges.map(edge => edge.id)).size !== graph.edges.length) {
     issues.push({ code: 'duplicate-edge', message: '连线 ID 重复' });
   }

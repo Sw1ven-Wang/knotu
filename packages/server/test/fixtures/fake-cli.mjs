@@ -99,6 +99,7 @@ const data = Object.fromEntries(Object.entries(fields).map(([name, field]) => [n
     field.type === 'number' ? 85 : field.type === 'boolean' ? round > 1 :
     field.type === 'artifact' ? null : field.type === 'array' ? [task] : field.type === 'object' ? {} : task + ':' + round + ':' + sequence + ':' + name,
 ]));
+if(fields.summary&&prompt.includes('[team-data]'))data.data={from:task};
 const artifactWrite=prompt.match(/\[write=([a-z0-9_.-]+):([^\]]+)\]/);
 if(artifactWrite)await writeFile(artifactWrite[1],artifactWrite[2]+'\n');
 if(prompt.includes('[approve-artifact]')){
@@ -252,14 +253,31 @@ if(config&&!phase&&!free&&!planning&&!prompt.includes('[invalid]')){
   }
   const actions=[...prompt.matchAll(/\[tool=([A-Za-z0-9_-]+)\]/g)].map(match=>JSON.parse(Buffer.from(match[1],'base64url')));
   const afterDelegation=prompt.includes('已完成的委托');
-  for(const action of actions.filter(action=>Boolean(action.afterDelegation)===afterDelegation)){
-    const {name,expectError,resultFile,afterDelegation:_,...parameters}=action;
+  const matching=actions.filter(action=>Boolean(action.afterDelegation)===afterDelegation&&
+    (action.roundOnly===undefined||action.roundOnly===round));
+  const call=async action=>{
+    const {name,expectError,resultFile,afterDelegation:_,roundOnly:__,referenceFile,referenceParam,allowEither,toolArguments,...flat}=action;
+    const parameters=toolArguments??flat;
+    if(referenceFile){
+      const reply=JSON.parse(await readFile(referenceFile,'utf8'));
+      parameters[referenceParam??'to']=JSON.parse(reply[0].text).memberId;
+    }
     const result=await client.callTool({name,arguments:parameters});
-    if(Boolean(result.isError)!==Boolean(expectError)||expectError&&!JSON.stringify(result.content).includes(expectError))
-      throw Error('Unexpected tool result: '+JSON.stringify(result.content));
+    if(!allowEither&&(Boolean(result.isError)!==Boolean(expectError)||expectError&&!JSON.stringify(result.content).includes(expectError)))
+      throw Error('Unexpected '+name+' result: '+JSON.stringify(result.content));
     if(resultFile)await writeFile(resultFile,JSON.stringify(result.content));
+  };
+  if(prompt.includes('[parallel-tools]'))await Promise.all(matching.map(call));
+  else for(const action of matching)await call(action);
+  const barrier=(afterDelegation?/\[after-resume-tools=([^\]]+)\]/:/\[after-tools=([^\]]+)\]/).exec(prompt)?.[1];
+  if(barrier){
+   const deadline=Date.now()+20000;
+   while(Date.now()<deadline){
+    try{await access(barrier);break}catch(error){if(error.code!=='ENOENT')throw error}
+    await new Promise(resolve=>setTimeout(resolve,20));
+   }
   }
-  const waitForDelegates=actions.some(action=>action.name==='weave_delegate'&&!action.expectError&&Boolean(action.afterDelegation)===afterDelegation);
+  const waitForDelegates=matching.some(action=>['weave_delegate','weave_spawn'].includes(action.name)&&!action.expectError);
   if(!messageTurn&&!waitForDelegates&&(!prompt.includes('[remind]')||prompt.includes('提交提醒'))){
    const assignment=prompt.match(/委托任务 ([a-f0-9-]+)/)?.[1];
    const summary=prompt.includes('必须提供 context_summary')?{context_summary:'短摘要 '+task}:{};

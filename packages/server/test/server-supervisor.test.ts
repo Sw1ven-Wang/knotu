@@ -1,0 +1,213 @@
+import { readFile,writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { expect,test,vi } from 'vitest';
+import type { AgentNode, Graph, TeamPolicy } from '@weave/core';
+import { startServer } from '../src/server.js';
+import { agent,api,app,directory,linear,link,replaceApp,runStatus,tool } from './server-fixture.js';
+
+const policy:TeamPolicy={allowedClis:['codex','claude'],maxConcurrent:1,maxAgents:2,
+  budget:{maxDispatches:12,maxWallTimeSeconds:25}};
+const supervisor=(id:string,prompt:string,team=policy)=>agent(id,'codex',{team,permission:'read-only',
+  prompt:'[node='+id+'] '+prompt});
+const receipt=(id:string)=>join(directory,id+'.json');
+const recruit=(requestKey:string,extra:Record<string,unknown>={})=>{
+  const {resultFile,expectError,afterDelegation,allowEither,roundOnly,...overrides}=extra;
+  return tool('weave_spawn',{resultFile,expectError,afterDelegation,allowEither,roundOnly,toolArguments:{
+    requestKey,name:'只读助手',cli:'codex',prompt:'[node='+requestKey+']',task:'检查资料并给出摘要',...overrides,
+  }});
+};
+const memberRows=(runId:string)=>app.store.db.prepare('SELECT * FROM run_members WHERE run_id=? ORDER BY rowid').all(runId);
+const jobs=(runId:string)=>app.store.db.prepare('SELECT * FROM delegations WHERE run_id=? ORDER BY rowid').all(runId);
+const attempts=()=>app.store.db.prepare('SELECT * FROM team_attempts ORDER BY id').all();
+const waitFor=()=>({timeout:8000,interval:25});
+
+async function restart() {
+  replaceApp(await startServer({workspace:directory,database:join(directory,'weave.sqlite'),port:0,maxCli:1}));
+}
+async function singleSlot() {await app.close();await restart()}
+async function launchTeam(graph:Graph) {
+  const saved=await api('workflows','POST',{graph},201);
+  const run=await api('workflows/'+saved.id+'/runs','POST',undefined,201);
+  return {saved,run};
+}
+async function workflowRetry(runId:string) {
+  const frozen=await api('runs/'+runId);
+  expect(frozen.status).toBe('paused');
+  const parent=frozen.interrupted.find((item:{turn_kind:string})=>item.turn_kind==='workflow');
+  await api('runs/'+runId+'/retry/'+parent.id,'POST',{});
+}
+
+test('dispatches two read-only members under one slot and resumes the same frozen flow token',async()=>{
+  await singleSlot();
+  const {run,saved}=await launchTeam(linear('团队',supervisor('lead',[
+    recruit('alpha',{resultFile:receipt('alpha')}),
+    recruit('alpha',{resultFile:receipt('replay')}),
+    recruit('alpha',{task:'不同任务',expectError:'已绑定'}),
+    recruit('beta',{cli:'claude',prompt:'[node=beta] [team-data]'}),
+    tool('weave_send',{referenceFile:receipt('alpha'),body:'附加信息'}),
+    tool('weave_delegate',{referenceFile:receipt('alpha'),task:'再补一份只读摘要'}),
+  ].join(' '))));
+  const frozen=app.store.workflow(saved.id).graph_json;
+  const finished=await runStatus(run.id,'done');
+  expect(app.store.workflow(saved.id).graph_json).toBe(frozen);
+  expect(finished.count).toBe(3);
+  expect(memberRows(run.id)).toHaveLength(2);
+  expect(await readFile(receipt('alpha'),'utf8')).toBe(await readFile(receipt('replay'),'utf8'));
+  const results=jobs(run.id);
+  expect(results).toHaveLength(3);
+  for(const job of results)expect(job).toMatchObject({status:'done',delivered:1});
+  expect(results.every(job=>JSON.parse(String(job.result_json)).output.summary)).toBe(true);
+  expect(results.some(job=>JSON.parse(String(job.result_json)).output.data?.from==='beta')).toBe(true);
+  expect(attempts()).toHaveLength(5);
+  expect(attempts().some(attempt=>attempt.input_tokens===5)).toBe(true);
+  expect(app.store.dispatches(run.id).filter(dispatch=>dispatch.turn_kind==='workflow')).toHaveLength(1);
+  expect(app.store.db.prepare('SELECT status FROM mailbox WHERE run_id=?').get(run.id)?.status).toBe('delivered');
+},15000);
+
+test('rejects disallowed requests, member escalation and cross-supervisor access',async()=>{
+  await singleSlot();
+  await api('settings/clis','PUT',{cli:'claude',enabled:false});
+  const {run}=await launchTeam(linear('团队隔离',supervisor('first',[
+    recruit('write',{permission:'full',expectError:'只读'}),
+    recruit('writable',{permission:'workspace-write',expectError:'只读'}),
+    recruit('disabled',{cli:'claude',expectError:'已停用'}),
+    recruit('persistent',{sessionPolicy:'persistent',expectError:'未知参数'}),
+    recruit('empty',{task:'',expectError:'需要'}),
+    recruit('large',{prompt:'x'.repeat(12001),expectError:'上限'}),
+    recruit('child',{prompt:'[node=child] '+recruit('nested',{expectError:'不允许调用'})+' '+
+      tool('weave_submit',{fields:{summary:'摘要',approved:true},expectError:'成员只可提交'}),resultFile:receipt('owned')}),
+  ].join(' ')),supervisor('second',[
+    tool('weave_delegate',{referenceFile:receipt('owned'),task:'检查',expectError:'不是本次主管'}),
+    tool('weave_send',{referenceFile:receipt('owned'),body:'检查',expectError:'不是本次主管'}),
+    tool('weave_dismiss',{referenceFile:receipt('owned'),referenceParam:'memberId',expectError:'不是本次主管'}),
+  ].join(' '))));
+  await runStatus(run.id,'done');
+  expect(memberRows(run.id)).toHaveLength(1);
+  expect(jobs(run.id)).toHaveLength(1);
+  expect(jobs(run.id)[0].status).toBe('done');
+  expect(app.store.db.prepare('SELECT count(*) AS n FROM artifact_reviews WHERE run_id=?').get(run.id)?.n).toBe(0);
+},15000);
+
+test('rejects busy dismissal and counts dismissed members toward the run total',async()=>{
+  await singleSlot();
+  const {run}=await launchTeam(linear('累计',supervisor('lead',[
+    recruit('only',{resultFile:receipt('only')}),
+    tool('weave_dismiss',{referenceFile:receipt('only'),referenceParam:'memberId',expectError:'在途'}),
+    tool('weave_dismiss',{referenceFile:receipt('only'),referenceParam:'memberId',afterDelegation:true}),
+    recruit('next',{afterDelegation:true,expectError:'累计招募上限'}),
+  ].join(' '),{...policy,maxAgents:1})));
+  await runStatus(run.id,'done');
+  expect(memberRows(run.id)).toMatchObject([{status:'dismissed'}]);
+  expect(jobs(run.id)).toHaveLength(1);
+});
+
+test('serializes concurrent requests for the last member and uses one submit-only final turn',async()=>{
+  await singleSlot();
+  const {run}=await launchTeam(linear('预算',supervisor('lead','[parallel-tools] '+[
+    recruit('one',{resultFile:receipt('one'),allowEither:true}),
+    recruit('two',{resultFile:receipt('two'),allowEither:true}),
+    recruit('after',{afterDelegation:true,expectError:'不允许调用'}),
+  ].join(' '),{...policy,maxAgents:1,budget:{...policy.budget,maxDispatches:3}})));
+  await runStatus(run.id,'done');
+  expect(memberRows(run.id)).toHaveLength(1);
+  expect(jobs(run.id)).toHaveLength(1);
+  expect(attempts().map(row=>row.final)).toEqual([0,0,1]);
+  const outcomes=await Promise.all(['one','two'].map(id=>readFile(receipt(id),'utf8')));
+  expect(outcomes.filter(outcome=>outcome.includes('delegationId'))).toHaveLength(1);
+  expect(outcomes.filter(outcome=>outcome.includes('累计招募上限'))).toHaveLength(1);
+});
+
+test.each(['queued','result'])('recovers without repeating a completed or unstarted member after the %s boundary',async boundary=>{
+  await singleSlot();
+  const prompt=recruit('member',{resultFile:receipt('member')})+(boundary==='queued'?' [after-tools='+receipt('never')+']':'');
+  if(boundary==='result'){
+    const pending=app.engine.channels.pending.bind(app.engine.channels);
+    vi.spyOn(app.engine.channels,'pending').mockImplementation(id=>{
+      const dispatch=app.store.dispatch(id);
+      return pending(id)||Boolean(dispatch?.turn_kind==='workflow'&&dispatch.status==='waiting'&&jobs(dispatch.run_id).some(job=>job.status==='done'));
+    });
+  }
+  const {run}=await launchTeam(linear('重启',supervisor('lead',prompt)));
+  const expected=boundary==='queued'?'queued':'done';
+  await vi.waitFor(()=>expect(jobs(run.id)).toMatchObject([{status:expected,delivered:0}]),waitFor());
+  const original=jobs(run.id)[0];
+  if(boundary==='queued')expect(original.child_dispatch_id).toBeNull();
+  await app.close({crash:true});
+  await restart();
+  expect(jobs(run.id)).toMatchObject([{id:original.id,status:expected,delivered:0}]);
+  expect(app.store.run(run.id).status).toBe('paused');
+  await workflowRetry(run.id);
+  await runStatus(run.id,'done');
+  expect(jobs(run.id)).toMatchObject([{id:original.id,status:'done',delivered:1}]);
+  expect(memberRows(run.id)).toHaveLength(1);
+  const executions=app.store.dispatches(run.id).filter(item=>item.turn_kind==='delegate');
+  expect(executions.map(dispatch=>dispatch.token_id)).toEqual([original.id]);
+  if(boundary==='result')expect(executions[0].id).toBe(original.child_dispatch_id);
+},15000);
+
+test('pauses active work at the absolute deadline and rejects invalid team policies',async()=>{
+  await singleSlot();
+  const invalid=linear('不支持权限',supervisor('lead','',{...policy,permissionCeiling:'workspace-write'} as unknown as TeamPolicy));
+  await api('workflows','POST',{graph:invalid},422);
+  const {run}=await launchTeam(linear('截止',supervisor('lead','[delay=2500]',{
+    ...policy,budget:{...policy.budget,maxWallTimeSeconds:1},
+  })));
+  const state=await runStatus(run.id,'paused');
+  expect(state.reason).toContain('截止时间');
+  expect(state.teams[0].dispatches).toBe(1);
+  expect(app.store.dispatches(run.id)).toHaveLength(1);
+});
+
+test('accounts for a message wake on the existing dynamic member session',async()=>{
+  const after=receipt('mail-delivered');
+  const prompt=[recruit('mail',{resultFile:receipt('mail')}),
+    tool('weave_send',{referenceFile:receipt('mail'),body:'记录这条跟进信息',afterDelegation:true}),
+    '[after-resume-tools='+after+']'].join(' ');
+  const {run}=await launchTeam(linear('消息唤醒',supervisor('lead',prompt)));
+  await vi.waitFor(()=>expect(app.store.dispatches(run.id).filter(d=>d.turn_kind==='message'))
+    .toMatchObject([{status:'done',node_key:memberRows(run.id)[0]?.member_id}]),waitFor());
+  await writeFile(after,'done');
+  await runStatus(run.id,'done');
+  const [member,wake]=app.store.dispatches(run.id).filter(d=>d.turn_kind!=='workflow');
+  expect(wake.session_id).toBe(member.session_id);
+  expect(attempts()).toHaveLength(4);
+});
+
+test('after cancellation explicitly retries the same member task with a separate attempt',async()=>{
+  await singleSlot();
+  const gate=receipt('child-gate');
+  const {run}=await launchTeam(linear('显式重试',supervisor('lead',recruit('child',{prompt:'[node=child] [wait-for='+gate+']'}))));
+  await vi.waitFor(()=>expect(app.store.dispatches(run.id).filter(d=>d.turn_kind==='delegate')).toMatchObject([{status:'running'}]),waitFor());
+  const original=jobs(run.id)[0];
+  await api('runs/'+run.id+'/pause','POST');
+  expect(jobs(run.id)[0]).toMatchObject({id:original.id,status:'interrupted'});
+  await writeFile(gate,'ready');
+  await api('runs/'+run.id+'/continue','POST',{});
+  await runStatus(run.id,'done');
+  expect(jobs(run.id)).toMatchObject([{id:original.id,status:'done'}]);
+  expect(app.store.dispatches(run.id).filter(d=>d.turn_kind==='delegate')).toMatchObject([
+    {token_id:original.id,attempt:1,status:'cancelled'},{token_id:original.id,attempt:2,status:'done'},
+  ]);
+  expect(memberRows(run.id)).toHaveLength(1);
+},15000);
+
+test('a second loop activation cannot use the first team and does not refill its roster quota',async()=>{
+  await singleSlot();
+  const memberId=receipt('previous-round');
+  const node={...supervisor('lead',[
+    recruit('same',{resultFile:memberId,roundOnly:1}),
+    tool('weave_delegate',{referenceFile:memberId,task:'查看资料',roundOnly:2,expectError:'不是本次主管'}),
+    recruit('same',{roundOnly:2,expectError:'累计招募上限'}),
+  ].join(' '),{...policy,maxAgents:1}),fields:[{name:'result',type:'string'},{name:'ready',type:'boolean'}] as AgentNode['fields']};
+  const design=linear('按轮隔离',node);
+  design.nodes.push({id:'again',type:'loop',name:'返工',maxReworks:1});
+  design.edges=[link('start','lead'),link('lead','again',{op:'equals',field:'ready',value:'false'}),
+    link('again','lead'),link('lead','end',{op:'equals',field:'ready',value:'true'})];
+  const {run}=await launchTeam(design);
+  const view=await runStatus(run.id,'done');
+  expect(view.teams).toHaveLength(2);
+  expect(view.teams[0].activation).not.toBe(view.teams[1].activation);
+  expect(view.teams[0].deadline).toBe(view.teams[1].deadline);
+  expect(memberRows(run.id)).toHaveLength(1);
+  expect(jobs(run.id)).toHaveLength(1);
+},15000);

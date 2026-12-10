@@ -6,7 +6,7 @@ import type { AgentNode, AgentRequest, Data } from '@weave/core';
 import { HttpError, Store } from './store.js';
 import type { DispatchRow } from './store.js';
 
-type Tool = { name: string; description: string; inputSchema: { type: 'object'; properties: Record<string, unknown>; required: string[] } };
+export type Tool = { name: string; description: string; inputSchema: { type: 'object'; properties: Record<string, unknown>; required: string[] } };
 export const submitTool: Tool = {
   name: 'weave_submit', description: '提交本回合的交付字段。收到成功回复后结束回合。',
   inputSchema: {type:'object',properties:{fields:{type:'object'},context_summary:{type:'string'},

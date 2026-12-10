@@ -45,7 +45,9 @@ export function graphFrom(raw: unknown): Graph {
     requireShape(id(node.id) && text(node.name, 100) && String(node.name).trim() &&
       typeof node.type === 'string' && ['agent', 'start', 'end', 'branch', 'join', 'loop','discussion'].includes(node.type) &&
       optional(node.x, value => Number.isFinite(value)) && optional(node.y, value => Number.isFinite(value)), '节点格式无效。');
+    requireShape(node.team===undefined||node.type==='agent','只有 Agent 节点支持主管团队。');
     if (node.type === 'agent') {
+      if(node.team!==undefined)node.permission??='read-only';
       requireShape(typeof node.cli === 'string' && ['codex', 'claude', 'antigravity', ''].includes(node.cli) &&
         text(node.prompt, 24000) && optional(node.delivery, value => value === 'single' || value === 'stream'), 'Agent 配置无效。');
       requireShape(optional(node.sessionPolicy, value => typeof value==='string' && ['fresh','run','persistent'].includes(value)) &&

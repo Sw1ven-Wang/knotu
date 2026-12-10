@@ -11,6 +11,7 @@ export type RunRow = { id: string; workflow_id: string; workflow_version_id: str
 export type DispatchRow = {
   id: string; run_id: string; token_id: string; node_key: string; attempt: number; session_id: string | null; turn_kind: 'workflow' | 'takeover' | 'delegate' | 'message' | 'discussion';
   process_json: string | null; process_clean: number; cleanup_error: string | null;
+  team_id?: string | null; team_mail_id?: string | null;
   status: 'running' | 'waiting' | 'interrupted' | 'retrying' | 'retried' | 'cancelled' | 'done' | 'failed';
 };
 type WorkflowRow = { id: string; name: string; pinned: number; version_id: string; graph_json: string };
@@ -53,7 +54,7 @@ export class Store {
     try {
       this.db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
       const version = Number(this.db.prepare('PRAGMA user_version').get()?.user_version);
-      if (version > 17) throw Error('此工作区数据库需要更新版本的 Weave。');
+      if (version > 18) throw Error('此工作区数据库需要更新版本的 Weave。');
       if (version === 0) this.transaction(() => this.db.exec(
         'CREATE TABLE workflows (id TEXT PRIMARY KEY, name TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);' +
         'CREATE TABLE workflow_versions (id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE, graph_json TEXT NOT NULL, created_at TEXT NOT NULL);' +
@@ -177,6 +178,32 @@ export class Store {
         ALTER TABLE planning_turns ADD COLUMN repair_answer_json TEXT;
         PRAGMA user_version=17;
       `));
+      if(version<18)this.transaction(()=>this.db.exec(`
+        CREATE TABLE team_activations (
+          id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE, owner_node TEXT NOT NULL, owner_activation TEXT NOT NULL,
+          deadline INTEGER NOT NULL, policy_json TEXT NOT NULL, UNIQUE(run_id,owner_node,owner_activation)
+        );
+        CREATE TABLE run_members (
+          run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE, member_id TEXT NOT NULL,
+          owner_node TEXT NOT NULL, owner_activation TEXT NOT NULL, team_id TEXT NOT NULL REFERENCES team_activations(id) ON DELETE CASCADE,
+          node_json TEXT NOT NULL, status TEXT NOT NULL, request_key TEXT NOT NULL, request_json TEXT NOT NULL,
+          created_by_dispatch TEXT NOT NULL, delegation_id TEXT NOT NULL,
+          PRIMARY KEY(run_id,member_id), UNIQUE(team_id,request_key)
+        );
+        CREATE INDEX members_by_owner ON run_members(run_id,owner_node);
+        CREATE TABLE team_attempts (
+          id INTEGER PRIMARY KEY, team_id TEXT NOT NULL REFERENCES team_activations(id) ON DELETE CASCADE, dispatch_id TEXT NOT NULL,
+          final INTEGER NOT NULL DEFAULT 0, at TEXT NOT NULL, input_tokens INTEGER, output_tokens INTEGER, cached_tokens INTEGER
+        );
+        CREATE INDEX team_attempts_by_activation ON team_attempts(team_id);
+        ALTER TABLE dispatches ADD COLUMN team_id TEXT;
+        ALTER TABLE dispatches ADD COLUMN team_mail_id TEXT;
+        ALTER TABLE delegations ADD COLUMN team_id TEXT;
+        ALTER TABLE delegations ADD COLUMN team_reserved INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE mailbox ADD COLUMN team_id TEXT;
+        ALTER TABLE mailbox ADD COLUMN team_reserved INTEGER NOT NULL DEFAULT 0;
+        PRAGMA user_version=18;
+      `));
     } catch (error) { this.db.close(); throw error; }
   }
   transaction<T>(fn: () => T): T {
@@ -295,7 +322,9 @@ export class Store {
     this.transaction(() => {
       const ids = this.runningIds(), now = this.timestamp();
       this.db.prepare("UPDATE dispatches SET status='interrupted',ended_at=? WHERE status IN ('running','waiting','retrying')").run(now);
-      this.db.exec("UPDATE delegations SET status='cancelled' WHERE status IN ('queued','running'); UPDATE mailbox SET status='cancelled' WHERE status='queued';");
+      this.db.exec(`UPDATE delegations SET status='cancelled',team_reserved=0 WHERE team_id IS NULL AND status IN ('queued','running');
+        UPDATE delegations SET status='interrupted',team_reserved=0 WHERE team_id IS NOT NULL AND status='running';
+        UPDATE mailbox SET status='cancelled',team_reserved=0 WHERE status='queued';`);
       for (const id of ids) this.writeRun(id, reset(this.state(this.run(id))), 'paused', this.dispatches(id).find(dispatch=>dispatch.cleanup_error)?.cleanup_error ?? 'Weave 已重启，请确认后重试。');
     });
   }

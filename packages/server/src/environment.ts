@@ -378,7 +378,7 @@ export class Environment {
       const upstream=ancestors(resolved,node.id);
       const declared=upstream.some(source=>schema(source).some(field=>field.type==='artifact'&&
         (node.deliver===source.id+'.'+field.name||Boolean(field.publish&&node.deliver==='var.'+field.publish))));
-      if(declared&&!upstream.some(source=>source.type==='agent'&&source.permission==='read-only'&&
+      if(declared&&!upstream.some(source=>source.type==='agent'&&!source.team&&source.permission==='read-only'&&
         schema(source).some(field=>field.name==='approved'&&field.type==='boolean')))
         issues.push({id:node.id+'.artifact-review',label:node.name+' · Git 产物',nodeId:node.id,status:'fail',
           summary:'发布 Git 产物需要上游只读 Agent 审核同一个产物，并填写 approved 布尔字段。',durationMs:0});
