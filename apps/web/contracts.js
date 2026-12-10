@@ -92,6 +92,14 @@ function mountOutputFields(n,fields=schema(n)){
   const row=list.lastElementChild;originals.set(row,f);
   row.insertAdjacentHTML('beforeend','<details class="outputExtra"><summary>更多设置</summary><label>写入工作流变量<input class="publish" placeholder="变量名（可选）" value="'+esc(f.publish||'')+'"></label></details>');
   const name=row.querySelector('.fieldName');
+  const menu=row.querySelector('.fieldType');
+  const format=document.createElement('label');
+  format.innerHTML='产物类型<select class="artifactKind"><option value="">按工作区推断</option><option value="git-commit">Git 提交</option><option value="file">普通文件</option></select>';
+  row.querySelector('.outputExtra').append(format);
+  format.querySelector('select').value=f.artifactKind??'';
+  const formatVisibility=()=>{format.hidden=menu.value!=='artifact'};
+  menu.addEventListener('change',formatVisibility);
+  formatVisibility();
   row.querySelector('.removeField').onclick=()=>{row.remove();issue.textContent='';addButton.focus()};
   return name;
  }
@@ -118,6 +126,8 @@ function mountOutputFields(n,fields=schema(n)){
    if(publish&&(!validFieldName(publish)||variables.has(publish)))return invalid('工作流变量名无效或已被占用，请换一个名称。',variable);
    used.add(name);if(publish)variables.add(publish);
    const field={...originals.get(row),name,type},note=row.querySelector('.fieldNote').value.trim();
+   const kind=row.querySelector('.artifactKind').value;
+   if(type==='artifact'&&kind)field.artifactKind=kind;else delete field.artifactKind;
    if(note||Object.hasOwn(field,'note'))field.note=note;
    if(publish||Object.hasOwn(field,'publish'))field.publish=publish;
    result.push(field);

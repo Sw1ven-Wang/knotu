@@ -11,7 +11,7 @@ import { constants } from 'node:fs';
 import { availableParallelism, freemem, platform, release, tmpdir } from 'node:os';
 import { dirname, isAbsolute, relative, sep } from 'node:path';
 import type { Cli, Graph, Permission } from '@weave/core';
-import { CLI_CATALOG, gitDeliverySources, ancestors, schema, validateGraph, worktreeDefaults } from '@weave/core';
+import { CLI_CATALOG, schema, validateGraph, worktreeDefaults } from '@weave/core';
 import { cliEnvironment, redactSecrets } from './cli-environment.js';
 import { cliIds, commands, resolveCommand, verifiedVersions } from './runner.js';
 import { cliForProvider, isLoopbackHost, providerForCli, Providers } from './providers.js';
@@ -373,17 +373,9 @@ export class Environment {
         }
       }
     }
-    for(const node of resolved.nodes){
-      if(node.type!=='end'||!node.deliver||node.deliver==='auto')continue;
-      const upstream=ancestors(resolved,node.id);
-      const declared=gitDeliverySources(resolved,node.id).length>0;
-      if(declared&&!upstream.some(source=>source.type==='agent'&&!source.team&&source.permission==='read-only'&&
-        schema(source).some(field=>field.name==='approved'&&field.type==='boolean')))
-        issues.push({id:node.id+'.artifact-review',label:node.name+' · Git 产物',nodeId:node.id,status:'fail',
-          summary:'发布 Git 产物需要上游只读 Agent 审核同一个产物，并填写 approved 布尔字段。',durationMs:0});
-    }
-    for(const [index,item] of teamReleaseIssues(resolved,byId.get('host.head')?.status==='ok').entries()){
-      issues.push({...item,id:item.nodeId+'.team-release.'+index,label:(resolved.nodes.find(node=>node.id===item.nodeId)?.name??item.nodeId)+' · Git 交付',status:'fail',durationMs:0});
+    for(const [index,{nodeId,kind,summary}] of teamReleaseIssues(resolved,byId.get('host.head')?.status==='ok').entries()){
+      issues.push({nodeId,summary,id:nodeId+'.'+(kind??'team-release.'+index),
+        label:(resolved.nodes.find(node=>node.id===nodeId)?.name??nodeId)+' · Git 交付',status:'fail',durationMs:0});
     }
     for(const channel of graph.channels??[]){
       const source=graph.nodes.find(node=>node.id===channel.from);

@@ -41,10 +41,14 @@ test('requires a reachable approval with one candidate binding on every gated de
   const gate={id:'review',name:'人工审批',type:'approval',inputs:[candidate]} as const;
   const gatedEnd={...end,type:'end',deliver:'writer.artifact',requiredHumanApproval:'review'} as const;
   const build=(nodes= [start,writer,{...gate,inputs:[candidate]},gatedEnd])=>
-    workflow(nodes,[edge('start','writer'),edge('writer','review'),edge('review','end')]);
+    workflow(nodes,[edge('start','writer'),edge('writer','review'),edge('review','end',{op:'equals',field:'approved',value:'true'})]);
   const valid=build();
   expect(validateGraph(valid)).toEqual([]);
   expect(validateGraph({...valid,edges:[...valid.edges,edge('writer','end')]}).map(issue=>issue.code)).toContain('human-approval');
+  expect(validateGraph({...valid,edges:[...valid.edges.slice(0,-1),edge('review','end')]}).map(issue=>issue.code)).toContain('human-approval');
+  expect(validateGraph({...valid,edges:[...valid.edges.slice(0,-1),
+    edge('review','end',{phases:{first:{op:'equals',field:'approved',value:'true'},rework:{op:'always'}}})]}))
+    .toContainEqual(expect.objectContaining({code:'human-approval'}));
   expect(validateGraph(build([start,writer,{...gate,inputs:[]},gatedEnd])).map(issue=>issue.code)).toContain('human-approval');
   expect(validateGraph(build([start,writer,{...gate,inputs:[candidate]},
     {...gatedEnd,requiredHumanApproval:'writer'}])).map(issue=>issue.code)).toContain('human-approval');

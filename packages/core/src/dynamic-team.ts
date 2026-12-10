@@ -16,7 +16,7 @@ export function dynamicTeamGraph(options:{
         '成员保持只读。'+criteria),
     team:{allowedClis,maxAgents:4,maxConcurrent:2,permissionCeiling:reviewer?'workspace-write':'read-only',
       budget:{maxDispatches:reviewer?32:24,maxWallTimeSeconds:1800}},
-    fields:reviewer?[{...artifact,publish:'teamArtifact'}]:[{name:'report',type:'string'}],x:154,y:60};
+    fields:reviewer?[{...artifact,artifactKind:'git-commit',publish:'teamArtifact'}]:[{name:'report',type:'string'}],x:154,y:60};
   const nodes:Graph['nodes']=[{id:'start',type:'start',name:'开始',x:0,y:82},owner];
   const edges:Graph['edges']=[{id:'start-supervisor',from:'start',to:'supervisor',op:'always'}];
   if(reviewer){

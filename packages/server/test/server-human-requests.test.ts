@@ -143,22 +143,22 @@ function publication(mode:'both'|'no-static'|'other-candidate'|'reject-to-end'|'
     {...approval,inputs:[reviewInput]},{...end,type:'end',deliver:source,requiredHumanApproval:'verify'}];
   const path=['start','writer',...(mode==='other-candidate'?['other']:[]),...(mode==='no-static'?[]:['judge']),'verify','end'];
   const edges=path.slice(1).map((item,i)=>link(path[i],item));
+  if(mode!=='reject-to-end'){
+    edges.at(-1)!.op='equals';edges.at(-1)!.field='approved';edges.at(-1)!.value='true';
+  }
   if(mode==='rework'){
     nodes.push({id:'loop',name:'返工',type:'loop',maxReworks:2});
-    edges.at(-1)!.op='equals';edges.at(-1)!.field='approved';edges.at(-1)!.value='true';
     edges.push(link('verify','loop',{op:'equals',field:'approved',value:'false'}),link('loop','judge'));
   }
   return graph('双门禁',nodes,edges);
 }
 
-test.each(['no-static','other-candidate','reject-to-end'] as const)('refuses to publish when %s',async mode=>{
+test.each(['no-static','other-candidate','reject-to-end'] as const)('rejects an unsafe publication graph before a model call when %s',async mode=>{
   await initArtifactRepo();
-  const run=await launch(publication(mode));
-  const request=await open(run.id);
-  await decision(run.id,request,mode==='reject-to-end'?'reject':'approve');
-  const paused=await runStatus(run.id,'paused');
-  expect(paused.reason).toContain(mode==='no-static'?'没有通过审核的同一提交':'没有批准这一候选产物');
-  await api('runs/'+run.id+'/result','GET',undefined,404);
+  const saved=await api('workflows','POST',{graph:publication(mode)},201);
+  const response=await api('workflows/'+saved.id+'/runs','POST',undefined,422);
+  expect(response.error).toContain(mode==='no-static'?'缺少检查同一候选的静态只读审核':'同一 Git 候选产物');
+  expect(await api('workflows/'+saved.id+'/runs')).toEqual([]);
 });
 
 test('publishes the frozen full SHA once, refusing same-SHA approval with a different output revision',async()=>{
@@ -181,6 +181,8 @@ test('publishes the frozen full SHA once, refusing same-SHA approval with a diff
     message:{fields:{}},version:{'verify.approved':stamp+1}};
   expect(()=>app.engine.humanRequests.assertPublication(row,token,'verify',ref)).toThrow('没有批准');
   expect(()=>app.engine.humanRequests.assertPublication(row,{...token,version:{}},'verify',ref)).toThrow('没有批准');
+  expect(()=>app.engine.humanRequests.assertPublication(row,{...token,version:{'verify.approved':stamp}},
+    'verify',{...ref,id:'same-sha-other-id'})).toThrow('没有批准');
   expect(()=>app.engine.humanRequests.assertPublication(row,{...token,version:{'verify.approved':stamp}},'verify',ref)).not.toThrow();
 });
 

@@ -181,7 +181,7 @@ test.skipIf(!hasBwrapIsolation)('rejects the wrong SHA even when a supervisor an
   const afterReview=agent('replacement','codex',{workspace:'worktree',prompt:'[node=replacement] [write=common.txt:later]',
     fields:[artifact]});
   const replaced=linear('更换已审核提交',supervisor,reviewer(),afterReview);
-  Object.assign(replaced.nodes.at(-1)!,{deliver:'replacement.artifact'});
+  Object.assign(replaced.nodes.at(-1)!,{deliver:'auto'});
   replaced.nodes.push({type:'end',id:'original',name:'原交付',deliver:'owner.artifact'});
   Object.assign(replaced.edges.find(edge=>edge.from==='reviewer')!,{op:'equals',field:'approved',value:'true'});
   replaced.edges.push(link('reviewer','original',{op:'equals',field:'approved',value:'true'}));

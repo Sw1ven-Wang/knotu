@@ -103,7 +103,7 @@ test('blocks a changed artifact selected after review and starts the writer at t
   const changed=agent('change','codex',{workspace:'worktree',prompt:'[node=change] [write=after.txt:after]',fields:[artifactField],
     inputs:[{...artifactField,source:'join.artifact',first:true,rework:true}]});
   design.nodes.push(changed);
-  Object.assign(design.nodes.find(node=>node.id==='end')!,{deliver:'change.artifact'});
+  Object.assign(design.nodes.find(node=>node.id==='end')!,{deliver:'auto'});
   design.edges=design.edges.filter(edge=>edge.to!=='end').concat(link('judge','change'),link('change','end'));
   const run=await launch(design);
   const paused=await runStatus(run.id,'paused');
@@ -304,19 +304,21 @@ test('ships code templates with a path from isolated edits through review to the
   }
 });
 
-test('preflights undeclared worktree output and a declared Git artifact without review',async()=>{
+test('preflights undeclared worktree output and an inferred Git artifact without review',async()=>{
   await initArtifactRepo();
   const missing=linear('Missing artifact',agent('write','codex',{workspace:'worktree'}));
   const flow=await api('workflows','POST',{graph:missing},201);
   const checked=await api('workflows/'+flow.id+'/preflight','POST');
   expect(checked.issues).toContainEqual(expect.objectContaining({id:'write.artifact-unused',status:'warn'}));
 
-  const unaudited=linear('Missing review',agent('write','codex',{workspace:'worktree',fields:[{...artifactField,artifactKind:'git-commit'}]}));
+  const unaudited=linear('Missing review',agent('write','codex',{workspace:'worktree',fields:[artifactField]}));
   const target=unaudited.nodes.at(-1)!;
   if(target.type==='end')target.deliver='write.artifact';
   const other=await api('workflows','POST',{graph:unaudited},201);
   const result=await api('workflows/'+other.id+'/preflight','POST');
   expect(result.issues).toContainEqual(expect.objectContaining({id:'end.artifact-review',status:'fail'}));
+  expect(result.issues.filter((issue:{nodeId:string;status:string})=>issue.nodeId==='end'&&issue.status==='fail')).toHaveLength(1);
+  await api('workflows/'+other.id+'/runs','POST',undefined,422);
 },15000);
 
 test('runs a writable parallel node with omitted workspace in an isolated directory',async()=>{

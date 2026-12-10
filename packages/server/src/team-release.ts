@@ -1,9 +1,9 @@
-import { ancestors, artifactDeliverySources, gitDeliveryProducers, phaseRule, schema, worktreeDefaults } from '@weave/core';
+import { ancestors, artifactDeliverySources, gitDeliveryProducers, gitDeliverySources, phaseRule, schema, worktreeDefaults } from '@weave/core';
 import type { Graph } from '@weave/core';
 import { memberIsolationCommand, memberIsolationIssue } from './member-isolation.js';
 
 export function teamReleaseIssues(graph:Graph,hasBase:boolean){
-  const issues:{nodeId:string;summary:string}[]=[];
+  const issues:{nodeId:string;summary:string;kind?:'artifact-review'}[]=[];
   const producers=gitDeliveryProducers(graph);
   if(hasBase&&producers.size)for(const node of worktreeDefaults(graph,true).nodes){
     if(node.type!=='agent'||!producers.has(node.id)||(node.permission??(node.team?'read-only':'workspace-write'))==='read-only')continue;
@@ -14,6 +14,19 @@ export function teamReleaseIssues(graph:Graph,hasBase:boolean){
   const fields=(node:Graph['nodes'][number])=>schema(node).filter(field=>field.type==='artifact')
     .flatMap(field=>[node.id+'.'+field.name,...(field.publish?['var.'+field.publish]:[])]);
   const isUpstream=(source:string,target:string)=>ancestors(reachable,target).some(node=>node.id===source);
+  for(const end of graph.nodes){
+    if(end.type!=='end'||!end.deliver||end.deliver==='auto')continue;
+    for(const source of gitDeliverySources(graph,end.id)){
+      const candidate=schema(source).find(field=>field.type==='artifact'&&
+        (end.deliver===source.id+'.'+field.name||field.publish&&end.deliver==='var.'+field.publish));
+      if(!candidate)continue;
+      const keys=[source.id+'.'+candidate.name,...(candidate.publish?['var.'+candidate.publish]:[])];
+      if(!ancestors(reachable,end.id).some(node=>node.type==='agent'&&node.permission==='read-only'&&!node.team&&
+        schema(node).some(field=>field.type==='boolean'&&field.name==='approved')&&
+        isUpstream(source.id,node.id)&&node.inputs?.some(input=>input.type==='artifact'&&keys.includes(input.source))))
+        issues.push({nodeId:end.id,kind:'artifact-review',summary:end.name+'：Git 产物缺少检查同一候选的静态只读审核。'});
+    }
+  }
   const reaches=(from:string,target:string,blocked:Set<string>,review?:{id:string;approved:boolean})=>{
     const pending=new Set([from]);
     for(const current of pending){

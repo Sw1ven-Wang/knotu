@@ -169,12 +169,35 @@ export function validateGraph(graph: Graph, { connected = true }: { connected?: 
     const approval=byId.get(end.requiredHumanApproval);
     const withoutApproval=new Set<string>([starts[0].id]);
     for(const id of withoutApproval)for(const edge of graph.edges){
-      if(edge.from===id&&edge.to!==end.requiredHumanApproval)withoutApproval.add(edge.to);
+      if(edge.from===id&&edge.to!==end.requiredHumanApproval&&canTraverse(edge))withoutApproval.add(edge.to);
+    }
+    const source=approval?.type==='approval'?approval.inputs?.filter(input=>input.type==='artifact'):[];
+    const origins=(id:string,ref:string|undefined)=>ancestors(graph,id).flatMap(node=>schema(node).flatMap(field=>{
+      const key=node.id+'.'+field.name;
+      return field.type==='artifact'&&field.artifactKind!=='file'&&
+        (ref===key||field.publish&&ref==='var.'+field.publish)?[key]:[];
+    }));
+    const delivery=origins(end.id,end.deliver);
+    const bound=approval?.type==='approval'&&source?.length===1?origins(approval.id,source[0].source):[];
+    const overrides=approval?.type==='approval'&&source?.length===1&&graph.edges.some(edge=>{
+      if(edge.to!==approval.id||!canTraverse(edge))return false;
+      const target=source[0].name;
+      if(edge.fieldMap)return edge.fieldMap.links.some(link=>link.target===target&&edge.from+'.'+link.source!==delivery[0]);
+      const input=edge.inputMap?.[target];
+      return Boolean(input&&edge.from+'.'+input!==delivery[0]);
+    });
+    const rejectPath=new Set<string>([end.requiredHumanApproval]);
+    for(const id of rejectPath)for(const edge of graph.edges){
+      if(edge.from!==id||edge.to===end.requiredHumanApproval)continue;
+      if((['first','rework'] as const).some(phase=>{
+        const rule=phaseRule(edge,phase);
+        return rule.op!=='never'&&(id!==end.requiredHumanApproval||
+          !(rule.op==='equals'&&rule.field==='approved'&&rule.value==='true'));
+      }))rejectPath.add(edge.to);
     }
     if(approval?.type!=='approval'||!reachable.has(approval.id)||withoutApproval.has(end.id)||
-      approval.inputs?.filter(input=>input.type==='artifact').length!==1||
-      !end.deliver||end.deliver==='auto'||!artifactDeliverySources(graph,end.id,(_node,field)=>field.artifactKind!=='file').length)
-      issues.push({code:'human-approval',nodeId:end.id,message:end.name+'：发布门禁需要每条路径经过同一个人工审批节点，并明确绑定一个 Git 候选产物。'});
+      rejectPath.has(end.id)||delivery.length!==1||bound.length!==1||delivery[0]!==bound[0]||overrides)
+      issues.push({code:'human-approval',nodeId:end.id,message:end.name+'：发布路径必须经过批准条件，并与人工审批绑定同一 Git 候选产物。'});
   }
   const channelReachable = new Set(reachable);
   for(const node of graph.nodes)if(node.type==='discussion'&&reachable.has(node.id)){
@@ -204,6 +227,7 @@ export function validateGraph(graph: Graph, { connected = true }: { connected?: 
 }
 
 const inputRange=(value:number,min:number,max:number)=>Number.isInteger(value)&&value>=min&&value<=max;
+const canTraverse=(edge:Graph['edges'][number])=>(['first','rework'] as const).some(phase=>phaseRule(edge,phase).op!=='never');
 
 export function consultationOnly(graph:Graph,id:string){
   const inbound=graph.channels?.filter(channel=>channel.to===id)??[];
@@ -229,7 +253,8 @@ export function gitDeliverySources(graph:Graph,endId:string){
   const upstream=ancestors(graph,endId);
   return artifactDeliverySources(graph,endId,(node,field)=>{
     if(field.artifactKind)return field.artifactKind==='git-commit';
-    if(node.type==='join'||node.type==='agent'&&node.team?.permissionCeiling==='workspace-write')return true;
+    if(node.type==='join'||node.type==='agent'&&(node.team?.permissionCeiling==='workspace-write'||
+      node.workspace==='worktree'&&(node.permission??'workspace-write')!=='read-only'))return true;
     return upstream.some(review=>review.type==='agent'&&!review.team&&review.permission==='read-only'&&
       schema(review).some(field=>field.name==='approved'&&field.type==='boolean')&&
       review.inputs?.some(input=>input.type==='artifact'&&(input.source===node.id+'.'+field.name||
