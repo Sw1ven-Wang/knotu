@@ -196,4 +196,4 @@ Weave 调用 Git 时禁用 fsmonitor、hooks、分页器、外部 diff、凭据 
 
 `POST /api/environment/batches` 以 `{scope:"cli",cli}`、`{scope:"all"}` 或 `{scope:"preflight",workflowId,versionId}` 创建批次预览。响应包含一次性凭据、选项键和手动引导。`POST /api/environment/batches/run` 只接收 `{nonce,selected}`，选择必须为预览键的子集。可加 `?stream=1` 接收逐项 NDJSON 进度。
 
-批次凭据五分钟内有效，绑定动作、检测项、目标和工作流版本。执行前逐项确认仍符合检测条件，工作流版本只随本批次自己的保存推进。以 `batch_id` 汇总审计，触发方式为 `per-cli`、`all` 或 `preflight`。
+批次凭据五分钟内有效，绑定动作、检测项、目标和工作流版本。执行前逐项确认仍符合检测条件，工作流版本只随本批次自己的保存推进。若批次已启动后发生并发编辑，后续修改该工作流的步骤失效，独立步骤仍按现场检测结果执行。以 `batch_id` 汇总审计，触发方式为 `per-cli`、`all` 或 `preflight`。

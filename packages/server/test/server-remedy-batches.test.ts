@@ -1,5 +1,5 @@
 import { expect, test, vi } from 'vitest';
-import { api, directory, linear, agent } from './server-fixture.js';
+import { api, app, directory, linear, agent } from './server-fixture.js';
 import * as host from '../src/remedy-host.js';
 
 type Step={key:string;checkId:string;group:string;dependsOn?:string;defaultSelected:boolean;remedy:{id:string;title:string;cost?:string}};
@@ -121,3 +121,27 @@ test.skipIf(process.platform==='win32')('rechecks applicability if the CLI is di
   expect(await api('environment/deep')).toEqual({});
   await api('environment/batches','POST',{scope:'cli',cli:'codex'},422);
 });
+
+
+test('invalidates only workflow-scoped steps when the workflow changes mid-batch',async()=>{
+  await api('settings/clis','PUT',{cli:'claude',enabled:false});
+  await api('settings/clis','PUT',{cli:'antigravity',enabled:false});
+  const graph=linear('Concurrent edit',agent('a','claude'),agent('b','codex',{workspace:'worktree'}),agent('c','antigravity'));
+  const flow=await api('workflows','POST',{graph},201);
+  const batch=await preview({scope:'preflight',workflowId:flow.id,versionId:flow.versionId});
+  const first=step(batch,'a.claude.disabled'),edit=step(batch,'b.worktree'),other=step(batch,'c.antigravity.disabled');
+  const set=app.engine.clis.set.bind(app.engine.clis);
+  const editDuringBatch=vi.spyOn(app.engine.clis,'set').mockImplementation((cli,enabled)=>{
+    set(cli,enabled);
+    if(cli==='claude')app.store.saveWorkflow({...graph,name:'External edit'},flow.id,false,flow.versionId);
+  });
+  try{
+    const result=await execute(batch,[first,edit,other]);
+    expect(result.results[first.key].status).toBe('done');
+    expect(result.results[edit.key]).toMatchObject({status:'failed',summary:expect.stringContaining('已失效')});
+    expect(result.results[other.key].status).toBe('done');
+    const saved=await api('workflows/'+flow.id);
+    expect(result.versionId).toBe(saved.versionId);
+    expect(saved.graph).toMatchObject({name:'External edit',nodes:expect.arrayContaining([expect.objectContaining({id:'b',workspace:'worktree'})])});
+  }finally{editDuringBatch.mockRestore();}
+},15000);

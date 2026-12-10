@@ -126,7 +126,7 @@ export class Remedies {
   }
 
   private async checkTasks(check:Issue,scope?:Scope):Promise<Task[]>{
-    const make=(remedy:Remedy,run:Task['run'],recheck?:string[],target?:string)=>this.makeTask(check,remedy,run,recheck,scope,target);
+    const make=(remedy:Remedy,run:Task['run'],recheck?:string[],target?:string)=>this.makeTask(check,remedy,run,recheck,undefined,target);
     const cli=this.checkCli(check);
     const checkId=check.nodeId&&check.id.startsWith(check.nodeId+'.')?check.id.slice(check.nodeId.length+1):check.id;
     const tasks:Task[]=[];
@@ -306,7 +306,7 @@ export class Remedies {
         manual('下一步','按检测项的终端说明手动处理，完成后重新检测。'))):undefined;
       return {target:this.taskTarget(task),id:remedy.id,title:remedy.title,status,summary,output,next};
     };
-    const promise=Promise.resolve().then(()=>{batch?.assertVersion();return task.run(batch);}).then(summary=>result('done',summary),async error=>{
+    const promise=Promise.resolve().then(()=>{if(task.scope)batch?.assertVersion();return task.run(batch);}).then(summary=>result('done',summary),async error=>{
       if(error instanceof NoRepairNeeded)return result('skipped',error.message);
       const {summary,output,next}=await this.errorDetails(error);return result('failed',summary,output,next);
     }).finally(()=>this.running.delete(key));
@@ -339,7 +339,7 @@ export class Remedies {
     let after:Check|undefined, versionId:string|undefined;
     if(task.recheck?.length){
       const checks=await this.environment.recheck(new Set(task.recheck),original.checks);
-      const source=task.scope&&'nodeId' in task.check?checkId.slice(String(task.check.nodeId).length+1):checkId;
+      const source='nodeId' in task.check?checkId.slice(String(task.check.nodeId).length+1):checkId;
       after=checks.find(check=>check.id===source);
       if(id==='install-cli'&&after?.detail&&after.status==='ok')
         after={...after,summary:'Weave 实际使用：'+after.detail.split('\n').join(' ')};
@@ -420,6 +420,18 @@ export class Remedies {
       ({key,checkId:task.check.id,label:task.check.label,group,dependsOn,defaultSelected:!dependsOn,remedy:task.remedy}))};
   }
 
+  private async independentBatchTask(task:Task){
+    if(task.remedy.id==='enable-cli'){
+      const cli=this.checkCli(task.check);
+      if(!cli||this.engine.clis.enabled.includes(cli))return undefined;
+      return (await this.checkTasks(task.check)).find(item=>item.remedy.id===task.remedy.id);
+    }
+    const checkId='nodeId' in task.check?task.check.id.slice(String(task.check.nodeId).length+1):task.check.id;
+    const {checks}=await this.scan();
+    const remedy=checks.find(check=>check.id===checkId)?.remedies?.find(remedy=>remedy.id===task.remedy.id);
+    return remedy&&this.pullBatchTask(remedy);
+  }
+
   async runBatch(data:Record<string,unknown>,onEvent?:(event:BatchEvent)=>void){
     const {nonce,selected}=data;
     if(Object.keys(data).length!==2||typeof nonce!=='string'||!Array.isArray(selected)||selected.some(key=>typeof key!=='string'))
@@ -432,9 +444,14 @@ export class Remedies {
     this.batches.delete(nonce);
     const {scope}=batch;
     let expected=scope.kind==='preflight'?scope.versionId:undefined;
+    const currentVersion=()=>{
+      if(scope.kind!=='preflight')return undefined;
+      try{return this.store.workflow(scope.workflowId).version_id;}
+      catch(error){if(!(error instanceof HttpError&&error.status===404))throw error;}
+    };
     const assertVersion=()=>{
-      if(scope.kind==='preflight'&&this.store.workflow(scope.workflowId).version_id!==expected)
-        throw new HttpError(409,'工作流已更新，请重新检查。');
+      if(scope.kind==='preflight'&&currentVersion()!==expected)
+        throw new HttpError(409,'工作流已更新，此项修改已失效。');
     };
     assertVersion();
     const context:BatchContext={id:batch.id,trigger:scope.kind==='cli'?'per-cli':scope.kind,
@@ -448,7 +465,7 @@ export class Remedies {
         return {id:task.remedy.id,title:task.remedy.title,status:'skipped',summary};
       };
       try{
-        assertVersion();
+        if(task.scope)assertVersion();
         if(dependsOn){
           const cli=this.checkCli(task.check);
           const dependency=batch.steps.find(step=>step.key===dependsOn)!;
@@ -461,12 +478,17 @@ export class Remedies {
             results[key]=(await this.applyTask(task,context)).outcome;
           }
         }else{
-          const currentScope=scope.kind==='preflight'?{...scope,versionId:expected!}:scope;
-          const current=await this.batchCatalog(currentScope);
-          assertVersion();
-          const check=current.checks.find(check=>check.id===task.check.id);
-          const fresh=check?.remedies?.find(remedy=>remedy.id===task.remedy.id);
-          const verified=fresh&&this.pullBatchTask(fresh);
+          let verified:Task|undefined;
+          if(currentVersion()===expected){
+            const currentScope=scope.kind==='preflight'?{...scope,versionId:expected!}:scope;
+            const current=await this.batchCatalog(currentScope);
+            if(task.scope)assertVersion();
+            const check=current.checks.find(check=>check.id===task.check.id);
+            const fresh=check?.remedies?.find(remedy=>remedy.id===task.remedy.id);
+            verified=fresh&&this.pullBatchTask(fresh);
+          }
+          if(!task.scope&&scope.kind==='preflight'&&currentVersion()!==expected)
+            verified=await this.independentBatchTask(task);
           if(!verified||this.taskTarget(verified)!==this.taskTarget(task)){
             results[key]=skip('当前检测结果已不需要此修复。');
           }else{
@@ -491,7 +513,7 @@ export class Remedies {
         if(ids.length)await this.environment.recheck(new Set(ids),latest.checks);
       }catch{rechecked=false;}
     }
-    return {id:batch.id,results,versionId:expected,rechecked};
+    return {id:batch.id,results,versionId:currentVersion(),rechecked};
   }
 
   private async autoScan(force:boolean,listen?:(event:CheckEvent)=>void){

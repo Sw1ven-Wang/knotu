@@ -132,6 +132,7 @@ function envHasRepair(check){return ['warn','fail'].includes(check.status)&&chec
 async function showRepairBatch(scope,back){
  const title=scope.scope==='cli'?'修复 '+cliTools[scope.cli].title:scope.scope==='preflight'?'修复运行前检查问题':'修复全部';
  openDialog(title,'<section class="envView"><p id="envBatchProgress" role="status">正在准备修复选项…</p>'+
+  (scope.scope==='preflight'?'<p class="envMeta">执行期间如果工作流被编辑，后续的工作流修改会失效，独立修复继续。</p>':'')+
   '<div id="envBatchGroups" class="envBatchGroups"></div><div class="envDeepActions"><button type="button" id="envBatchBack">返回检测</button>'+
   '<button class="primary" type="button" id="envBatchApply" disabled>同意并执行</button></div></section>');
  const progress=$('#envBatchProgress'),groups=$('#envBatchGroups'),apply=$('#envBatchApply'),cancel=$('#envBatchBack');
