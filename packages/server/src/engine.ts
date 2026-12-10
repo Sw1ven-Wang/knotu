@@ -138,6 +138,11 @@ export class Engine {
     return initial;
   }
 
+  async waitDeep(cli:Cli){
+    await this.active.get('deep:'+cli)?.done;
+    return this.deepResults()[cli];
+  }
+
   async detected() {
     const enabled=this.clis.enabled;
     const tools = await Promise.all(cliIds.map(async id => [id, enabled.includes(id)&&(await this.adapters.get(id)!.detect()).installed] as const));
@@ -1053,7 +1058,7 @@ export class Engine {
   private launchPlan(plan: Plan) {
     this.track('plan:'+plan.id, async signal => {
       this.clis.assertEnabled(plan.cli);
-      const installed=Object.entries(await this.detected()).filter(([,available])=>available).map(([cli])=>cli);
+      const installed=this.clis.enabled.filter(cli=>resolveCommand(cli,this.workspace));
       const output = await this.execute(plan.cli, {...plan.body,inputs:{...plan.body.inputs,installed}}, signal);
       if (!signal.aborted) { plan.status = 'done'; plan.output = output; }
     }, error => {

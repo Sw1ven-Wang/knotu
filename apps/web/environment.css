@@ -55,3 +55,11 @@
 .envCard[hidden],.envJumpList [hidden],.envDisabled[hidden]{display:none}
 .envDisabled{padding:10px 12px;border:1px solid var(--line);border-radius:12px;color:var(--sub)}
 .envDisabledCard{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 0}
+
+.envBatchGroups{display:grid;gap:12px}
+.envBatchStep{min-width:0;overflow-wrap:anywhere;padding:8px 0;border-top:1px solid var(--line)}
+.envBatchStep [data-env-batch-outcome]:empty{display:none}
+.envBatchStep [data-env-batch-outcome]{margin-top:6px}
+.envBatchGroups h3{margin:0 0 8px}
+.envBatchStep label{display:flex;align-items:center;gap:8px;margin:4px 0}
+.envBatchStep input[type=checkbox]{width:auto;height:auto;flex:none;margin:0;accent-color:var(--blue)}

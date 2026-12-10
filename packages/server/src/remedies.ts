@@ -14,11 +14,18 @@ import { git } from './worktrees.js';
 type Remedy = {id:string;title:string;effect:string;nonce?:string;cost?:string;command?:string;alternatives?:{label:string;command:string}[]}
   & ({tier:'confirm';undo:string}|{tier:'manual'|'auto';undo?:string});
 type Scope = {id:string;versionId:string};
-type Result = {id:string;title:string;status:'done'|'failed'|'skipped';summary:string;output?:string;next?:Remedy};
-type Task = {check:Check;remedy:Remedy;target?:string;manualCommand?:string;scope?:Scope;recheck?:string[];run:()=>string|Promise<string>};
+type Result = {target?:string;id:string;title:string;status:'done'|'failed'|'skipped';summary:string;output?:string;next?:Remedy};
+type Task = {check:Check;remedy:Remedy;target?:string;manualCommand?:string;scope?:Scope;recheck?:string[];run:(batch?:BatchContext)=>string|Promise<string>};
 type Permit = {until:number;task:Task};
 type Issue = Check & {nodeId?:string;remedy?:Remedy;remedies?:Remedy[];autoRepair?:{remedy:Remedy;outcome:Result}};
 type Scan = {checkedAt:string;checks:Issue[]};
+type BatchScope={kind:'cli';cli:Cli}|{kind:'all'}|{kind:'preflight';workflowId:string;versionId:string};
+type BatchTrigger='per-cli'|'all'|'preflight';
+type Trigger='auto'|'confirmed'|BatchTrigger;
+type BatchStep={key:string;task:Task;group:string;dependsOn?:string};
+type Batch={id:string;scope:BatchScope;steps:BatchStep[];expires:number};
+type BatchContext={id:string;trigger:BatchTrigger;advanceVersion:(version:string)=>void;assertVersion:()=>void};
+type BatchEvent={type:'step';key:string;status:'running'}|{type:'step';key:string;status:'finished';outcome:Result};
 class NoRepairNeeded extends Error {}
 const nonceLifetime=5*60*1000, retryAfter=24*60*60*1000;
 const confirm=(id:string,title:string,effect:string,undo:string,cost?:string):Remedy=>({id,tier:'confirm',title,effect,undo,cost});
@@ -29,6 +36,7 @@ const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
 export class Remedies {
   private readonly nonces=new Map<string,Permit>();
+  private readonly batches=new Map<string,Batch>();
   private readonly running=new Map<string,Promise<Result>>();
   private readonly startupRepairs:Result[]=[];
   private lastAuto?:{scan:Scan;force:boolean;process:Promise<{snapshot:Scan;repairs:Result[]}>};
@@ -36,7 +44,7 @@ export class Remedies {
     private now=()=>Date.now()) {}
 
   private get store(){return this.engine.store;}
-  history(){return this.store.db.prepare('SELECT at,action,tier,result,summary,trigger,target,occurrences FROM remedy_audit ORDER BY at DESC,row_id DESC LIMIT 100').all();}
+  history(){return this.store.db.prepare('SELECT at,action,tier,result,summary,trigger,target,occurrences,batch_id FROM remedy_audit ORDER BY at DESC,row_id DESC LIMIT 100').all();}
   async settle(){await Promise.allSettled(this.running.values());}
 
   recoveredWriter(){
@@ -184,7 +192,7 @@ export class Remedies {
   }
 
   private editTask(check:Issue,scope:Scope,id:string,title:string,effect:string,key:'workspace'|'permission',value:string):Task{
-    return this.makeTask(check,confirm(id,title,effect,'在节点设置中改回原选项并保存，将再次生成一个版本。'),()=>{
+    return this.makeTask(check,confirm(id,title,effect,'在节点设置中改回原选项并保存，将再次生成一个版本。'),batch=>{
       const graph=this.store.version(scope.versionId);
       const node=graph.nodes.find(node=>node.id===check.nodeId);
       if(node?.type!=='agent')throw new HttpError(409,'原节点已不可用。');
@@ -194,21 +202,31 @@ export class Remedies {
         node.permission='workspace-write-no-shell';
       }else node.workspace='shared';
       const saved=this.store.saveWorkflow(graph,scope.id,false,scope.versionId);
+      batch?.advanceVersion(saved.versionId);
       return '已生成新的工作流版本 '+saved.versionId+'。';
     },undefined,scope,'工作流 '+scope.id+' · 节点 '+check.nodeId);
   }
 
-  private deepTasks(scan:Scan):Task[]{
-    return this.engine.clis.enabled.filter(cli=>scan.checks.some(check=>check.id===cli+'.install'&&check.status==='ok')).map(cli=>
-      this.makeTask({id:cli+'.deep',label:'深度检测',status:'skip',summary:'验证 CLI 在本机的实际执行能力。',durationMs:0},
-        confirm('deep-check','运行 '+cli+' 深度检测','启动一次隔离的本机 CLI 回合并校验模型响应与提交能力。','已消耗的额度无法撤回。','消耗 1 次模型调用'),
-        ()=>{
-          this.engine.startDeep(cli,result=>{
-            this.audit('deep-check','confirm',result.status==='done'?'done':'failed',
-              result.status==='done'?'深度检测已通过。':'深度检测未通过，请查看阶段结果。','confirmed',cli);
-          });
-          return '深度检测已启动，可在卡片上查看阶段进度。';
-        },undefined,undefined,cli));
+  private deepTask(cli:Cli){
+    return this.makeTask({id:cli+'.deep',label:'深度检测',status:'skip',summary:'验证 CLI 在本机的实际执行能力。',durationMs:0},
+      confirm('deep-check','运行 '+cli+' 深度检测','启动一次隔离的本机 CLI 回合并校验模型响应与提交能力。','已消耗的额度无法撤回。','消耗 1 次模型调用'),
+      async batch=>{
+        this.engine.startDeep(cli,batch?undefined:result=>{
+          this.audit('deep-check','confirm',result.status==='done'?'done':'failed',
+            result.status==='done'?'深度检测已通过。':'深度检测未通过，请查看阶段结果。','confirmed',cli);
+        });
+        if(batch){
+          const result=await this.engine.waitDeep(cli);
+          if(result?.status!=='done')throw new HttpError(422,'深度检测未通过，请查看阶段结果。');
+          return '深度检测已通过。';
+        }
+        return '深度检测已启动，可在卡片上查看阶段进度。';
+      },undefined,undefined,cli);
+  }
+
+  private deepTasks(scan:Scan){
+    return this.engine.clis.enabled.filter(cli=>scan.checks.some(check=>check.id===cli+'.install'&&check.status==='ok'))
+      .map(cli=>this.deepTask(cli));
   }
 
   private remember(task:Task):Remedy {
@@ -259,16 +277,16 @@ export class Remedies {
     return manual('自动修复未成功，需要手动处理',summary+
       (task.check.detail?' 路径：'+task.check.detail:'')+'。请检查后重新检测。',task.manualCommand);
   }
-  private audit(id:string,tier:Remedy['tier'],status:Result['status'],summary:string,trigger:'auto'|'confirmed',target=''){
+  private audit(id:string,tier:Remedy['tier'],status:Result['status'],summary:string,trigger:Trigger,target='',batchId?:string){
     const at=this.store.timestamp();
     this.store.transaction(()=>{
       const previous=this.store.db.prepare(
         'SELECT row_id,result,summary FROM remedy_audit WHERE action=? AND target=? AND trigger=? ORDER BY at DESC,row_id DESC LIMIT 1'
       ).get(id,target,trigger);
-      if(previous?.result===status&&previous.summary===summary)
+      if(!batchId&&previous?.result===status&&previous.summary===summary)
         this.store.db.prepare('UPDATE remedy_audit SET occurrences=occurrences+1,at=? WHERE row_id=?').run(at,previous.row_id);
-      else this.store.db.prepare('INSERT INTO remedy_audit(at,action,tier,result,summary,trigger,target) VALUES(?,?,?,?,?,?,?)')
-        .run(at,id,tier,status,summary,trigger,target);
+      else this.store.db.prepare('INSERT INTO remedy_audit(at,action,tier,result,summary,trigger,target,batch_id) VALUES(?,?,?,?,?,?,?,?)')
+        .run(at,id,tier,status,summary,trigger,target,batchId??null);
       this.store.db.prepare('DELETE FROM remedy_audit WHERE row_id IN (SELECT row_id FROM remedy_audit ORDER BY at DESC,row_id DESC LIMIT -1 OFFSET 1000)').run();
       this.store.db.prepare('DELETE FROM remedy_backoff WHERE failed_at<=?').run(this.now()-retryAfter);
       if(trigger==='auto'){
@@ -280,15 +298,15 @@ export class Remedies {
     });
   }
 
-  private execute(task:Task,trigger:'auto'|'confirmed'):Promise<Result>{
+  private execute(task:Task,trigger:Trigger,batch?:BatchContext):Promise<Result>{
     const {remedy}=task,key=this.runningKey(task);
     const result=(status:Result['status'],summary:string,output?:string,manualNext?:Remedy):Result=>{
-      this.audit(remedy.id,remedy.tier,status,summary,trigger,this.taskTarget(task));
+      this.audit(remedy.id,remedy.tier,status,summary,trigger,this.taskTarget(task),batch?.id);
       const next=status==='failed'?(manualNext??(trigger==='auto'?this.manualFailure(task,summary):
         manual('下一步','按检测项的终端说明手动处理，完成后重新检测。'))):undefined;
-      return {id:remedy.id,title:remedy.title,status,summary,output,next};
+      return {target:this.taskTarget(task),id:remedy.id,title:remedy.title,status,summary,output,next};
     };
-    const promise=Promise.resolve().then(task.run).then(summary=>result('done',summary),async error=>{
+    const promise=Promise.resolve().then(()=>{batch?.assertVersion();return task.run(batch);}).then(summary=>result('done',summary),async error=>{
       if(error instanceof NoRepairNeeded)return result('skipped',error.message);
       const {summary,output,next}=await this.errorDetails(error);return result('failed',summary,output,next);
     }).finally(()=>this.running.delete(key));
@@ -305,12 +323,18 @@ export class Remedies {
     const task=permit.task;
     if(task.remedy.id!==id||task.check.id!==checkId)throw new HttpError(400,'修复动作不匹配，请重新检测。');
     this.nonces.delete(nonce);
+    return this.applyTask(task);
+  }
+
+  private async applyTask(task:Task,batch?:BatchContext){
+    const id=task.remedy.id, checkId=task.check.id;
     if(task.scope&&this.store.workflow(task.scope.id).version_id!==task.scope.versionId)
       throw new HttpError(409,'工作流已更新，请重新检查。');
     const cli=this.checkCli(task.check);
     if(cli&&id!=='enable-cli')this.engine.clis.assertEnabled(cli);
     if(this.running.has(id))throw new HttpError(409,'此修复正在执行。');
-    const outcome=await this.execute(task,'confirmed');
+    const outcome=await this.execute(task,batch?.trigger??'confirmed',batch);
+    if(batch&&!task.recheck?.length)return {outcome,before:task.check};
     const original=await this.environment.scan();
     let after:Check|undefined, versionId:string|undefined;
     if(task.recheck?.length){
@@ -330,6 +354,133 @@ export class Remedies {
     if(!after&&id==='confirm-process-exit'&&outcome.status==='done')
       after={...task.check,status:'ok',summary:'已确认残留进程结束。'};
     return {outcome,before:task.check,after,versionId,deep:this.engine.deepResults()};
+  }
+
+  private batchCatalog(scope:BatchScope){
+    return scope.kind==='preflight'?this.preflight(scope.workflowId).then(result=>({
+      checks:result.issues,repairs:result.repairs,versionId:result.versionId,
+    })):this.scan().then(result=>({
+      checks:result.checks.filter(check=>{
+        const cli=this.checkCli(check);
+        return scope.kind==='cli'?cli===scope.cli:cli||check.id.startsWith('host.');
+      }),repairs:result.repairs,versionId:undefined,
+    }));
+  }
+
+  private pullBatchTask(remedy:Remedy){
+    if(!remedy.nonce)return undefined;
+    const permit=this.nonces.get(remedy.nonce);
+    this.nonces.delete(remedy.nonce);
+    return permit?.task;
+  }
+
+  async createBatch(data:Record<string,unknown>){
+    const {scope:kind,cli,workflowId,versionId}=data, count=Object.keys(data).length;
+    let scope:BatchScope;
+    if(kind==='cli'&&count===2&&cliIds.includes(cli as Cli)){
+      this.engine.clis.assertEnabled(cli as Cli);
+      scope={kind,cli:cli as Cli};
+    }else if(kind==='all'&&count===1)scope={kind};
+    else if(kind==='preflight'&&count===3&&typeof workflowId==='string'&&typeof versionId==='string')scope={kind,workflowId,versionId};
+    else throw new HttpError(400,'无效的修复批次范围。');
+    const catalog=await this.batchCatalog(scope);
+    if(scope.kind==='preflight'&&catalog.versionId!==scope.versionId)throw new HttpError(409,'工作流已更新，请重新检查。');
+    const steps:BatchStep[]=[],manuals:{checkId:string;label:string;group:string;remedy:Remedy}[]=[];
+    const keys=new Set<string>(), manualKeys=new Set<string>();
+    for(const check of catalog.checks)for(const remedy of check.remedies??[]){
+      const group=this.checkCli(check)??'host';
+      const info={checkId:check.id,label:check.label,group};
+      if(remedy.tier==='manual'){
+        const key=JSON.stringify([group,remedy.title,remedy.effect,remedy.command]);
+        if(!manualKeys.has(key)){manualKeys.add(key);manuals.push({...info,remedy});}
+        continue;
+      }
+      const task=this.pullBatchTask(remedy);
+      if(!task)continue;
+      const key=JSON.stringify([remedy.id,this.taskTarget(task)]);
+      if(keys.has(key))continue;
+      keys.add(key);
+      const step={key:randomUUID(),task,group};
+      steps.push(step);
+      // A missing but enabled CLI may be tested after its selected installation.
+      if(remedy.id==='install-cli'&&scope.kind!=='preflight'&&group!=='host'){
+        steps.push({key:randomUUID(),task:this.deepTask(group),group,dependsOn:step.key});
+      }
+    }
+    const now=this.now();
+    for(const [nonce,batch] of this.batches)if(batch.expires<=now)this.batches.delete(nonce);
+    if(this.batches.size>=128)this.batches.delete(this.batches.keys().next().value!);
+    const nonce=randomUUID(),id=randomUUID();
+    this.batches.set(nonce,{id,scope,steps,expires:now+nonceLifetime});
+    const automatic=catalog.repairs.filter(repair=>repair.status==='done'&&(scope.kind!=='cli'||
+      repair.id==='refresh-cli-paths'&&repair.target?.split('、').includes(scope.cli))).length;
+    return {id,nonce,automatic,manuals,steps:steps.map(({key,task,group,dependsOn})=>
+      ({key,checkId:task.check.id,label:task.check.label,group,dependsOn,remedy:task.remedy}))};
+  }
+
+  async runBatch(data:Record<string,unknown>,onEvent?:(event:BatchEvent)=>void){
+    const {nonce,selected}=data;
+    if(Object.keys(data).length!==2||typeof nonce!=='string'||!Array.isArray(selected)||selected.some(key=>typeof key!=='string'))
+      throw new HttpError(400,'只可提交批次凭据与所选项目。');
+    const batch=this.batches.get(nonce);
+    if(!batch||batch.expires<=this.now())throw new HttpError(409,'批次已使用或过期，请重新打开修复确认。');
+    const selection=new Set(selected);
+    if(selection.size!==selected.length||[...selection].some(key=>!batch.steps.some(step=>step.key===key)))
+      throw new HttpError(400,'所选修复项目不属于此批次。');
+    this.batches.delete(nonce);
+    const {scope}=batch;
+    let expected=scope.kind==='preflight'?scope.versionId:undefined;
+    const assertVersion=()=>{
+      if(scope.kind==='preflight'&&this.store.workflow(scope.workflowId).version_id!==expected)
+        throw new HttpError(409,'工作流已更新，请重新检查。');
+    };
+    assertVersion();
+    const context:BatchContext={id:batch.id,trigger:scope.kind==='cli'?'per-cli':scope.kind,
+      advanceVersion:version=>{expected=version;},assertVersion};
+    const results:Record<string,Result>=Object.create(null);
+    for(const step of batch.steps.filter(step=>selection.has(step.key))){
+      const {key,task,dependsOn}=step;
+      onEvent?.({type:'step',key,status:'running'});
+      const skip=(summary:string):Result=>{
+        this.audit(task.remedy.id,task.remedy.tier,'skipped',summary,context.trigger,this.taskTarget(task),context.id);
+        return {id:task.remedy.id,title:task.remedy.title,status:'skipped',summary};
+      };
+      try{
+        assertVersion();
+        if(dependsOn&&results[dependsOn]?.status==='failed'){
+          results[key]=skip('依赖的 CLI 安装未成功。');
+        }else{
+          const currentScope=scope.kind==='preflight'?{...scope,versionId:expected!}:scope;
+          const current=await this.batchCatalog(currentScope);
+          assertVersion();
+          const check=current.checks.find(check=>check.id===task.check.id);
+          const fresh=check?.remedies?.find(remedy=>remedy.id===task.remedy.id);
+          const verified=fresh&&this.pullBatchTask(fresh);
+          if(!verified||this.taskTarget(verified)!==this.taskTarget(task)){
+            results[key]=skip(dependsOn?'CLI 未安装，深度检测无需执行。':'当前检测结果已不需要此修复。');
+          }else{
+            if(this.running.has(this.runningKey(verified)))throw new HttpError(409,'此修复正在执行。');
+            const outcome=await this.applyTask(verified,context);
+            results[key]=outcome.outcome;
+          }
+        }
+      }catch(error){
+        const {summary,output,next}=await this.errorDetails(error);
+        this.audit(task.remedy.id,task.remedy.tier,'failed',summary,context.trigger,this.taskTarget(task),context.id);
+        results[key]={id:task.remedy.id,title:task.remedy.title,status:'failed',summary,output,next};
+      }
+      onEvent?.({type:'step',key,status:'finished',outcome:results[key]});
+    }
+    let rechecked=true;
+    if(selection.size){
+      try{
+        const affected=new Set(batch.steps.filter(step=>selection.has(step.key)).map(step=>step.group));
+        const latest=await this.environment.scan();
+        const ids=latest.checks.filter(check=>{const cli=this.checkCli(check);return cli&&affected.has(cli);}).map(check=>check.id);
+        if(ids.length)await this.environment.recheck(new Set(ids),latest.checks);
+      }catch{rechecked=false;}
+    }
+    return {id:batch.id,results,versionId:expected,rechecked};
   }
 
   private async autoScan(force:boolean,listen?:(event:CheckEvent)=>void){

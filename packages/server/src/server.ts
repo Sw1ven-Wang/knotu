@@ -134,6 +134,22 @@ export async function startServer(options: ServerOptions) {
         }
         return send(response,200,await remedies.scan(force));
       }
+      if(id==='batches'&&!child&&method==='POST'){
+        const data=await body(request);
+        if(!action)return send(response,201,await remedies.createBatch(data));
+        if(action==='run'){
+          if(query.get('stream')!=='1')return send(response,200,await remedies.runBatch(data));
+          const emit=(event:unknown)=>{
+            if(response.destroyed)return;
+            if(!response.headersSent)response.writeHead(200,{'Content-Type':'application/x-ndjson; charset=utf-8'});
+            response.write(JSON.stringify(event)+'\n');
+          };
+          const result=await remedies.runBatch(data,emit);
+          emit({type:'end',result});
+          if(!response.destroyed)response.end();
+          return;
+        }
+      }
       if(id==='repairs'&&!action&&method==='GET')return send(response,200,remedies.history());
       if(id==='repair'&&!action&&method==='POST')return send(response,200,await remedies.apply(await body(request)));
       if(id==='deep'&&!action&&method==='GET')return send(response,200,engine.deepResults());
