@@ -101,7 +101,7 @@ git branch -D -- weave/abc123/build
 - **工作流暂停**：先看暂停原因、失败节点和调度日志。服务重启后需确认重试被中断回合。若不能确认原进程已退出，请先在系统里结束进程再做人工确认。
 - **隔离不可选**：检查该目录是否是 Git 工作区及仓库是否有 HEAD。若跨运行隔离目录有改动，先在该目录处理它们。
 - **审核后无法发布**：核对审核输入 SHA 和结束节点交付 SHA；后续修改得到新 SHA 时应重新审核。
-- **没有提交**：MCP 回合需调用 `weave_submit`。Antigravity 可以使用获准的回合命令或提交最终 JSON。Linux 服务会核对命令进程是否属于当前派发会话或由该回合启动。
+- **没有提交**：MCP 回合需调用 `weave_submit`。Antigravity 可以使用获准的回合命令或提交最终 JSON。回合命令使用 base64url 传递 JSON，因此委托、消息和提交可以携带引号、换行或中文。Linux 服务会核对命令进程是否属于当前派发会话或由该回合启动。
 - **状态目录**：Linux 为 `~/.local/state/weave`，Windows 为 `%LOCALAPPDATA%\Weave`。持久 worktree 和产物引用会占用磁盘。
 - **平台限制**：Linux 回合接口验证请求进程归属；Windows 和 macOS 使用回合令牌。Windows 的启动、沙箱和 Git 操作需要按实机清单验收。
 

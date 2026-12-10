@@ -89,22 +89,29 @@ async function callTurnTool(origin:string, token:string, input:unknown) {
   return value;
 }
 
+export const shellQuote=(value:string)=>"'"+value.replaceAll("'","'\\''")+"'";
+export const encodeToolArguments=(value:unknown)=>Buffer.from(JSON.stringify(value),'utf8').toString('base64url');
+
 export function fallbackCommand(path:string, names:string[]) {
-  const safe=/^[a-zA-Z0-9_./-]+$/;
-  if(process.platform==='win32'||!safe.test(path)||!safe.test(process.execPath))return;
+  if(process.platform==='win32'||/[\r\n\0]/.test(path+process.execPath)||!names.length||
+    names.some(name=>!/^weave_[a-z_]+$/.test(name)))return;
   const executable=join(dirname(path),'weave-tool.mjs');
   // This narrowly approved command runs outside agy's sandbox. It has no dependency on workspace code.
   const payload=executable+'-payload.mjs';
-  writeFileSync(executable,`#!/bin/sh\nexec /usr/bin/env -i ${process.execPath} ${payload} "$@"\n`,{flag:'wx',mode:0o700});
+  writeFileSync(executable,`#!/bin/sh\nexec /usr/bin/env -i ${shellQuote(process.execPath)} ${shellQuote(payload)} "$@"\n`,{flag:'wx',mode:0o700});
   writeFileSync(payload,`
 import { readFileSync } from 'node:fs';
 const callTurnTool = ${callTurnTool.toString()};
 try {
   const [name, flag, encoded, extra] = process.argv.slice(2);
-  if (flag !== '--json' || !encoded || extra !== undefined) throw Error('需要 --json 参数。');
+  if (flag !== '--base64' || !/^[A-Za-z0-9_-]{1,131072}$/.test(encoded??'') || extra !== undefined)
+    throw Error('需要有效的 --base64 参数。');
+  if (!${JSON.stringify(names)}.includes(name)) throw Error('当前回合没有授权此工具。');
+  const bytes=Buffer.from(encoded,'base64url');
+  if(bytes.toString('base64url')!==encoded)throw Error('参数不是规范的 base64url。');
   const { origin, token } = JSON.parse(readFileSync(${JSON.stringify(path)}, 'utf8'));
   if (!/^http:\\/\\/127\\.0\\.0\\.1:\\d+$/.test(origin) || !/^[A-Za-z0-9_-]{43}$/.test(token)) throw Error('回合授权文件无效。');
-  const result = await callTurnTool(origin, token, { action: 'call', name, arguments: JSON.parse(encoded) });
+  const result = await callTurnTool(origin, token, { action: 'call', name, arguments: JSON.parse(bytes.toString('utf8')) });
   console.log(JSON.stringify(result));
   if (result.error) process.exitCode = 1;
 } catch (error) {
@@ -112,6 +119,7 @@ try {
   process.exitCode = 1;
 }
 `,{flag:'wx',mode:0o700});
-  const escaped=executable.replace(/[.]/g,'[.]');
-  return { executable, rule:`command(regex:^${escaped} (${names.join('|')}) --json '[^'\\r\\n]*'$)` };
+  const command=/^[a-zA-Z0-9_./-]+$/.test(executable)?executable:shellQuote(executable);
+  const escaped=command.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+  return { executable, command, rule:`command(regex:^${escaped} (${names.join('|')}) --base64 [A-Za-z0-9_-]+$)` };
 }

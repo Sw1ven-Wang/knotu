@@ -198,22 +198,31 @@ if(config&&!phase&&!free&&!planning&&!prompt.includes('[invalid]')){
  }finally{await client.close();}
 }
 if(format==='antigravity' && prompt.includes('[fallback-submit]')){
- const launcher=prompt.match(/可调用 (\S+weave-tool\.mjs)/)?.[1];
- if(!launcher)throw Error('Missing temporary tool launcher');
+ const launcher=join(dirname(process.env.WEAVE_TURN_FILE),'weave-tool.mjs');
+ if(!prompt.includes('weave-tool.mjs'))throw Error('Missing temporary tool launcher');
  const settings=JSON.parse(value('--settings'));
  if(!settings.permissions.allow.some(rule=>rule.includes('weave_submit')))throw Error('Missing scoped allow rule');
- const helperArgs=['weave_submit','--json',JSON.stringify({fields:data})];
- let result;
- if(prompt.includes('[detached-helper]')){
+ async function invoke(name,parameters){
+  const helperArgs=[name,'--base64',Buffer.from(JSON.stringify(parameters)).toString('base64url')];
+  if(!prompt.includes('[detached-helper]'))return execFileSync(launcher,helperArgs,{encoding:'utf8'});
   const helper=spawn(launcher,helperArgs,{detached:true,stdio:['ignore','pipe','pipe']});
   let output='';
   helper.stdout.on('data',chunk=>output+=chunk);
   helper.stderr.on('data',chunk=>output+=chunk);
   const [code]=await once(helper,'close');
   if(code!==0)throw Error(output);
-  result=output;
- }else result=execFileSync(launcher,helperArgs,{encoding:'utf8'});
- if(!result.includes('已提交'))throw Error('Fallback tool submission rejected');
+  return output;
+ }
+ const afterDelegation=prompt.includes('已完成的委托');
+ const requests=[...prompt.matchAll(/\[tool=([A-Za-z0-9_-]+)\]/g)].map(match=>JSON.parse(Buffer.from(match[1],'base64url')))
+   .filter(action=>Boolean(action.afterDelegation)===afterDelegation);
+ for(const {name,afterDelegation:_,...parameters} of requests){
+  const reply=JSON.parse(await invoke(name,parameters));
+  if(reply.error)throw Error(reply.error);
+ }
+ if(!requests.some(action=>action.name==='weave_delegate')&&!requests.some(action=>action.name==='weave_submit')){
+  if(!(await invoke('weave_submit',{fields:data})).includes('已提交'))throw Error('Fallback tool submission rejected');
+ }
 }
 if(prompt.includes('[credential-probe]')){
  const path=process.env.WEAVE_TURN_FILE;

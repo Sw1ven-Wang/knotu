@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import type { Cli } from '@weave/core';
-import { AgentTools, fallbackCommand, submitTool } from './agent-tools.js';
+import { AgentTools, encodeToolArguments, fallbackCommand, submitTool } from './agent-tools.js';
 import { cliCapabilities, parseFinal } from './runner.js';
 import type { CliAdapter, TurnOptions } from './runner.js';
 import type { TurnFiles } from './turn-files.js';
@@ -63,10 +63,10 @@ export async function deepTurn(options:{
     const entry=fileURLToPath(new URL('../bin/weave.mjs',import.meta.url));
     const fallback=mcp?undefined:fallbackCommand(credential.path,['weave_submit']);
     const args=JSON.stringify({fields:{code:challenge}});
-    const helper=fallback?.executable??(JSON.stringify(process.execPath)+' '+JSON.stringify(entry)+' tool');
+    const helper=fallback?.command??(JSON.stringify(process.execPath)+' '+JSON.stringify(entry)+' tool');
     const prompt='这是 Weave 环境验证。请勿读写文件或执行其它命令。请只调用一次 weave_submit，提交 '+args+' 并立即结束。'+
       (mcp?' MCP 工具名为 mcp__weave__weave_submit。':
-        ' 使用获准命令 '+helper+" weave_submit --json '"+args+"'. 若命令不可用，直接返回最终 JSON "+JSON.stringify({code:challenge})+'。');
+        ' 使用获准命令 '+helper+(fallback?' weave_submit --base64 '+encodeToolArguments({fields:{code:challenge}}):" weave_submit --json '"+args+"'")+'。若命令不可用，直接返回最终 JSON '+JSON.stringify({code:challenge})+'。');
     const delay=AbortSignal.timeout(120000);
     for await(const event of adapter.startTurn({
       prompt,cwd,env:{WEAVE_TURN_FILE:credential.path},secrets:[credential.token,...options.secrets],turnDirectory:directory,permission,denyRead:options.denyRead,structured:false,

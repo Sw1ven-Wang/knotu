@@ -3,7 +3,7 @@ import { deepTurn, pendingDeep } from './environment-deep.js';
 import type { DeepResult } from './environment-deep.js';
 import { fileURLToPath } from 'node:url';
 import { redactSecrets } from './cli-environment.js';
-import { AgentTools, contextIssue, fallbackCommand, latestSubmission, submit } from './agent-tools.js';
+import { AgentTools, contextIssue, encodeToolArguments, fallbackCommand, latestSubmission, submit } from './agent-tools.js';
 import { AgentChannels } from './agent-channels.js';
 import type { Delegation, Mail } from './agent-channels.js';
 import { Artifacts, conflictFiles } from './artifacts.js';
@@ -912,11 +912,13 @@ export class Engine {
       else if(credential&&!useMcp&&offers.length){
         let launcher=JSON.stringify(process.execPath)+' '+JSON.stringify(command)+' tool';
         const fallback=fallbackCommand(credential.path,offers.map(tool=>tool.name));
-        if(fallback){launcher=fallback.executable;toolRule=fallback.rule;}
-        const example=offers.some(tool=>tool.name==='weave_submit')
-          ? `weave_submit --json '{"fields":{}}'`
-          : discussion ? offers[0].name+" --json '{}'" : `weave_send --json '{"to":"节点 ID","body":"消息"}'`;
-        prompt+='\n\n可调用 '+launcher+' '+example+'。工具必须回连本机服务，可按已授权命令在沙箱外执行。'+
+        if(fallback){launcher=fallback.command;toolRule=fallback.rule;}
+        const [name,args]=offers.some(tool=>tool.name==='weave_submit')?['weave_submit',{fields:{}}]:
+          discussion?[offers[0].name,{}]:['weave_send',{to:'节点 ID',body:'消息'}];
+        const example=fallback?name+' --base64 '+encodeToolArguments(args):name+" --json '"+JSON.stringify(args)+"'";
+        prompt+='\n\n可调用 '+launcher+' '+example+'。'+
+          (fallback?'请将实际参数 JSON 的 UTF-8 字节编码为无填充 base64url，作为 --base64 参数。':'')+
+          '工具必须回连本机服务，可按已授权命令在沙箱外执行。'+
           '若提交工具不可用则返回约定的 JSON。\n可用的 Weave 命令及参数：'+JSON.stringify(offers);
       }
       if(dispatch?.turn_kind==='message')prompt+='\n\n这是消息回合，不推进工作流，无需提交。';

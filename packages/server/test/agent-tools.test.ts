@@ -36,7 +36,7 @@ test.skipIf(process.platform==='win32')('fallback launcher ignores inherited Nod
     const preload=join(dir,'preload.cjs'), marker=join(dir,'marker');
     writeFileSync(preload,"require('node:fs').writeFileSync("+JSON.stringify(marker)+",'loaded')");
     const helper=fallbackCommand(join(dir,'no-credential'),['weave_submit'])!;
-    const child=spawnSync(helper.executable,['weave_submit','--json','{}'],{
+    const child=spawnSync(helper.executable,['weave_submit','--base64','e30'],{
       env:{...process.env,NODE_OPTIONS:'--require='+preload},encoding:'utf8',
     });
     expect(child.stderr).toContain('no-credential');

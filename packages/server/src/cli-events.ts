@@ -80,3 +80,32 @@ export function normalizeEvent(cli: Cli, value: unknown): { events: WeaveEvent[]
   }
   return { events: [raw(value)] };
 }
+
+
+/** Join adjacent Antigravity text deltas before they consume Weave event slots. */
+export function streamEvents(cli:Cli){
+  let pending:{id:string;kind:'message'|'reasoning';text:string}|undefined;
+  const flush=():WeaveEvent[]=>{
+    if(!pending)return [];
+    const {kind,text}=pending;
+    pending=undefined;
+    return [{kind,text}];
+  };
+  return {
+    flush,
+    accept(value:unknown):ReturnType<typeof normalizeEvent>{
+      const normalized=normalizeEvent(cli,value);
+      const event=packet(value), step=packet(event.step_update), fragment=normalized.events[0];
+      if(cli==='antigravity'&&event.event==='step_update'&&normalized.events.length===1&&
+        (fragment.kind==='message'||fragment.kind==='reasoning')){
+        const id=String(step.step_id??step.id??event.step_id??'');
+        const events=pending&&(pending.id!==id||pending.kind!==fragment.kind||
+          pending.text.length+fragment.text.length>12000)?flush():[];
+        if(pending)pending.text+=fragment.text;
+        else pending={id,kind:fragment.kind,text:fragment.text};
+        return {events};
+      }
+      return {...normalized,events:[...flush(),...normalized.events]};
+    },
+  };
+}

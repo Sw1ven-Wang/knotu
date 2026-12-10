@@ -10,7 +10,7 @@ import { StringDecoder } from 'node:string_decoder';
 import type { Cli, Data, Field, Permission, WeaveEvent } from '@weave/core';
 import { randomUUID } from 'node:crypto';
 import { claudeEnvironment, cliEnvironment, redactSecrets } from './cli-environment.js';
-import { normalizeEvent } from './cli-events.js';
+import { streamEvents } from './cli-events.js';
 import { providerLaunch } from './providers.js';
 import type { ProviderConfig } from './providers.js';
 export type { WeaveEvent } from '@weave/core';
@@ -293,6 +293,7 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
         const idle = quiet>0?setTimeout(() => stop(new TurnFailure('CLI 长时间没有输出。','timeout')),quiet):undefined;
         signal.addEventListener('abort', abort, { once: true });
         if (signal.aborted) abort();
+        const decoderState=streamEvents(id);
         for (const [kind, stream] of [['stdout', outputStream], ['stderr', errorStream]] as const) {
           let bytes = 0, pending = '';
           const decoder = new StringDecoder('utf8');
@@ -303,12 +304,12 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
               if (!line) continue;
               if (kind === 'stdout' && !planning) {
                 try {
-                  const normalized = normalizeEvent(id, json(line));
+                  const normalized = decoderState.accept(json(line));
                   if (normalized.answer !== undefined) answer = normalized.answer;
                   turnFailure ??= normalized.failure;
                   events.push(...normalized.events.map(redact));
                   continue;
-                } catch { /* A non-JSON line can carry a CLI diagnostic. */ }
+                } catch { events.push(...decoderState.flush().map(redact)); }
               }
               events.push({ kind, text: redact(line).slice(0, 8192) });
             }
@@ -323,7 +324,10 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
             if (kind === 'stderr') stderr = (stderr + text).slice(-1500);
             lines(text);
           });
-          stream.on('end', () => lines(decoder.end(), true));
+          stream.on('end', () => {
+            lines(decoder.end(), true);
+            if(kind==='stdout'){events.push(...decoderState.flush().map(redact));notify();}
+          });
         }
         const exited = new Promise<void>(resolveExit => {
           child.once('error', error => { failure ??= error; });
@@ -349,6 +353,7 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
             if (closed) return;
             const code = exitCode ?? status;
             closed = true;
+            events.push(...decoderState.flush().map(redact));
             if (code !== 0 && !failure) {
               let detail = stderr.trim();
               if (!detail && id !== 'codex') {
