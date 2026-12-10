@@ -53,7 +53,7 @@ export class Store {
     try {
       this.db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
       const version = Number(this.db.prepare('PRAGMA user_version').get()?.user_version);
-      if (version > 15) throw Error('此工作区数据库需要更新版本的 Weave。');
+      if (version > 16) throw Error('此工作区数据库需要更新版本的 Weave。');
       if (version === 0) this.transaction(() => this.db.exec(
         'CREATE TABLE workflows (id TEXT PRIMARY KEY, name TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);' +
         'CREATE TABLE workflow_versions (id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE, graph_json TEXT NOT NULL, created_at TEXT NOT NULL);' +
@@ -150,6 +150,28 @@ export class Store {
       if(version<15)this.transaction(()=>this.db.exec(
         'CREATE TABLE security_events (id INTEGER PRIMARY KEY, at TEXT NOT NULL, source TEXT NOT NULL, event TEXT NOT NULL); PRAGMA user_version=15;'
       ));
+      if(version<16)this.transaction(()=>this.db.exec(`
+        CREATE TABLE planning_sessions (
+          id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE,
+          base_version_id TEXT NOT NULL REFERENCES workflow_versions(id), stage TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0,
+          clarify_rounds INTEGER NOT NULL DEFAULT 0, driver_cli TEXT NOT NULL, restatement_json TEXT,
+          accepted_intent_rev INTEGER, intent_json TEXT, draft_graph_json TEXT, draft_revision INTEGER,
+          active_turn_id TEXT, confirmed_version_id TEXT REFERENCES workflow_versions(id), confirmed_from_revision INTEGER,
+          updated_at TEXT NOT NULL
+        );
+        CREATE INDEX planning_by_workflow ON planning_sessions(workflow_id);
+        CREATE UNIQUE INDEX planning_open_session ON planning_sessions(workflow_id) WHERE stage NOT IN ('confirmed','abandoned');
+        CREATE INDEX planning_confirmed_version ON planning_sessions(confirmed_version_id) WHERE confirmed_version_id IS NOT NULL;
+        CREATE TABLE planning_turns (
+          id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES planning_sessions(id) ON DELETE CASCADE,
+          input_revision INTEGER NOT NULL, request_key TEXT NOT NULL, request_json TEXT NOT NULL, cli TEXT NOT NULL,
+          status TEXT NOT NULL, output_json TEXT, stashed_draft_json TEXT, error TEXT, process_json TEXT,
+          repair_count INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, UNIQUE(session_id,request_key)
+        );
+        CREATE INDEX planning_queued_turns ON planning_turns(status) WHERE status='queued';
+        CREATE INDEX planning_recorded_processes ON planning_turns(session_id) WHERE process_json IS NOT NULL;
+        PRAGMA user_version=16;
+      `));
     } catch (error) { this.db.close(); throw error; }
   }
   transaction<T>(fn: () => T): T {
@@ -185,17 +207,18 @@ export class Store {
     return JSON.parse(String(row.graph_json)) as Graph;
   }
   saveWorkflow(graph: Graph, id: string, create = false, expected?: string) {
-    return this.transaction(() => {
-      const now = this.timestamp(), versionId = randomUUID();
-      if (create) this.db.prepare('INSERT INTO workflows (id,name,created_at,updated_at) VALUES (?,?,?,?)').run(id, graph.name, now, now);
-      else {
-        const previous = this.workflow(id);
-        if (expected && expected !== previous.version_id) throw new HttpError(409, '工作流已在另一页面保存，请重新加载。');
-        this.db.prepare('UPDATE workflows SET name=?,updated_at=? WHERE id=?').run(graph.name, now, id);
-      }
-      this.db.prepare('INSERT INTO workflow_versions VALUES (?,?,?,?)').run(versionId, id, JSON.stringify({ ...graph, uid: id }), now);
-      return { id, versionId };
-    });
+    return this.transaction(() => this.saveWorkflowInTransaction(graph, id, create, expected));
+  }
+  saveWorkflowInTransaction(graph: Graph, id: string, create = false, expected?: string) {
+    const now = this.timestamp(), versionId = randomUUID();
+    if (create) this.db.prepare('INSERT INTO workflows (id,name,created_at,updated_at) VALUES (?,?,?,?)').run(id, graph.name, now, now);
+    else {
+      const previous = this.workflow(id);
+      if (expected && expected !== previous.version_id) throw new HttpError(409, '工作流已在另一页面保存，请重新加载。');
+      this.db.prepare('UPDATE workflows SET name=?,updated_at=? WHERE id=?').run(graph.name, now, id);
+    }
+    this.db.prepare('INSERT INTO workflow_versions VALUES (?,?,?,?)').run(versionId, id, JSON.stringify({ ...graph, uid: id }), now);
+    return { id, versionId };
   }
   pin(id: string, value: boolean) {
     if (!this.db.prepare('UPDATE workflows SET pinned=? WHERE id=?').run(Number(value), id).changes) throw new HttpError(404, '找不到工作流。');

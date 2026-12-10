@@ -221,3 +221,13 @@ Git 子进程通过异步 execFile 执行。创建、快照、汇合与清理按
 `databasePath()` 只计算路径。启动器在实际打开 SQLite 前创建数据库和私有目录，Vitest 为每个测试文件注入独立的临时状态根。遗留状态审计读取私有副本，并以测试目录、数据库名哈希和原目录已不存在为候选依据。
 
 汇合与发布的 Git 操作在各 Run 的后台执行。操作期间暂停该 Run 的进一步调度，其他 Run 仍可派发。Git 返回后重新检查运行状态和保留的令牌再提交转移。
+
+## M11.1 对话式规划后端
+
+SQLite v16 新增 `planning_sessions` 和 `planning_turns`。每个工作流最多一个未结会话，阶段依次为 `collecting`、`awaiting_intent`、`drafting`、`awaiting_structure` 和 `confirmed`。回合单独记录请求、输入修订、状态、结果以及 CLI 进程身份。规划共用执行槽位，以现有的临时目录和只读 CLI 模式执行。重启时清理已记录的进程并标记活动回合中断，由用户主动重试。
+
+在 `/api/workflows/:id/planning` 用 `POST` 建会话、用 `GET` 读最新会话及回合。读取时可指定 `sessionId`，用响应中的 `beforeTurnId` 读取更早的回合。用 `POST turns` 提交 `text` 或 `skipClarify`，用 `POST confirm-intent` 确认复述，用 `PATCH draft` 提交 `graph`，用 `POST confirm-structure` 确认结构。写入携带 `sessionId` 和 `expectedRevision`，模型作业另带 `requestKey`。正在生成的回合可以通过 `DELETE active-turn` 取消，`DELETE planning` 放弃会话。WebSocket 的 `planning` 事件带工作流 ID、会话 ID 和修订号，客户端可据此刷新。服务端注入工作区、Git、CLI 与提供方事实，保存回合并用有界历史构造模型输入。澄清只涉及任务读写、验收或缺失输入，每轮最多三问，两轮后或用户跳过时要求复述。只有确认复述后才能生成补丁，无效模型输出自动修正一次。
+
+`@weave/core` 提供 `compilePlan`、`diffGraphs` 和规划权限检查。草稿用全图快照，未授权的写入、完全访问、停用 CLI 与无效的提供方配置均被拒绝。新 Agent 默认只读。写入与发布范围在确认意图时通过 `approval` 批准，内容为 `scope` 及获准写入的节点 ID、CLI 和权限。生成、人工编辑、确认和启动前均核查。模型回合通过活动回合 ID 和输入修订核对。正式版本发生并发编辑时，只尝试合并互不重叠的增量，冲突候选留在回合记录中。人工修改草稿使旧回合失效。若正式版本已更新，用户可人工合并并在草稿编辑中明确提交新的 `baseVersionId`。
+
+确认结构在同一事务内核对 `expectedIntentRevision`、`expectedDraftRevision` 和正式版本，写入新 `workflow_version` 并保存其 ID。重复确认同一修订返回原版本。生成草稿中或存在未确认草稿时，预检和启动返回 409。确认后仍独立调用预检和启动。已有页面的旧规划入口在本阶段保留，补丁编译共用 core。

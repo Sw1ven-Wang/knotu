@@ -330,11 +330,7 @@ test('compiles a fixed discussion and channels patch returned through the fake p
   });
   const parser=await readFile(new URL('../../../apps/web/planner-graph.js',import.meta.url),'utf8');
   const compile=runInNewContext(parser+';compilePlan',{
-    WeaveCore:core,webState:{status:{gitWorkspace:true}},structuredClone,validFieldName:core.validFieldName,schema:core.schema,
-    cliTools:{codex:{}},types:core.fieldTypes,providerProfiles:[],isTaskNode:(node:Node)=>node.type==='agent',
-    def:(name:string,type:string,note:string,publish:string)=>({name,type,note,publish}),
-    edge:(from:string,to:string)=>({id:from+'-'+to,from,to,op:'always'}),
-    control:(type:string,id:string)=>({type,id,name:id}),arrange:()=>{},
+    WeaveCore:core,webState:{status:{gitWorkspace:true}},enabledCliIds:()=>['codex'],providerProfiles:[],arrange:()=>{},
   }) as (base:Graph,patch:unknown)=>Graph;
   const patch=plan.output.change;
   const base=linear('Initial',agent('first','codex'));

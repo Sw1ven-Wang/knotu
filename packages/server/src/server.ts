@@ -250,6 +250,16 @@ export async function startServer(options: ServerOptions) {
       return send(response,200,engine.sessions.events(id,after));
     }
     if (resource === 'workflows') {
+      if (id && action === 'planning' && !extra) {
+        if (!child && method === 'GET') return send(response,200,engine.planning.get(id,query.get('sessionId')??undefined,query.get('beforeTurnId')??undefined));
+        if (!child && method === 'POST') return send(response,201,engine.planning.create(id,await body(request)));
+        if (!child && method === 'DELETE') return send(response,200,engine.planning.cancel(id,await body(request),true));
+        if (child === 'turns' && method === 'POST') return send(response,202,await engine.planning.input(id,await body(request)));
+        if (child === 'confirm-intent' && method === 'POST') return send(response,202,await engine.planning.confirmIntent(id,await body(request)));
+        if (child === 'draft' && method === 'PATCH') return send(response,200,await engine.planning.editDraft(id,await body(request)));
+        if (child === 'confirm-structure' && method === 'POST') return send(response,200,await engine.planning.confirmStructure(id,await body(request)));
+        if (child === 'active-turn' && method === 'DELETE') return send(response,200,engine.planning.cancel(id,await body(request)));
+      }
       if (id && action === 'sessions' && child && method === 'GET') return send(response,200,engine.sessions.list(id,child));
       if (!id && method === 'GET') return send(response, 200, store.listWorkflows());
       if (!id && method === 'POST') {
@@ -281,11 +291,13 @@ export async function startServer(options: ServerOptions) {
         return send(response,200,await engine.worktrees.withPath(workspace,()=>collectHistory(store,workspace,id,data.includeResults as boolean)));
       }
       if(id&&action==='preflight'&&!child&&method==='POST'){
+        engine.planning.assertCanRun(id);
         return send(response,200,await remedies.preflight(id,query.get('refresh')==='1'));
       }
       if (id && action === 'runs' && !child) {
         if (method === 'GET') return send(response, 200, store.listRuns(id));
         if(method==='POST'){
+          engine.planning.assertCanRun(id);
           if(query.has('preflight')){
             const versionId=store.workflow(id).version_id;
             if(query.get('preflight')!==versionId)throw new HttpError(409,'画布已更新，请重新执行运行前检查。');

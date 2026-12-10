@@ -173,6 +173,8 @@ export function parseFinal(answer: unknown): Data {
   return answer as Data;
 }
 
+export class PlanningAnswerError extends Error {}
+
 function killTree(pid: number, fallback: () => void): void {
   if (process.platform === 'win32') {
     const taskkill = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe');
@@ -395,7 +397,10 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
               : options.structured === false ? { message: answer === undefined ? '' : typeof answer === 'string' ? answer : JSON.stringify(answer) }
               : parseFinal(answer);
             yield { kind: 'result', output: redact(result) };
-          } catch (error) { throw Error(redact(error instanceof Error ? error.message : String(error))); }
+          } catch (error) {
+            const message = redact(error instanceof Error ? error.message : String(error));
+            throw planning ? new PlanningAnswerError(message) : Error(message);
+          }
         } finally {
           clearTimeout(timer);
           clearTimeout(idle);

@@ -119,6 +119,35 @@ if(planning&&inputs.request==='[planner-discussion]'){
    {id:'end',type:'end',deliver:'talk.conclusion'},
  ],edges:[{from:'start',to:'talk'},{from:'talk',to:'end'}],channels:[{id:'a-b',from:'a',to:'b',kinds:['message'],maxCalls:2}]};
 }
+if(planning&&inputs.protocol===1){
+ const { allowed }=inputs.stagePolicy, key=inputs.turn.requestKey;
+ const role={id:'worker',name:'分析',cli:'codex',permission:'read-only',responsibility:'交付调查结果'};
+ const restatement={goal:'调查工作区',deliverable:'调查报告',acceptance:'附证据',scope:'read-only',roles:[role],bounds:{limit:40}};
+ if(key.startsWith('write-intent')){
+  role.permission='workspace-write';
+  restatement.scope='current-branch';
+ }
+ if(allowed.includes('plan')){
+  if(!inputs.intent)throw Error('plan lacks accepted intent');
+  const worker={id:'worker',type:'agent',name:'分析',cli:'codex',prompt:'[node=worker]',inputs:[],fields:[{name:'result',type:'string'}]};
+  if(key.startsWith('reject-full')||(key.startsWith('repair-policy')&&!inputs.repair))worker.permission='full';
+  if(key.startsWith('reject-disabled'))worker.cli='claude';
+  if(key.startsWith('reject-provider'))worker.providerProfile='missing';
+  if(key.startsWith('reject-write')||key.startsWith('authorized-write'))worker.permission='workspace-write';
+  data.stage='plan';
+  data.change=key.startsWith('incremental')?{nodes:[{id:'worker',prompt:'修订任务'}]}:{
+   reset:true,name:'规划草稿',goal:restatement.goal,limit:40,nodes:[{id:'start',type:'start'},worker,{id:'end',type:'end'}],
+   edges:[{from:'start',to:'worker'},{from:'worker',to:'end'}],
+  };
+ } else if(key.startsWith('ask')||key.startsWith('mixed')){
+  data.stage='clarify';
+  data.questions=[{category:'access',text:'是否只读？',options:['只读','修改文件']}];
+  if(key.startsWith('mixed'))data.change={};
+ }else{
+  data.stage='restate';
+  data.restatement=restatement;
+ }
+}
 if(prompt.includes('[env]')){
  const names=['ORCA_AGENT_SESSION_ID','ORCA_AGENT_SESSION_SPAWN_TOKEN','CLAUDECODE','CLAUDE_CODE_SESSION_ID','CODEX_THREAD_ID'];
  if(names.some(name=>name in process.env))throw Error('inherited parent session environment');
@@ -242,6 +271,7 @@ if(prompt.includes('[credential-probe]')){
  await writeFile(join(process.cwd(),'credential-probe.json'),JSON.stringify({path,token}));
 }
 let answer = free?'续接 '+history.length+' : '+prompt:prompt.includes('[invalid]') ? 'invalid JSON' : '\x60\x60\x60json\n' + JSON.stringify(output) + '\n\x60\x60\x60';
+if (planning && inputs.protocol === 1 && inputs.turn.requestKey.startsWith('repair-json') && !inputs.repair) answer = 'invalid JSON';
 if(deepCode&&format==='antigravity'&&process.env.FAKE_DEEP==='json')answer=JSON.stringify({code:deepCode});
 if (planning) {
   const safe = format === 'codex' ? args.includes('read-only') && args.includes('shell_tool')

@@ -28,8 +28,10 @@ import { HttpError, Store } from './store.js';
 import { connectionOwner, ownsTurnConnection, stopRecordedProcess } from './process-tree.js';
 import type { ProcessIdentity } from './process-tree.js';
 import type { DispatchRow, RunRow } from './store.js';
+import { Planning } from './planning.js';
 
 type Plan = { id: string; cli: Cli; body: PromptInput; status: 'running' | 'done' | 'failed' | 'cancelled'; output?: Data; error?: string };
+type PlanningProcess = { onProcess: (identity: ProcessIdentity) => void; onCleanup: (clean: boolean) => void };
 class MissingSubmission extends Error {}
 class WaitingForDelegation extends Error {}
 type Active = { controller: AbortController; done: Promise<void> };
@@ -42,6 +44,7 @@ export class Engine {
   readonly tools = new AgentTools();
   readonly channels: AgentChannels;
   readonly sessions: Sessions;
+  readonly planning: Planning;
   private readonly adapters: Map<Cli, CliAdapter>;
   private readonly waitingShared = new Set<string>();
   private sharedWriter: string | undefined;
@@ -68,6 +71,7 @@ export class Engine {
     this.artifacts = new Artifacts(store,this.worktrees);
     this.channels = new AgentChannels(store);
     this.sessions = new Sessions(store, workspace);
+    this.planning = new Planning(this,publish);
     this.adapters = new Map(cliIds.map(id => [id, makeAdapter(id, workspace, timeoutOverride,retry.idleTimeoutMs,retry.turnTimeoutMs)]));
   }
 
@@ -87,6 +91,7 @@ export class Engine {
         this.store.db.prepare('UPDATE environment_deep SET result=? WHERE cli=?').run(JSON.stringify(saved),row.cli);
       }
     }
+    await this.planning.recover();
     if(!this.referencedProcesses()){
       this.turnFiles.sweep();
       this.store.db.prepare("UPDATE dispatches SET turn_directory=NULL WHERE turn_directory IS NOT NULL").run();
@@ -99,7 +104,8 @@ export class Engine {
   referencedProcesses(){
     return this.active.size>0||
       Boolean(this.store.db.prepare("SELECT 1 FROM dispatches WHERE process_clean=0 OR cleanup_error IS NOT NULL LIMIT 1").get())||
-      Boolean(this.store.db.prepare("SELECT 1 FROM environment_deep WHERE process_json IS NOT NULL LIMIT 1").get());
+      Boolean(this.store.db.prepare("SELECT 1 FROM environment_deep WHERE process_json IS NOT NULL LIMIT 1").get())||
+      this.planning.processes().length>0;
   }
 
   private idleSessionQuery(){
@@ -130,6 +136,7 @@ export class Engine {
     for(const row of this.store.db.prepare('SELECT cli,process_json FROM environment_deep WHERE process_json IS NOT NULL').all())
       add(row.process_json,'deep:'+row.cli);
     for(const identity of this.planningProcesses.values())entries.push({identity,owner:'plan:'+identity.pid});
+    for(const turn of this.planning.processes())add(turn.process_json,'planning:'+turn.id);
     return connectionOwner(entries,clientPort,serverPort);
   }
 
@@ -281,6 +288,7 @@ export class Engine {
     const latest=this.store.workflow(workflowId).version_id;
     if(latest!==version.version_id||expectedVersion!==undefined&&latest!==expectedVersion)
       throw new HttpError(409,'画布已更新，请重新运行。');
+    this.planning.assertCanRun(workflowId,version.version_id,graph,Boolean(base));
     for(const node of graph.nodes)if(node.type==='agent'){
       this.clis.assertEnabled(node.cli);
       if(node.workspace==='worktree')this.worktrees.assertPersistentAvailable({id,workflow_id:workflowId},node);
@@ -353,6 +361,7 @@ export class Engine {
     this.publish({ type: 'dispatch', dispatch: { ...dispatch, status } });
   }
   removeWorkflow(id:string){
+    this.planning.assertCanRemove(id);
     const activeRun=[...this.active.keys()].some(key=>{
       const dispatch=this.store.dispatch(key);
       return dispatch&&this.store.run(dispatch.run_id).workflow_id===id;
@@ -410,8 +419,16 @@ export class Engine {
   }
 
   private launchNextPlan(): boolean {
+    if (this.active.size >= this.maxCli) return false;
+    const turn = this.planning.claimQueued();
+    if (turn) {
+      this.lastLaunch = 'plan';
+      this.track('planning:'+turn.id, signal => this.planning.run(turn,signal), error =>
+        this.publish({ type:'error',message:message(error) }));
+      return true;
+    }
     const id = this.queuedPlans.values().next().value;
-    if (!id || this.active.size >= this.maxCli) return false;
+    if (!id) return false;
     this.queuedPlans.delete(id);
     this.lastLaunch = 'plan';
     this.launchPlan(this.plans.get(id)!);
@@ -677,6 +694,7 @@ export class Engine {
       Object.keys(token.message.fields).length===1?Object.values(token.message.fields)[0]:undefined;
     const ref=this.artifacts.reference(row.id,choice);
     if(!ref||ref.kind!=='git-commit')return;
+    this.planning.assertPublication(row.workflow_version_id);
     const reviews=ancestors(graph,token.id).flatMap(node=>{
       const revision=token.version[node.id+'.approved'];
       return revision===undefined?[]:this.store.db.prepare('SELECT sha,approved FROM artifact_reviews WHERE run_id=? AND node=? AND revision=?')
@@ -922,7 +940,7 @@ export class Engine {
   }
 
   private async execute(cli: Cli, body: PromptInput, signal: AbortSignal, dispatch?: DispatchRow,
-    node?: AgentNode, freeText?: string, discussion?:DiscussionPhase, overrideCwd?:string): Promise<Data> {
+    node?: AgentNode, freeText?: string, discussion?:DiscussionPhase, overrideCwd?:string, planningProcess?: PlanningProcess): Promise<Data> {
     if(dispatch&&node&&dispatch.turn_kind!=='takeover'&&this.pauseForDisabledCli(dispatch.run_id,node))
       throw new HttpError(422,'CLI 已停用（'+cli+'）。');
     if(node&&dispatch?.turn_kind==='delegate')node={...node,delivery:'single'};
@@ -1039,6 +1057,9 @@ export class Engine {
               this.sessions.idle(dispatch.session_id);
             }
           },
+        } : planningProcess ? {
+          onProcess: planningProcess.onProcess,
+          onCleanup: clean => planningProcess.onCleanup(clean && !this.crashing),
         } : {
           onProcess:identity=>{planningIdentity=identity;this.planningProcesses.set(identity.pid,identity);},
           onCleanup:clean=>{if(clean&&planningIdentity)this.planningProcesses.delete(planningIdentity.pid);},
@@ -1247,7 +1268,7 @@ export class Engine {
       return existing;
     }
     this.clis.assertEnabled(input.cli);
-    if (this.queuedPlans.size >= 20) throw new HttpError(429, '编排队列已满。');
+    if (!this.hasPlanningCapacity()) throw new HttpError(429, '编排队列已满。');
     if (this.plans.size >= 100) {
       for (const [id, plan] of this.plans) if (plan.status !== 'running') { this.plans.delete(id); break; }
     }
@@ -1256,6 +1277,14 @@ export class Engine {
     this.queuedPlans.add(plan.id);
     this.schedule();
     return plan;
+  }
+
+  hasPlanningCapacity() { return this.queuedPlans.size + this.planning.pendingCount() < 20; }
+  schedulePlanning() { this.schedule(); }
+  planningActive(id: string) { return this.active.has('planning:'+id); }
+  abortPlanning(id: string) { this.active.get('planning:'+id)?.controller.abort(); }
+  executePlanningTurn(cli: Cli, body: PromptInput, signal: AbortSignal, process: PlanningProcess) {
+    return this.execute(cli,body,signal,undefined,undefined,undefined,undefined,undefined,process);
   }
 
   getPlan(id: string, cancel = false): Plan {

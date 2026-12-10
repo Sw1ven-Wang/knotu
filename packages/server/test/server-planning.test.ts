@@ -1,0 +1,245 @@
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { expect, test, vi } from 'vitest';
+import { startServer } from '../src/server.js';
+import { agent, api, app, connect, directory, event, linear, replaceApp, runStatus } from './server-fixture.js';
+
+type Session = ReturnType<typeof app.engine.planning.create>;
+const revision = (session: Session) => ({ sessionId: session.id, expectedRevision: session.revision });
+const structure = (session: Session) => ({
+  ...revision(session), expectedDraftRevision: session.draftRevision, expectedIntentRevision: session.acceptedIntentRevision,
+});
+const counts = () => ['workflow_versions','runs','dispatches'].map(table =>
+  Number(app.store.db.prepare('SELECT count(*) AS n FROM '+table).get()!.n));
+
+async function begin(existing = false) {
+  const saved = await api('workflows','POST',{
+    graph: existing ? linear('原画布',agent('worker','codex',{permission:'read-only'})) : linear('原画布'),
+  },201);
+  const workflow = 'workflows/'+saved.id, url = workflow+'/planning';
+  const session: Session = await api(url,'POST',{versionId:saved.versionId},201);
+  return { workflow, url, session, versionId:saved.versionId };
+}
+
+async function finished(url: string, requestKey: string, status = 'done'): Promise<Session> {
+  return vi.waitFor(async () => {
+    const session: Session = await api(url);
+    const turn = session.turns.find(turn => turn.requestKey === requestKey);
+    expect(turn?.status,JSON.stringify(turn)).toBe(status);
+    return session;
+  },{timeout:6000,interval:30});
+}
+
+async function say(url: string, session: Session, requestKey: string, text: string, status = 'done') {
+  await api(url+'/turns','POST',{...revision(session),requestKey,text},202);
+  return finished(url,requestKey,status);
+}
+
+async function accept(url: string, session: Session, requestKey: string, extras: object = {}) {
+  return api(url+'/confirm-intent','POST',{...revision(session),requestKey,...extras},202);
+}
+
+test('persists clarification, both confirmations and a hand-edited version before explicit preflight and run', async () => {
+  await connect();
+  const { workflow, url, session, versionId } = await begin();
+  const before = counts();
+  await api(url+'/confirm-intent','POST',{...revision(session),requestKey:'early'},409);
+  await api(url+'/turns','POST',{...revision(session),requestKey:'early',text:'请求',change:{}},400);
+  const asking = await say(url,session,'ask-one','帮我看看项目');
+  expect(asking.clarifyRounds).toBe(1);
+  expect(asking.turns.at(-1)?.output?.stage).toBe('clarify');
+  expect(asking.draft).toBeNull();
+  const stated = await say(url,asking,'restate','只读调查，交付报告');
+  expect(stated.stage).toBe('awaiting_intent');
+  expect(stated.restatement).toMatchObject({scope:'read-only',acceptance:'附证据'});
+  expect(counts()).toEqual(before);
+  const reply = await accept(url,stated,'outline');
+  const replay = await accept(url,stated,'outline');
+  expect(replay.turn.id).toBe(reply.turn.id);
+  await api(url+'/confirm-intent','POST',{...revision(stated),requestKey:'outline',cli:'claude'},409);
+  await api(workflow+'/runs','POST',undefined,409);
+  const proposed = await finished(url,'outline');
+  expect(proposed.stage).toBe('awaiting_structure');
+  expect(proposed.diff?.nodes.added).toEqual(['worker']);
+  expect(proposed.draft?.nodes.find(node => node.id === 'worker')).toMatchObject({permission:'read-only'});
+  expect((await api(workflow)).versionId).toBe(versionId);
+  await api(workflow+'/runs?preflight='+versionId,'POST',undefined,409);
+  await api(workflow+'/preflight','POST',undefined,409);
+  expect(counts()).toEqual(before);
+
+  const graph = { ...proposed.draft!, name:'人工修改', nodes:proposed.draft!.nodes.map(node =>
+    node.id === 'worker' ? {...node,x:87,y:35} : node) };
+  const edited: Session = await api(url+'/draft','PATCH',{...revision(proposed),graph});
+  await api(url+'/draft','PATCH',{...revision(proposed),graph:{...graph,name:'过期标签页'}},409);
+  await api(url+'/confirm-structure','POST',structure(proposed),409);
+  expect((await api(url)).draft).toEqual(edited.draft);
+  expect(counts()).toEqual(before);
+  await event(msg => msg.type === 'planning' && msg.sessionId === edited.id && msg.revision === edited.revision);
+  const save = structure(edited);
+  const [first, second] = await Promise.all([
+    api(url+'/confirm-structure','POST',save),api(url+'/confirm-structure','POST',save),
+  ]);
+  expect(first.versionId).toBe(second.versionId);
+  expect(first.session.stage).toBe('confirmed');
+  expect(counts()).toEqual([before[0]+1,0,0]);
+  expect((await api(workflow)).graph).toEqual(edited.draft);
+  const preflight = await api(workflow+'/preflight','POST');
+  expect(preflight.versionId).toBe(first.versionId);
+  expect(preflight.blocked).toBe(false);
+  const run = await api(workflow+'/runs?preflight='+preflight.versionId,'POST',undefined,201);
+  await runStatus(run.id,'done');
+  expect(app.store.run(run.id).workflow_version_id).toBe(first.versionId);
+},12000);
+
+test('rejects cross-stage patches, caps successful clarification at two and supports skipping', async () => {
+  const { url, session } = await begin();
+  const mixed = await say(url,session,'mixed','僭越的输出','failed');
+  expect(mixed.clarifyRounds).toBe(0);
+  expect(mixed.turns.at(-1)).toMatchObject({repairCount:1,error:expect.stringContaining('补丁')});
+  const first = await say(url,mixed,'ask-first','不确定需求');
+  const second = await say(url,first,'ask-second','继续补充');
+  const third = await say(url,second,'ask-third','剩余问题按假设处理','failed');
+  expect(third.clarifyRounds).toBe(2);
+  expect(third.turns.at(-1)).toMatchObject({repairCount:1,error:expect.stringContaining('restate')});
+  await api(url+'/turns','POST',{...revision(third),requestKey:'defaults',skipClarify:true},202);
+  expect((await finished(url,'defaults')).stage).toBe('awaiting_intent');
+
+  const other = await begin();
+  const asked = await say(other.url,other.session,'ask-first','不确定需求');
+  await api(other.url+'/turns','POST',{...revision(asked),requestKey:'escape',skipClarify:true},202);
+  const skipped = await finished(other.url,'escape');
+  expect(skipped.stage).toBe('awaiting_intent');
+  expect(skipped.clarifyRounds).toBe(1);
+},15000);
+
+test.each([
+  ['reject-full','节点权限'],['reject-disabled','执行工具'],['reject-provider','提供方'],['reject-write','写入范围'],
+])('rejects a draft violating policy (%s)', async (requestKey, reason) => {
+  const { workflow, url, session } = await begin();
+  if (requestKey === 'reject-disabled') await api('settings/clis','PUT',{cli:'claude',enabled:false});
+  const stated = await say(url,session,'restate','只读调查');
+  await accept(url,stated,requestKey);
+  const failed = await finished(url,requestKey,'failed');
+  expect(failed.turns.at(-1)).toMatchObject({repairCount:1,error:expect.stringContaining(reason)});
+  expect(failed.draft).toBeNull();
+  expect(counts()).toEqual([1,0,0]);
+  await api(workflow+'/runs','POST',undefined,409);
+});
+
+test.each(['repair-json','repair-policy'])('repairs invalid output once and rechecks policy at every boundary (%s)', async requestKey => {
+  const { workflow, url, session } = await begin();
+  const stated = await say(url,session,'restate','只读调查');
+  await accept(url,stated,requestKey);
+  const proposed = await finished(url,requestKey);
+  expect(proposed.turns.at(-1)?.repairCount).toBe(1);
+  const invalidGraph = { ...proposed.draft, nodes:proposed.draft!.nodes.map(node =>
+    node.type === 'agent' ? {...node,permission:'full'} : node) };
+  await api(url+'/draft','PATCH',{...revision(proposed),graph:invalidGraph},422);
+  await api('settings/clis','PUT',{cli:'codex',enabled:false});
+  await api(url+'/confirm-structure','POST',structure(proposed),422);
+  expect(counts()).toEqual([1,0,0]);
+  await api('settings/clis','PUT',{cli:'codex',enabled:true});
+  await api(url+'/confirm-structure','POST',structure(proposed));
+  await api('settings/clis','PUT',{cli:'codex',enabled:false});
+  await api(workflow+'/runs','POST',undefined,422);
+  expect(counts()).toEqual([2,0,0]);
+});
+
+test('requires a separate explicit grant for write permissions', async () => {
+  const { url, session } = await begin();
+  const stated = await say(url,session,'write-intent','修改文件');
+  expect(stated.restatement?.scope).toBe('current-branch');
+  await api(url+'/confirm-intent','POST',{...revision(stated),requestKey:'no-approval'},422);
+  await accept(url,stated,'authorized-write',{
+    approval:{scope:'current-branch',roles:[{id:'worker',cli:'codex',permission:'workspace-write'}]},
+  });
+  const draft = await finished(url,'authorized-write');
+  expect(draft.draft?.nodes.find(node => node.id === 'worker')).toMatchObject({permission:'workspace-write'});
+});
+
+test.each(['claude','antigravity'])('supports the %s native planning output format', async cli => {
+  const { url, session } = await begin();
+  await api(url+'/turns','POST',{...revision(session),requestKey:'restate',text:'只读调查',cli},202);
+  const stated = await finished(url,'restate');
+  expect(stated.driverCli).toBe(cli);
+  expect(stated.turns.at(-1)?.cli).toBe(cli);
+  await accept(url,stated,'outline');
+  expect((await finished(url,'outline')).stage).toBe('awaiting_structure');
+});
+
+test.each([false,true])('reconciles a parallel formal edit without losing it (overlap %s)', async overlap => {
+  const { workflow, url, session, versionId } = await begin(true);
+  const stated = await say(url,session,'restate','修订调查任务');
+  const gate = join(directory,'release'), key = 'incremental [wait-for='+gate+']';
+  const queued = await accept(url,stated,key);
+  await vi.waitFor(() => expect(app.engine.planning.processes().map(row => row.id)).toContain(queued.turn.id));
+  const previous = await api(workflow);
+  const updated = { ...previous.graph, nodes:previous.graph.nodes.map((node: {id:string}) =>
+    node.id === (overlap ? 'worker' : 'start') ? {...node,x:89} : node) };
+  const saved = await api(workflow,'PUT',{versionId,graph:updated});
+  await writeFile(gate,'');
+  const response = await finished(url,key,overlap ? 'conflict' : 'done');
+  expect((await api(workflow)).graph).toEqual(updated);
+  expect(counts()).toEqual([2,0,0]);
+  if (overlap) {
+    expect(response.draft).toBeNull();
+    expect(response.turns.at(-1)?.stashedDraft?.nodes.find(node => node.id === 'worker')).toMatchObject({prompt:'修订任务'});
+    await api(url+'/turns','POST',{...revision(response),requestKey:'incremental-retry'},202);
+    const retry = await finished(url,'incremental-retry');
+    expect(retry.draft?.nodes.find(node => node.id === 'worker')).toMatchObject({x:89,prompt:'修订任务'});
+  } else {
+    expect(response.baseVersionId).toBe(saved.versionId);
+    expect(response.turns.at(-1)?.output?.merged).toBe(true);
+    expect(response.draft?.nodes.find(node => node.id === 'start')).toMatchObject({x:89});
+    expect(response.draft?.nodes.find(node => node.id === 'worker')).toMatchObject({prompt:'修订任务'});
+  }
+});
+
+test('preserves the draft when formal editing wins the confirmation race and accepts a reviewed rebase', async () => {
+  const { workflow, url, session, versionId } = await begin(true);
+  const stated = await say(url,session,'restate','修订调查任务');
+  await accept(url,stated,'incremental');
+  const proposed = await finished(url,'incremental');
+  const original = await api(workflow);
+  const saved = await api(workflow,'PUT',{versionId,graph:{...original.graph,name:'另一个页面保存'}});
+  await api(url+'/confirm-structure','POST',structure(proposed),409);
+  const unchanged: Session = await api(url);
+  expect(unchanged.draft).toEqual(proposed.draft);
+  expect(counts()).toEqual([2,0,0]);
+  const rebased = await api(url+'/draft','PATCH',{
+    ...revision(unchanged),baseVersionId:saved.versionId,graph:{...unchanged.draft,name:'另一个页面保存'},
+  });
+  const confirmed = await api(url+'/confirm-structure','POST',structure(rebased));
+  expect((await api(workflow)).versionId).toBe(confirmed.versionId);
+  expect(confirmed.session.draft.nodes.find((node: {id:string}) => node.id === 'worker')).toMatchObject({prompt:'修订任务'});
+  expect(counts()).toEqual([3,0,0]);
+});
+
+test('discards a stale job and preserves manual draft edits, including across restart', async () => {
+  const { url, session } = await begin();
+  const stated = await say(url,session,'restate','只读调查');
+  await accept(url,stated,'outline');
+  const proposed = await finished(url,'outline');
+  const gate = join(directory,'release'), key = 'restate-late [wait-for='+gate+']';
+  const queued = await api(url+'/turns','POST',{...revision(proposed),requestKey:key,text:'另一个会话在想修改'},202);
+  await vi.waitFor(() => expect(app.engine.planning.processes().map(row => row.id)).toContain(queued.turn.id));
+  const edited: Session = await api(url+'/draft','PATCH',{...revision(queued.session),graph:{...proposed.draft,name:'保留我的草稿'}});
+  await writeFile(gate,'');
+  await vi.waitFor(() => expect(app.engine.planning.processes()).toEqual([]));
+  expect((await api(url)).turns.at(-1)).toMatchObject({status:'cancelled',output:null});
+
+  const gate2 = join(directory,'release2'), key2 = 'restate-crash [wait-for='+gate2+']';
+  const active = await api(url+'/turns','POST',{...revision(edited),requestKey:key2,text:'重启中的作业'},202);
+  await vi.waitFor(() => expect(app.engine.planning.processes().map(row => row.id)).toContain(active.turn.id));
+  await app.close({crash:true});
+  replaceApp(await startServer({workspace:directory,database:join(directory,'weave.sqlite'),port:0}));
+  const restored: Session = await finished(url,key2,'interrupted');
+  expect(restored.activeTurnId).toBeNull();
+  expect(restored.draft).toEqual(edited.draft);
+  expect(restored.draftRevision).toBe(edited.draftRevision);
+  expect(restored.turns.at(-1)).toMatchObject({input:{text:'重启中的作业'},cleanupRequired:false,output:null});
+  expect(app.engine.planning.processes()).toEqual([]);
+  expect(counts()).toEqual([1,0,0]);
+  await api(url+'/confirm-structure','POST',structure(restored));
+  expect(counts()).toEqual([2,0,0]);
+},12000);
