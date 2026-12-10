@@ -36,7 +36,7 @@ export type PlanningProcess = {
 export class MissingSubmission extends Error {}
 class WaitingForDelegation extends Error {}
 class WaitingForUser extends Error {}
-type Execution = {dispatch?:DispatchRow;node?:AgentNode;freeText?:string;discussion?:DiscussionPhase;
+type Execution = {dispatch?:DispatchRow;node?:AgentNode;freeText?:string;discussion?:DiscussionPhase;requireResume?:boolean;
   overrideCwd?:string;planningProcess?:PlanningProcess;cycle?:AttemptCycle;outputSchema?:Record<string,unknown>};
 
 export class TurnExecutor {
@@ -258,6 +258,7 @@ export class TurnExecutor {
       turnSignal.throwIfAborted();
       const neutralRestriction=projectConfigRestricted&&adapters[cli].restrictedProject!=='settings';
       const resumedSession=node?.reviewTests||neutralRestriction||knownCwd&&knownCwd!==cwd?undefined:session?.cli_session_id??undefined;
+      if(options.requireResume&&!resumedSession)throw Error('无法恢复原会话来补交结果。'+manualReplayNotice);
       if(dispatch&&!resumedSession&&this.ctx.humanRequests.resumeData(dispatch.id))
         throw Error('原会话无法在当前工作区权限下恢复。请检查工作区后显式重试。');
       if(dispatch&&durableEffects&&!resumedSession&&session?.cli_session_id)
@@ -506,6 +507,7 @@ export class TurnExecutor {
       if(this.pauseForDisabledCli(dispatch.run_id,node))return;
       let result: { output: Data; contextSummary?:string } | { error: string };
       let quotaError:TurnFailure|undefined;
+      let reminding=dispatch.wait_reason==='submission';
       try {
         const assignment=this.ctx.channels.assignment(dispatch.id);
         const delegatedTask=assignment?.mode==='delegate'?(JSON.parse(assignment.task_json) as {task:string}).task:undefined;
@@ -545,16 +547,17 @@ export class TurnExecutor {
         const cycle:AttemptCycle={};
         let output: Data;
         const runTurn=async()=>{
-          let prompt=body.task;
+          let prompt=reminding?'\n\n提交提醒：使用现有工作区，仅补交已经完成的结果。不要再次执行原任务或修改文件。':'';
           for(let retry=0;;retry++){
-            try{return await this.executeWithBackoff(node.cli,{...body,taskSections:prompt===body.task?taskSections:
-              [...taskSections,{kind:'system',text:prompt.slice(body.task.length)}]},signal,{dispatch,node,cycle});}
+            try{return await this.executeWithBackoff(node.cli,{...body,taskSections:prompt?
+              [...taskSections,{kind:'system',text:prompt}]:taskSections},signal,{dispatch,node,cycle,requireResume:reminding});}
             catch(error){
-              if(!(error instanceof MissingSubmission)||retry>=2||signal.aborted||this.ctx.store.dispatch(dispatch.id)?.side_effects||
+              if(!(error instanceof MissingSubmission)||retry>=2||signal.aborted||this.ctx.store.dispatch(dispatch.id)?.process_clean!==1||
                 !this.ctx.sessions.get(dispatch.session_id!).cli_session_id)throw error;
-              prompt=body.task+'\n\n提交提醒 '+(retry+1)+'/2：'+error.message;
+              reminding=true;
+              prompt='\n\n提交提醒 '+(retry+1)+'/2：'+error.message+' 使用现有工作区，仅补交已经完成的结果。不要再次执行原任务或修改文件。';
               this.ctx.store.log(dispatch.run_id,[{title:'提交提醒',nodeId:node.id,output:error.message}]);
-              this.emitTurnEvent(dispatch,this.ctx.sessions.sequence(dispatch.id)+1,{kind:'message',text:prompt.slice(body.task.length).trim()});
+              this.emitTurnEvent(dispatch,this.ctx.sessions.sequence(dispatch.id)+1,{kind:'message',text:prompt.trim()});
             }
           }
         };
@@ -563,7 +566,7 @@ export class TurnExecutor {
           if(error instanceof WaitingForUser||error instanceof WaitingForDelegation&&this.ctx.channels.pendingAsk(dispatch.id))throw error;
           const reason=message(error);
           if (!this.ctx.closed) this.emitTurnEvent(dispatch,this.ctx.sessions.sequence(dispatch.id)+1,{kind:'error',text:reason});
-          if (answer || !existing || signal.aborted || this.ctx.store.dispatch(dispatch.id)?.side_effects || node.resumeFailure !== 'fresh' ||
+          if (reminding || answer || !existing || signal.aborted || this.ctx.store.dispatch(dispatch.id)?.side_effects || node.resumeFailure !== 'fresh' ||
             !/session.*not found|no conversation found|thread.*not found|no session found|找不到.*会话/i.test(reason)) throw error;
           this.ctx.sessions.updateCliId(dispatch.session_id!,null);
           output = await runTurn();
@@ -573,6 +576,16 @@ export class TurnExecutor {
         const persistedEffects=Boolean(this.ctx.store.dispatch(dispatch.id)?.side_effects);
         const human=this.ctx.humanRequests.pendingQuestion(dispatch.id);
         const current=this.ctx.store.dispatch(dispatch.id);
+        if(reminding&&persistedEffects&&dispatch.turn_kind==='workflow'&&current?.status==='running'&&current.process_clean===1&&
+          !current.cleanup_error&&!signal.aborted&&!this.ctx.closed&&!(error instanceof WaitingForDelegation||error instanceof WaitingForUser)){
+          this.ctx.store.transaction(()=>{
+            this.ctx.store.requireManualReplay(dispatch.run_id);
+            this.ctx.store.db.prepare("UPDATE dispatches SET status='waiting',wait_reason='submission' WHERE id=?").run(dispatch.id);
+          });
+          this.ctx.dispatchEvent(dispatch,'waiting');
+          this.ctx.lifecycle.pause(dispatch.run_id,message(error));
+          return;
+        }
         if(human?.handed_off_at&&error instanceof WaitingForDelegation&&current?.status==='running'&&
           current.process_clean===1&&!signal.aborted&&!this.ctx.closed)this.ctx.humanRequests.consumeAnswer(dispatch.id);
         else if(human){
@@ -584,6 +597,7 @@ export class TurnExecutor {
             return;
           }
           if(error instanceof TurnFailure&&error.kind==='quota_exhausted'&&!error.afterSideEffects&&current.process_clean===1){
+            if(persistedEffects)this.ctx.store.requireManualReplay(dispatch.run_id);
             this.ctx.store.db.prepare("UPDATE dispatches SET status='waiting',wait_reason='human' WHERE id=?").run(dispatch.id);
             this.ctx.lifecycle.pause(dispatch.run_id,error.message, true);
             this.ctx.quota.failure(dispatch.run_id,error,true);

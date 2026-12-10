@@ -26,6 +26,7 @@ export class Channels {
     }
     const reason='额度等待 · '+failure.message+(failure.afterSideEffects?' 本回合已有副作用，请检查后手动继续。':'');
     this.ctx.store.transaction(()=>{
+      if(this.ctx.store.dispatch(dispatch.id)?.side_effects)this.ctx.store.requireManualReplay(row.id);
       if(keepConsultingParent)
         this.ctx.store.db.prepare("UPDATE dispatches SET status='waiting',wait_reason='ask' WHERE id=?").run(dispatch.id);
       else this.ctx.store.db.prepare("UPDATE dispatches SET status='failed',ended_at=? WHERE id=?").run(this.ctx.store.timestamp(),dispatch.id);
@@ -86,7 +87,7 @@ export class Channels {
       return true;
     }
     const dispatches=all.filter(dispatch=>
-      dispatch.status==='waiting'&&(dispatch.wait_reason==='delegation'||dispatch.wait_reason==='meeting'||dispatch.wait_reason==='ask'));
+      dispatch.status==='waiting'&&(dispatch.wait_reason==='delegation'||dispatch.wait_reason==='meeting'||dispatch.wait_reason==='ask'||dispatch.wait_reason==='submission'));
     for(const dispatch of dispatches){
       if(dispatch.status==='waiting'&&!this.ctx.active.has(dispatch.id)&&this.ctx.discussionFlow.advanceTeamMeeting(row,dispatch))return true;
     }

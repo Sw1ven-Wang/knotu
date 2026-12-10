@@ -79,7 +79,7 @@ export class RunLifecycle {
       if (row.status !== 'running') return [];
       const dispatches = this.ctx.store.dispatches(id).filter(item =>
         (item.status==='running'||item.status==='waiting')&&
-        !(item.status==='waiting'&&item.wait_reason==='human'&&item.process_clean===1&&!item.cleanup_error));
+        !(item.status==='waiting'&&(item.wait_reason==='human'||item.wait_reason==='submission')&&item.process_clean===1&&!item.cleanup_error));
       const stop=this.ctx.store.db.prepare("UPDATE dispatches SET status=?,ended_at=? WHERE id=?");
       for(const dispatch of dispatches){
         dispatch.status=this.ctx.pool.interrupt(dispatch.id)||this.ctx.humanRequests.pendingQuestion(dispatch.id)?'interrupted':'cancelled';
@@ -179,7 +179,7 @@ export class RunLifecycle {
       this.ctx.pool.resumeQuota(id);
       const state=this.ctx.store.restoreHumanWait(id,this.ctx.store.restorePoolWait(id,resume(this.ctx.store.state(row))));
       const waiting=new Set(allDispatches.filter(dispatch=>dispatch.turn_kind==='workflow'&&dispatch.status==='waiting'&&
-        (dispatch.wait_reason==='delegation'||dispatch.wait_reason==='meeting'||dispatch.wait_reason==='ask')).map(dispatch=>dispatch.token_id));
+        (dispatch.wait_reason==='delegation'||dispatch.wait_reason==='meeting'||dispatch.wait_reason==='ask'||dispatch.wait_reason==='submission')).map(dispatch=>dispatch.token_id));
       for(const token of state.queue)if(waiting.has(token.uid)&&!state.running.includes(token.uid))state.running.push(token.uid);
       this.ctx.store.writeRun(id,state,'running');
     });

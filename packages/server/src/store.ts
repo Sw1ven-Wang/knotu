@@ -16,7 +16,7 @@ export type DispatchRow = {
   team_id?: string | null; team_mail_id?: string | null;
   side_effects?:number;
   initial_head?:string|null;
-  wait_reason?:'delegation'|'meeting'|'human'|'ask'|null;
+  wait_reason?:'delegation'|'meeting'|'human'|'ask'|'submission'|null;
   status: 'running' | 'waiting' | 'interrupted' | 'retrying' | 'retried' | 'cancelled' | 'done' | 'failed';
 };
 type WorkflowRow = { id: string; name: string; pinned: number; version_id: string; graph_json: string };
@@ -543,7 +543,7 @@ export class Store {
       this.db.prepare(`UPDATE dispatches SET status='interrupted',ended_at=?
         WHERE status IN ('running','waiting','retrying') AND NOT (status='waiting' AND (
           (${quotaPaused} AND coalesce(wait_reason,'') IN ('delegation','meeting','ask')) OR
-          (wait_reason IS 'human' AND process_clean=1 AND cleanup_error IS NULL)
+          (wait_reason IN ('human','submission') AND process_clean=1 AND cleanup_error IS NULL)
         ))`).run(now);
       this.db.exec("UPDATE pool_items SET status='interrupted',error='Weave 已重启，请显式重试本项。' WHERE status='running'");
       this.db.exec(`UPDATE delegations SET status='cancelled',team_reserved=0 WHERE team_id IS NULL AND status IN ('queued','running') AND NOT (${quotaPaused});

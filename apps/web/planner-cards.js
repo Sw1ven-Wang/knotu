@@ -130,6 +130,7 @@ function waitLabel(run,nodeId){
  if(reasons.includes('human'))return '等待用户回答';
  if(reasons.includes('meeting')||waitingForMeeting(run,nodeId))return '等待讨论结论';
  if(reasons.includes('ask'))return '等待咨询答复';
+ if(reasons.includes('submission'))return '等待恢复原会话补交';
  if(reasons.includes('delegation'))return '等待委托结果';
  if(reasons.includes('serial'))return '串行等待前序完成';
  if(reasons.includes('merge'))return '等待其余步骤完成后合并';

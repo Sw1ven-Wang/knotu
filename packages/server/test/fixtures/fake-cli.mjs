@@ -193,6 +193,24 @@ const verifyInputs=[...prompt.matchAll(/\[check-base=([^:]+):([^\]]+)\]/g)];
 const verifyInput=verifyInputs.at(-1);
 if(verifyInput&&(await readFile(verifyInput[1],'utf8')).replace(/\r\n/g,'\n')!==verifyInput[2]+'\n')throw Error('Expected base contents were not preserved');
 const artifactWrites=[...prompt.matchAll(/\[write=([a-z0-9_.-]+):([^\]]+)\]/g)];
+if(prompt.includes('[write-then-remind]')){
+ if(!resume){
+  await writeFile('reminded.txt','写入一次',{flag:'wx'});
+  console.log(JSON.stringify({type:'item.completed',item:{
+   id:'write',type:'command_execution',command:'write file',aggregated_output:'',exit_code:0,status:'completed',
+  }}));
+ }else{
+  if(!prompt.includes('仅补交已经完成的结果')||!existsSync('reminded.txt'))throw Error('Missing original workspace and reminder');
+  const quota=prompt.match(/\[submission-quota=([^\]]+)\]/)?.[1];
+  if(quota){
+   try{
+    await writeFile(quota,'1',{flag:'wx'});
+    console.error('HTTP 429 insufficient_quota');
+    process.exit(7);
+   }catch(error){if(error.code!=='EEXIST')throw error;}
+  }
+ }
+}
 const artifactWrite=artifactWrites.at(-1);
 if(artifactWrite)await writeFile(artifactWrite[1],artifactWrite[2]+'\n');
 if(prompt.includes('[review-config-files]')){

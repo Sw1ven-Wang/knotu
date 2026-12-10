@@ -319,7 +319,7 @@ export class Engine {
     if (cleanup) {
       if (!this.store.dispatches(id).some(item=>this.active.has(item.id))) {
         this.store.transaction(()=>{
-          this.store.db.prepare("UPDATE dispatches SET status='interrupted',ended_at=? WHERE run_id=? AND status='waiting' AND NOT (wait_reason IS 'human' AND process_clean=1 AND cleanup_error IS NULL)").run(this.store.timestamp(),id);
+          this.store.db.prepare("UPDATE dispatches SET status='interrupted',ended_at=? WHERE run_id=? AND status='waiting' AND NOT (wait_reason IN ('human','submission') AND process_clean=1 AND cleanup_error IS NULL)").run(this.store.timestamp(),id);
           this.channelFlow.cancelChannels(id,false,true);
           this.store.writeRun(id,this.store.restoreHumanWait(id,this.store.restorePoolWait(id,resume(state))),'paused',cleanup.reason);
         });

@@ -619,6 +619,33 @@ test.each(['ask','human','delegate'] as const)('keeps both native Git commits ac
   }finally{override.mockRestore();}
 },20000);
 
+test.each([false,true])('reminds writable fresh sessions without replaying writes (quota=%s)',async quota=>{
+  await initArtifactRepo();
+  const marker=quota?' [submission-quota='+join(fixtureRoot,'reminder-quota')+']':'';
+  const run=await launch(linear('补交',agent('writer','codex',{permission:'workspace-write',workspace:'worktree',
+    sessionPolicy:'fresh',prompt:'[remind] [write-then-remind]'+marker})));
+  let native:string|null|undefined;
+  if(quota){
+    const paused=await runStatus(run.id,'paused');
+    expect(paused.manualReplay,paused.reason).toBe(true);
+    expect(paused.autoResumeAt).toBeNull();
+    const dispatch=app.store.dispatches(run.id)[0];
+    expect(dispatch).toMatchObject({status:'waiting',wait_reason:'submission'});
+    native=app.engine.sessions.get(dispatch.session_id!).cli_session_id;
+    await api('runs/'+run.id+'/continue','POST',{});
+  }
+  const done=await vi.waitFor(()=>{
+    const view=app.engine.view(run.id);
+    expect(view.status).not.toBe('running');
+    return view;
+  },{timeout:8000});
+  expect(done.status,done.reason??undefined).toBe('done');
+  expect(done.records.filter((record:{title:string})=>record.title==='提交提醒')).toHaveLength(1);
+  const dispatch=app.store.dispatches(run.id).map(item=>item.session_id);
+  expect(dispatch).toHaveLength(1);
+  if(native)expect(app.engine.sessions.get(dispatch[0]!).cli_session_id).toBe(native);
+},12000);
+
 test.skipIf(!hasBwrapIsolation||!hasClaudeSandbox||!probeBwrap().nested)('runs tests in a disposable audit tree without publishing audit writes',async()=>{
   await initArtifactRepo();
   const design=artifactGraph();
