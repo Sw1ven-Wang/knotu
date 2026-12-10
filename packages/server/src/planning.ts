@@ -302,7 +302,10 @@ export class Planning {
             },
           });
         } catch (error) {
-          if (!(error instanceof PlanningAnswerError)) throw error;
+          if (!(error instanceof PlanningAnswerError)) {
+            if (repair) throw new Error(repair.message+'。自动修正未完成。'+detail(error));
+            throw error;
+          }
           repair = repairFeedback(error,'$',raw);
           if (attempt === 0 && this.beginRepair(turn,signal)) continue;
           throw error;

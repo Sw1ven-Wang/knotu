@@ -182,7 +182,8 @@ function changeNode(flow: Graph, patch: Record<string, unknown>, env: CompilePla
   if (node.type === 'loop' && patch.maxReworks !== undefined) node.maxReworks = count(patch.maxReworks, '返工上限');
   if (node.type === 'join' && patch.joinMode !== undefined) node.joinMode = choice(patch.joinMode, ['all','any'], '汇合条件');
   if (node.type === 'join' && patch.mergeArtifacts !== undefined) node.mergeArtifacts = flag(patch.mergeArtifacts, false);
-  if (node.type === 'join' && patch.pairMode !== undefined) node.pairMode = choice(patch.pairMode, ['task','arrival'], '汇合配对方式');
+  if (node.type === 'join' && patch.pairMode !== undefined) node.pairMode = at(path+'.pairMode',patch.pairMode,()=>
+    choice(patch.pairMode,['task','arrival'],'汇合配对方式'));
   if (node.type === 'end' && patch.finish !== undefined) node.finish = choice(patch.finish, ['all','first'], '交付方式');
   if (node.type === 'end' && Object.hasOwn(patch,'deliver')) node.deliver = at(path+'.deliver',patch.deliver,()=>delivery(patch.deliver));
 }

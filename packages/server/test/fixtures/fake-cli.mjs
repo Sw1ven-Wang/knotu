@@ -309,9 +309,16 @@ if (planning && inputs.protocol === 1 && inputs.turn.requestKey.startsWith('repa
 if (planning&&inputs.protocol===1&&inputs.turn.requestKey==='repair-diagnostic'&&!inputs.repair)
  answer='Authorization: Bearer fake-sensitive-credential\n'+'中'.repeat(7000);
 if (planning&&inputs.protocol===1&&inputs.turn.requestKey.startsWith('replay-')){
+ const label=inputs.turn.requestKey.slice('replay-'.length);
  const captured=JSON.parse(await readFile(new URL('./real-planning-replies.json',import.meta.url),'utf8'));
- answer=captured[inputs.turn.requestKey.slice('replay-'.length)];
+ answer=captured[label];
  if(typeof answer!=='string')throw Error('Unknown recorded model reply');
+ if(label==='claudeDraftRetry'&&inputs.repair){
+  if(inputs.repair.path!=='$.change.nodes[2].pairMode'||inputs.repair.value!=='latest')
+   throw Error('repair did not identify the rejected join pairing');
+  console.error('repair fixture stopped before answering');
+  process.exit(2);
+ }
 }
 if(deepCode&&format==='antigravity'&&process.env.FAKE_DEEP==='json')answer=JSON.stringify({code:deepCode});
 if (planning) {

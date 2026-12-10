@@ -335,3 +335,20 @@ test('replays the recorded Claude and Codex planning outputs with the observed p
   expect(outlined.draft?.edges.find(edge=>edge.to==='review-loop')?.phases)
     .toMatchObject({first:{op:'equals',field:'needsRework',value:'true'},rework:{op:'never'}});
 });
+
+test('replays the recorded Claude draft and keeps its join error if the repair CLI exits', async()=>{
+  const {url,session}=await begin();
+  const stated=await say(url,session,'replay-claudeRestatement','帮我看一下这个项目的代码有没有问题');
+  await accept(url,stated,'replay-claudeDraftRetry',{cli:'claude'});
+  const failed=await finished(url,'replay-claudeDraftRetry','failed');
+  const turn=failed.turns.at(-1)!;
+  expect(turn.error).toContain('汇合配对方式无效，可选 task、arrival');
+  expect(turn.error).toContain('repair fixture stopped before answering');
+  expect(turn.repairCount).toBe(1);
+  expect(failed.acceptedIntentRevision).not.toBeNull();
+  expect(failed.draft).toBeNull();
+  const response=await api(url+'?diagnosticTurnId='+turn.id);
+  expect(response.turns.at(-1).diagnostics).toMatchObject({
+    initial:{text:expect.stringContaining('"deliver": "synthesize.report"')},repair:null,
+  });
+});
