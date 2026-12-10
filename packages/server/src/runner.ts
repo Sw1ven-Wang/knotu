@@ -1,7 +1,7 @@
 import { probeBwrap } from './member-isolation.js';
 import { spawn, execFile } from 'node:child_process';
 import { accessSync, constants, statSync } from 'node:fs';
-import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { lstat, mkdtemp, mkdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { delimiter, isAbsolute, join, resolve } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -49,6 +49,7 @@ export type TurnOptions = {
   launcher?: string[];
   outputSchema?:Record<string,unknown>;
   trustedReview?:boolean;
+  codexSqliteRoot?:string;
 };
 export interface CliAdapter {
   id: Cli;
@@ -231,6 +232,27 @@ const rejectedSchema=(reason:string)=>unknownSchemaFlag(reason)||
   /invalid_json_schema|invalid schema for response_format|(?:invalid|unsupported|failed to (?:parse|validate)) (?:JSON |output |response )?schema|schema (?:is invalid|validation failed|was rejected)|(?:error_(?:max_structured_output_retries|invalid_schema))/i.test(reason);
 class SchemaRejected extends Error {}
 
+async function codexReadOnlyMounts(sqliteRoot:string,temp:string){
+  await mkdir(sqliteRoot,{recursive:true,mode:0o700});
+  if(await realpath(sqliteRoot)!==sqliteRoot)throw Error('Codex 私有运行状态目录不可重定向。');
+  const root=resolve(process.env.CODEX_HOME??join(homedir(),'.codex'));
+  await mkdir(root,{recursive:true,mode:0o700});
+  const installation=join(await realpath(root),'installation_id');
+  const scopedId=join(sqliteRoot,'installation-id');
+  const prepare=async(path:string)=>{
+    try{await writeFile(path,randomUUID(),{flag:'wx',mode:0o600});}
+    catch(error){if((error as NodeJS.ErrnoException).code!=='EEXIST')throw error;}
+    if(!(await lstat(path)).isFile())throw Error('Codex 安装标识不是普通文件。');
+  };
+  await prepare(installation);
+  await prepare(scopedId);
+  if((await lstat(scopedId)).size>128)throw Error('Codex 私有安装标识过长。');
+  const copy=join(temp,'codex-installation-id');
+  await writeFile(copy,await readFile(scopedId),{flag:'wx',mode:0o600});
+  // The CLI opens its installation ID read/write even on an ephemeral turn.
+  return ['--bind',sqliteRoot,sqliteRoot,'--bind',copy,installation];
+}
+
 export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number, idleTimeout=300_000,turnTimeout=1_800_000): CliAdapter {
   const turns = new Set<AbortController>();
   const adapter:CliAdapter = {
@@ -320,7 +342,10 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
           if(options.toolRule)settings.permissions={allow:[options.toolRule]};
           if(Object.keys(settings).length)launch.args.push('--settings',JSON.stringify(settings));
         }
-        const environment = cliEnvironment(id==='claude'?claudeEnvironment(process.env):process.env, { ...options.env, ...launch.env });
+        const mounts=options.codexSqliteRoot&&options.launcher?await codexReadOnlyMounts(options.codexSqliteRoot,temp):[];
+        const launcher=mounts.length?[...options.launcher!.slice(0,-1),...mounts,'--']:options.launcher??[];
+        const environment = cliEnvironment(id==='claude'?claudeEnvironment(process.env):process.env, { ...options.env, ...launch.env,
+          ...(mounts.length?{CODEX_SQLITE_HOME:options.codexSqliteRoot}:{}) });
         const secrets = Object.entries(environment).flatMap(([key, value]) =>
           value && /(?:API_KEY|AUTH_TOKEN|OAUTH_TOKEN)$/i.test(key) ? [value] : []);
         if (secret) secrets.push(secret);
@@ -341,7 +366,7 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
         signal.throwIfAborted();
         const { args, input } = invocation(id, prompt, output, planning, options.sessionId, launch.args, options.permission, mcpArgs,options.trustedReview);
         const gate = fileURLToPath(new URL('./process-gate.js', import.meta.url));
-        const cliArgs = [...(options.launcher??[]), ...command, ...args];
+        const cliArgs = [...launcher, ...command, ...args];
         const gated = options.onProcess && (process.platform === 'linux' || process.platform === 'win32');
         // Test runners import source TS; the gate is standalone Node-compatible TypeScript.
         const gatePath = gate.endsWith('.js') && import.meta.url.endsWith('.ts') ? gate.slice(0, -3) + '.ts' : gate;

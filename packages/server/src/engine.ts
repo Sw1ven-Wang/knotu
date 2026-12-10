@@ -1,5 +1,5 @@
 import { QuotaResume } from './quota-resume.js';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
 import { stateReadPaths } from './state-read-paths.js';
 import { CliSettings } from './cli-settings.js';
 import { deepTurn, pendingDeep } from './environment-deep.js';
@@ -1495,6 +1495,7 @@ export class Engine {
         effectiveCheckout&&node?.permission==='read-only'?[...readOnlyRoots,effectiveCheckout]:readOnlyRoots,homeCli):undefined;
       const turn = this.adapters.get(cli)!.startTurn({ prompt, mcp, toolRule, permission:node?.permission, denyRead,
         launcher,denyWrite:nestedUnavailable?readOnlyRoots:undefined,outputSchema,trustedReview,
+        codexSqliteRoot:launcher&&homeCli==='codex'?join(this.worktrees.root,'codex-readonly'):undefined,
         timeoutMs:node?.timeoutSeconds===undefined?undefined:node.timeoutSeconds*1000,
         idleTimeoutMs:node?.idleTimeoutSeconds===undefined?undefined:node.idleTimeoutSeconds*1000,
         cwd, env: credential&&!useMcp&&!toolRule?{WEAVE_TURN_FILE:credential.path}:{}, secrets:[credential?.token??'',...this.managementSecrets()], signal:turnSignal, turnDirectory:directory, planning: body.planning, model: node?.model, profile,

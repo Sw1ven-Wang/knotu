@@ -171,7 +171,15 @@ if(prompt.includes('[assert-review-policy]')){
   const mcp=JSON.parse(await readFile(value('--mcp-config'),'utf8'));
   if(!settingsValue().disableAllHooks||value('--setting-sources')!=='user'||!args.includes('--strict-mcp-config')||
      Object.keys(mcp.mcpServers).join()!=='weave')throw Error('Project settings were not isolated.');
- }else if(process.cwd()===checkout||matchesGlob(process.cwd(),checkout+'/**'))throw Error('Review started in the candidate project.');
+ }else{
+  if(process.cwd()===checkout||matchesGlob(process.cwd(),checkout+'/**'))throw Error('Review started in the candidate project.');
+  if(format==='codex'&&process.env.CODEX_SQLITE_HOME){
+   const db=process.env.CODEX_SQLITE_HOME;
+   if(!db.endsWith('/codex-readonly'))throw Error('Codex state was not scoped to the review sandbox.');
+   const marker=join(db,'fixture-state-probe');
+   await writeFile(marker,'fixture');
+  }
+ }
 }
 const heldProbe=prompt.match(/\[wait-file=([^\]]+)\]/)?.[1];
 if(heldProbe){
