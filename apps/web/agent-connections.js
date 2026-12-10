@@ -128,6 +128,7 @@ function environmentCardStatus(checks){
  if(keyChecks.some(check=>['warn','fail'].includes(check.status)))return {status:'warn',label:'部分可用'};
  return {status:'ok',label:'可用'};
 }
+function envHasRepair(check){return ['warn','fail'].includes(check.status)&&check.remedies?.length>0;}
 async function showRepairBatch(scope,back){
  const title=scope.scope==='cli'?'修复 '+cliTools[scope.cli].title:scope.scope==='preflight'?'修复运行前检查问题':'修复全部';
  openDialog(title,'<section class="envView"><p id="envBatchProgress" role="status">正在准备修复选项…</p>'+
@@ -144,10 +145,10 @@ async function showRepairBatch(scope,back){
   const section=group=>{
    const steps=batch.steps.filter(item=>item.group===group),manuals=batch.manuals.filter(item=>item.group===group);
    return '<section class="envRepairLog"><h3>'+esc(names[group])+'</h3>'+
-    steps.map(step=>'<div class="envBatchStep" data-env-batch-step="'+esc(step.key)+'"><label><input type="checkbox" data-env-batch-choice="'+esc(step.key)+'" checked> <strong>'+
+    steps.map(step=>'<div class="envBatchStep" data-env-batch-step="'+esc(step.key)+'"><label><input type="checkbox" data-env-batch-choice="'+esc(step.key)+'"'+(step.defaultSelected?' checked':'')+'> <strong>'+
      esc(step.remedy.title)+'</strong></label><p>'+esc(step.remedy.effect)+'</p><p>撤销方式 · '+esc(step.remedy.undo)+'</p>'+
      (step.remedy.cost?'<p>'+esc(step.remedy.cost)+'</p>':'')+
-     (step.dependsOn?'<p>需要 CLI 可用，安装失败时跳过。</p>':'')+'<div data-env-batch-outcome aria-live="polite"></div></div>').join('')+
+     (step.dependsOn?'<p>需同时选择安装；安装失败时跳过。</p>':'')+'<div data-env-batch-outcome aria-live="polite"></div></div>').join('')+
     (manuals.length?'<h4>需要你手动处理</h4>'+manuals.map(item=>'<div class="envBatchStep"><strong>'+esc(item.remedy.title==='手动处理'?item.label:item.remedy.title)+'</strong><p>'+
      esc(item.remedy.effect)+'</p>'+envCommandMarkup(item.remedy.command)+'</div>').join(''):'')+'</section>';
   };
@@ -260,7 +261,9 @@ function openEnvironment({fresh=false,notice,focusCheck}={}){
    const data=items(group), install=checklist.get(group+'.install');
    const {status,label}=environmentCardStatus(data), missing=install?.status==='fail';
    const entry=card(group),badge=envBadge(status,label);
-   entry.querySelector('[data-env-batch-cli]').disabled=!(data.some(check=>check.remedies?.length)||checklist.get(group+'.deep')?.remedy);
+   const repair=entry.querySelector('[data-env-batch-cli]');
+   repair.disabled=!data.some(envHasRepair);
+   repair.textContent=repair.disabled&&install?.status?'无需修复':'修复此 CLI';
    entry.querySelector('[data-env-state]').innerHTML=badge;
    shortcuts.querySelector('[data-env-jump="'+group+'"]').innerHTML=esc(cliTools[group].title)+badge;
    entry.querySelector('[data-env-version]').textContent=checklist.get(group+'.version')?.summary??cliTools[group].command;
@@ -271,7 +274,7 @@ function openEnvironment({fresh=false,notice,focusCheck}={}){
    if(status==='pending')pending++;else counts[status]++;
   }
   root.querySelector('#envRepairAll').disabled=![...groups.filter(cli=>enabled.has(cli)),'host'].some(group=>
-   items(group).some(check=>check.remedies?.length)||checklist.get(group+'.deep')?.remedy);
+   items(group).some(envHasRepair));
   const metric=(group,label)=>{
    const data=items(group);
    if(!data.length)return envBadge(scanning?'pending':'skip',label+(scanning?'检测中':'无配置'));

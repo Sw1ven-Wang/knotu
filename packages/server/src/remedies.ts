@@ -387,7 +387,7 @@ export class Remedies {
     if(scope.kind==='preflight'&&catalog.versionId!==scope.versionId)throw new HttpError(409,'工作流已更新，请重新检查。');
     const steps:BatchStep[]=[],manuals:{checkId:string;label:string;group:string;remedy:Remedy}[]=[];
     const keys=new Set<string>(), manualKeys=new Set<string>();
-    for(const check of catalog.checks)for(const remedy of check.remedies??[]){
+    for(const check of catalog.checks.filter(check=>['warn','fail'].includes(check.status)))for(const remedy of check.remedies??[]){
       const group=this.checkCli(check)??'host';
       const info={checkId:check.id,label:check.label,group};
       if(remedy.tier==='manual'){
@@ -402,10 +402,12 @@ export class Remedies {
       keys.add(key);
       const step={key:randomUUID(),task,group};
       steps.push(step);
-      // A missing but enabled CLI may be tested after its selected installation.
-      if(remedy.id==='install-cli'&&scope.kind!=='preflight'&&group!=='host'){
-        steps.push({key:randomUUID(),task:this.deepTask(group),group,dependsOn:step.key});
-      }
+    }
+    for(const cli of cliIds){
+      const install=steps.find(step=>step.group===cli&&['install-cli','install-socat'].includes(step.task.remedy.id));
+      if(!install)continue;
+      const deep=this.deepTask(cli);
+      steps.push({key:randomUUID(),task:{...deep,remedy:{...deep.remedy,title:'安装后验证（深度检测）'}},group:cli,dependsOn:install.key});
     }
     const now=this.now();
     for(const [nonce,batch] of this.batches)if(batch.expires<=now)this.batches.delete(nonce);
@@ -415,7 +417,7 @@ export class Remedies {
     const automatic=catalog.repairs.filter(repair=>repair.status==='done'&&(scope.kind!=='cli'||
       repair.id==='refresh-cli-paths'&&repair.target?.split('、').includes(scope.cli))).length;
     return {id,nonce,automatic,manuals,steps:steps.map(({key,task,group,dependsOn})=>
-      ({key,checkId:task.check.id,label:task.check.label,group,dependsOn,remedy:task.remedy}))};
+      ({key,checkId:task.check.id,label:task.check.label,group,dependsOn,defaultSelected:!dependsOn,remedy:task.remedy}))};
   }
 
   async runBatch(data:Record<string,unknown>,onEvent?:(event:BatchEvent)=>void){
@@ -447,8 +449,17 @@ export class Remedies {
       };
       try{
         assertVersion();
-        if(dependsOn&&results[dependsOn]?.status==='failed'){
-          results[key]=skip('依赖的 CLI 安装未成功。');
+        if(dependsOn){
+          const cli=this.checkCli(task.check);
+          const dependency=batch.steps.find(step=>step.key===dependsOn)!;
+          if(!results[dependsOn]||results[dependsOn].status==='failed'){
+            results[key]=skip('未选择所依赖的安装或安装未成功。');
+          }else if(!cli||!this.engine.clis.enabled.includes(cli)||!resolveCommand(cli,this.engine.workspace)||
+            dependency.task.remedy.id==='install-socat'&&claudeSandbox().missing.includes('socat')){
+            results[key]=skip('安装依赖仍不可用，跳过深度检测。');
+          }else{
+            results[key]=(await this.applyTask(task,context)).outcome;
+          }
         }else{
           const currentScope=scope.kind==='preflight'?{...scope,versionId:expected!}:scope;
           const current=await this.batchCatalog(currentScope);
@@ -457,7 +468,7 @@ export class Remedies {
           const fresh=check?.remedies?.find(remedy=>remedy.id===task.remedy.id);
           const verified=fresh&&this.pullBatchTask(fresh);
           if(!verified||this.taskTarget(verified)!==this.taskTarget(task)){
-            results[key]=skip(dependsOn?'CLI 未安装，深度检测无需执行。':'当前检测结果已不需要此修复。');
+            results[key]=skip('当前检测结果已不需要此修复。');
           }else{
             if(this.running.has(this.runningKey(verified)))throw new HttpError(409,'此修复正在执行。');
             const outcome=await this.applyTask(verified,context);

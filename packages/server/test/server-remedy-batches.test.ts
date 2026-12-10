@@ -2,21 +2,34 @@ import { expect, test, vi } from 'vitest';
 import { api, directory, linear, agent } from './server-fixture.js';
 import * as host from '../src/remedy-host.js';
 
-type Step={key:string;checkId:string;group:string;dependsOn?:string;remedy:{id:string}};
+type Step={key:string;checkId:string;group:string;dependsOn?:string;defaultSelected:boolean;remedy:{id:string;title:string;cost?:string}};
 type Preview={id:string;nonce:string;steps:Step[];manuals:{group:string}[]};
 const preview=(args:Record<string,unknown>):Promise<Preview>=>api('environment/batches','POST',args,201);
 const execute=(batch:Preview,steps:Step[]=batch.steps,expected=200)=>
   api('environment/batches/run','POST',{nonce:batch.nonce,selected:steps.map(step=>step.key)},expected);
 const step=(batch:Preview,id:string)=>batch.steps.find(step=>step.checkId===id)!;
 
-test('binds a per-CLI batch and permits only a subset of its issued option keys',async()=>{
-  vi.stubEnv('FAKE_DEEP','ok');
-  await api('settings/clis','PUT',{cli:'claude',enabled:false});
+async function missingCodex(){
+  vi.stubEnv('PATH','/missing-tools');
+  vi.stubEnv('HOME',directory);
+  vi.stubEnv('WEAVE_TEST_CLI_CODEX',undefined);
+  await api('settings/clis','PUT',{cli:'codex',enabled:true});
+}
+
+test('leaves independent deep checks in the environment, outside healthy CLI repair batches',async()=>{
+  const snapshot=await api('environment');
+  expect(snapshot.checks.some((check:{id:string})=>check.id==='codex.deep')).toBe(true);
+  expect(await preview({scope:'cli',cli:'codex'})).toMatchObject({steps:[],manuals:[]});
+  expect((await preview({scope:'all'})).steps.every(step=>step.remedy.id!=='deep-check')).toBe(true);
+});
+
+test.skipIf(process.platform==='win32')('binds a per-CLI batch and permits only a subset of its issued option keys',async()=>{
+  await missingCodex();
   const batch=await preview({scope:'cli',cli:'codex'});
-  const chosen=step(batch,'codex.deep');
+  const chosen=step(batch,'codex.install');
   expect(chosen).toBeDefined();
   expect([...batch.steps,...batch.manuals].every(item=>item.group==='codex')).toBe(true);
-  const other=await preview({scope:'cli',cli:'antigravity'});
+  const other=await preview({scope:'cli',cli:'codex'});
   await api('environment/batches/run','POST',{nonce:batch.nonce,selected:[chosen.key,other.steps[0].key]},400);
   await api('environment/batches/run','POST',{nonce:batch.nonce,selected:[chosen.key],target:'claude'},400);
   await api('environment/batches/run','POST',{nonce:batch.nonce,selected:[{...chosen,group:'claude'}]},400);
@@ -28,7 +41,7 @@ test('binds a per-CLI batch and permits only a subset of its issued option keys'
 test('all scopes omit disabled CLI and bind the batch to a five-minute lifetime',async()=>{
   await api('settings/clis','PUT',{cli:'antigravity',enabled:false});
   const batch=await preview({scope:'all'});
-  expect(step(batch,'codex.deep')).toBeDefined();
+  expect(step(batch,'codex.deep')).toBeUndefined();
   expect(batch.manuals.some(item=>item.group==='host')).toBe(true);
   expect([...batch.steps,...batch.manuals].some(item=>item.group==='antigravity')).toBe(false);
   const clock=vi.spyOn(Date,'now').mockReturnValue(Date.now()+6*60*1000);
@@ -56,16 +69,16 @@ test('preflight batch rejects tampered or stale versions and enables its CLI on 
 },15000);
 
 test.skipIf(process.platform==='win32')('continues after a failed install but skips its dependent deep check',async()=>{
-  vi.stubEnv('PATH','/missing-tools');
-  vi.stubEnv('HOME',directory);
-  vi.stubEnv('WEAVE_TEST_CLI_CODEX',undefined);
-  vi.stubEnv('FAKE_DEEP','ok');
-  await api('settings/clis','PUT',{cli:'codex',enabled:true});
-  await api('settings/clis','PUT',{cli:'antigravity',enabled:false});
+  await missingCodex();
+  await api('settings/clis','PUT',{cli:'claude',enabled:false});
+  const flow=await api('workflows','POST',{graph:linear('Independent repairs',agent('a','codex'),agent('b','claude'))},201);
   const install=vi.spyOn(host,'installCli').mockRejectedValue(Object.assign(Error('test failed'),{code:17}));
   try{
-    const batch=await preview({scope:'all'});
-    const failing=step(batch,'codex.install'),dependent=step(batch,'codex.deep'),independent=step(batch,'claude.deep');
+    const all=await preview({scope:'all'});
+    expect(all.steps.filter(step=>step.defaultSelected).every(step=>!step.remedy.cost)).toBe(true);
+    expect(step(all,'codex.deep')).toMatchObject({defaultSelected:false,remedy:{title:'安装后验证（深度检测）',cost:expect.any(String)}});
+    const batch=await preview({scope:'preflight',workflowId:flow.id,versionId:flow.versionId});
+    const failing=step(batch,'a.codex.install'),dependent=step(batch,'codex.deep'),independent=step(batch,'b.claude.disabled');
     expect(dependent.dependsOn).toBe(failing.key);
     const result=await execute(batch,[failing,dependent,independent]);
     expect(result.results[failing.key].status).toBe('failed');
@@ -74,9 +87,9 @@ test.skipIf(process.platform==='win32')('continues after a failed install but sk
     expect(install).toHaveBeenCalledExactlyOnceWith('codex');
     const audit=(await api('environment/repairs')).filter((row:{batch_id:string})=>row.batch_id===batch.id);
     expect(audit).toEqual(expect.arrayContaining([
-      expect.objectContaining({action:'install-cli',result:'failed',trigger:'all'}),
-      expect.objectContaining({action:'deep-check',target:'codex',result:'skipped',trigger:'all'}),
-      expect.objectContaining({action:'deep-check',target:'claude',result:'done',trigger:'all'}),
+      expect.objectContaining({action:'install-cli',result:'failed',trigger:'preflight'}),
+      expect.objectContaining({action:'deep-check',target:'codex',result:'skipped',trigger:'preflight'}),
+      expect.objectContaining({action:'enable-cli',target:'claude',result:'done',trigger:'preflight'}),
     ]));
     expect(audit).toHaveLength(3);
   }finally{install.mockRestore();}
@@ -98,9 +111,10 @@ test('only advances a batch version for its own workflow edits',async()=>{
     .toEqual(['shared','shared']);
 },15000);
 
-test('rechecks applicability if the CLI is disabled after preview',async()=>{
+test.skipIf(process.platform==='win32')('rechecks applicability if the CLI is disabled after preview',async()=>{
+  await missingCodex();
   const batch=await preview({scope:'cli',cli:'codex'});
-  const deep=step(batch,'codex.deep');
+  const deep=step(batch,'codex.install');
   expect(deep).toBeDefined();
   await api('settings/clis','PUT',{cli:'codex',enabled:false});
   expect((await execute(batch,[deep])).results[deep.key].status).toBe('skipped');
