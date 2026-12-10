@@ -1,3 +1,4 @@
+import { poolItemsIssue } from './pool-contract.js';
 import { CLI_CATALOG } from './cli-catalog.js';
 import { ancestors, fieldTypes, inputSources, schema, validFieldName } from './contracts.js';
 import { phaseRule } from './routing.js';
@@ -16,6 +17,7 @@ export type CompilePlanEnv = {
   claudeSandboxAvailable?: boolean;
   workspaceWriteSandbox?: Readonly<Partial<Record<Cli, boolean>>>;
   authorization?: PlanAuthorization;
+  poolWorkers?: readonly PlanningRole[];
 };
 
 export function assertPlanRole(role: PlanningRole, env: CompilePlanEnv) {
@@ -28,6 +30,12 @@ export function assertPlanRole(role: PlanningRole, env: CompilePlanEnv) {
 
 export function assertPlanPermissions(graph: Graph, env: CompilePlanEnv) {
   const effective = worktreeDefaults(graph, env.gitWorkspace);
+  if(env.authorization)for(const node of graph.nodes){
+    if(node.type!=='pool'||!node.worker)continue;
+    const worker=graph.nodes.find(item=>item.id===node.worker);
+    if(worker?.type!=='agent'||!env.poolWorkers?.some(role=>role.id===worker.id&&role.cli===worker.cli&&role.permission==='read-only'))
+      throw Error(node.name+'：请选择已确认的只读工人角色。');
+  }
   for (const node of effective.nodes) {
     if (node.type !== 'agent') continue;
     const permission = node.permission ?? (node.team?'read-only':'workspace-write');
@@ -51,9 +59,10 @@ export function assertPlanPermissions(graph: Graph, env: CompilePlanEnv) {
 }
 
 type PlanNode = Exclude<Node, AgentNode>;
-const controlNames = { start: '开始', end: '交付结果', branch: '分派任务', join: '汇合结果', loop: '退回修改', discussion: '多 Agent 讨论', approval:'人工审批' };
+const controlNames = { start: '开始', end: '交付结果', branch: '分派任务', join: '汇合结果', loop: '退回修改', discussion: '多 Agent 讨论', approval:'人工审批',pool:'只读任务池' };
 function controlNode(type: PlanNode['type'], id: string): PlanNode {
   const base = { id, name: controlNames[type], x: 0, y: 0 };
+  if(type==='pool')return {...base,type,worker:'',items:[],maxConcurrent:1,maxRetries:1};
   if (type === 'loop') return { ...base, type, maxReworks: 3 };
   if (type === 'discussion') return { ...base, type, topic: '比较可选方案', participants: [], maxRounds: 3, endWhen: 'consensus', keepRecentRounds: 1 };
   return { ...base, type };
@@ -139,13 +148,13 @@ function rule(raw: unknown): Condition {
 function changeNode(flow: Graph, patch: Record<string, unknown>, env: CompilePlanEnv, path:string) {
   const nodeId = id(patch.id);
   let node = flow.nodes.find(item => item.id === nodeId);
-  const kind = choice(patch.type ?? node?.type, ['agent','start','end','branch','join','loop','discussion','approval'], '节点类型');
+  const kind = choice(patch.type ?? node?.type, ['agent','start','end','branch','join','loop','discussion','approval','pool'], '节点类型');
   if (node && node.type !== kind) throw Error('已有节点 '+nodeId+' 的类型不同，请使用新 ID');
   const common = ['id','type','name'];
   const options = {
     agent: ['team','allowAskUser','cli','prompt','inputs','fields','delivery','permission','workspace','sessionPolicy','shareContext','summaryLimit','providerProfile'],
     discussion: ['topic','topicSource','inputs','participants','moderator','maxRounds','endWhen','keepRecentRounds'],
-    approval: ['inputs','prompt'], loop: ['maxReworks'], join: ['joinMode','pairMode','mergeArtifacts'], end: ['finish','deliver','requiredHumanApproval'], branch: [], start: [],
+    pool:['worker','source','items','maxConcurrent','maxRetries'], approval: ['inputs','prompt'], loop: ['maxReworks'], join: ['joinMode','pairMode','mergeArtifacts'], end: ['finish','deliver','requiredHumanApproval'], branch: [], start: [],
   };
   keys(patch, [...common, ...options[kind]], '节点');
   if (!node) {
@@ -186,6 +195,22 @@ function changeNode(flow: Graph, patch: Record<string, unknown>, env: CompilePla
       if (!node.summaryLimit || node.summaryLimit > 24000) throw Error('摘要长度须在 1–24000 字之间');
     }
     if (patch.providerProfile !== undefined) node.providerProfile = patch.providerProfile === '' ? '' : id(patch.providerProfile);
+  }
+  if(node.type==='pool'){
+    if(patch.worker!==undefined)node.worker=id(patch.worker);
+    if(patch.source!==undefined&&patch.items!==undefined)throw Error('静态清单和上游数组只能选一项。');
+    if(patch.source!==undefined){
+      node.source=text(patch.source,'上游数组字段',220);
+      delete node.items;
+    }
+    if(patch.items!==undefined){
+      const issue=poolItemsIssue(patch.items);
+      if(issue)throw Error(issue);
+      node.items=patch.items as NonNullable<typeof node.items>;
+      delete node.source;
+    }
+    if(patch.maxConcurrent!==undefined)node.maxConcurrent=count(patch.maxConcurrent,'池并发');
+    if(patch.maxRetries!==undefined)node.maxRetries=count(patch.maxRetries,'单项重试');
   }
   if(node.type==='approval'){
     if(patch.inputs!==undefined)node.inputs=at(path+'.inputs',patch.inputs,()=>fields(patch.inputs,true));

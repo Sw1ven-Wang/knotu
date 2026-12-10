@@ -1,3 +1,4 @@
+import { poolInputs,poolItemsIssue,poolLimits,validPoolWorker } from './pool-contract.js';
 import { ancestors, goalInput, hasInputSource, inputSources, schema } from './contracts.js';
 import { edgeInputFields, fieldMapIssue } from './field-map.js';
 import { conditionIssue, phaseNames, phaseRule } from './routing.js';
@@ -68,6 +69,17 @@ export function validateGraph(graph: Graph, { connected = true }: { connected?: 
         issues.push({code:'discussion',nodeId:node.id,message:node.name+' 的参与者、主持人或讨论设置无效。'});
       }
     }
+    if(node.type==='pool'){
+      const worker=byId.get(node.worker);
+      const inputs=poolInputs(node);
+      const invalidInput=node.source!==undefined?
+        node.items!==undefined||!hasInputSource(inputSources(graph,node),inputs[0]??{...goalInput(),type:'array'}):
+        Boolean(poolItemsIssue(node.items));
+      if(invalidInput||!inputRange(node.maxConcurrent,1,poolLimits.concurrent)||!inputRange(node.maxRetries,0,poolLimits.retries))
+        issues.push({code:'pool-input',nodeId:node.id,message:node.name+'：请选静态对象清单或有效的上游数组，并检查并发与重试上限。'});
+      if((connected||node.worker)&&(worker?.type!=='agent'||!validPoolWorker(worker)))
+        issues.push({code:'pool-worker',nodeId:node.id,message:node.name+'：任务池需要支持单次交付的静态只读 Agent 模板，输出不含产物。'});
+    }
     if (node.type !== 'agent'&&node.type!=='discussion'&&node.type!=='approval') continue;
     if(node.type==='agent'&&node.allowAskUser&&(node.permission!=='read-only'||node.team||node.reviewTests))
       issues.push({code:'ask-user',nodeId:node.id,message:node.name+'：向人提问仅适用于不招募成员的常规只读 Agent。'});
@@ -110,7 +122,7 @@ export function validateGraph(graph: Graph, { connected = true }: { connected?: 
       if (!schema(from).some(field => field.name === binding.source)) issue('binding', prefix + '消息字段 ' + binding.source + ' 已失效');
     }
     for (const [name, source] of Object.entries(edge.inputMap ?? {})) {
-      const target = (((to.type === 'agent'||to.type==='discussion'||to.type==='approval') && to.inputs) || [goalInput()]).find(field => field.name === name);
+      const target = (to.type==='pool'?poolInputs(to):(((to.type === 'agent'||to.type==='discussion'||to.type==='approval') && to.inputs) || [goalInput()])).find(field => field.name === name);
       if (!target || !schema(from).some(field => field.name === source && field.type === target.type)) {
         issue('input-map', prefix + source + ' → ' + name + ' 不存在或类型不匹配');
       }
@@ -179,8 +191,9 @@ export function validateGraph(graph: Graph, { connected = true }: { connected?: 
     channelReachable.add(channel.to);
     queue.push(channel.to);
   }
+  const templates=new Set(graph.nodes.flatMap(node=>node.type==='pool'&&reachable.has(node.id)?[node.worker]:[]));
   for (const node of graph.nodes) {
-    const channelOnly=node.type==='agent'&&!reachable.has(node.id)&&(channelReachable.has(node.id)||consulted.has(node.id))&&
+    const channelOnly=node.type==='agent'&&!reachable.has(node.id)&&(channelReachable.has(node.id)||consulted.has(node.id)||templates.has(node.id))&&
       !graph.edges.some(edge=>edge.from===node.id||edge.to===node.id);
     if(channelOnly)continue;
     if (!reachable.has(node.id)) issues.push({ code: 'unreachable', nodeId: node.id, message: '「' + node.name + '」尚未接入流程' });
@@ -189,6 +202,8 @@ export function validateGraph(graph: Graph, { connected = true }: { connected?: 
   }
   return issues;
 }
+
+const inputRange=(value:number,min:number,max:number)=>Number.isInteger(value)&&value>=min&&value<=max;
 
 export function consultationOnly(graph:Graph,id:string){
   const inbound=graph.channels?.filter(channel=>channel.to===id)??[];

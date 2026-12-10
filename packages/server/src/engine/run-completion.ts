@@ -9,7 +9,7 @@ import { message } from './runtime.js';
 export class RunCompletion {
   constructor(private readonly ctx: Pick<EngineRuntime,
     | 'active' | 'channels' | 'artifactFlow' | 'artifacts' | 'changed' | 'channelFlow' | 'closed' | 'dispatchEvent'
-    | 'humanRequests' | 'maintenance' | 'quota' | 'recovery' | 'runGraph' | 'runView' | 'schedule' | 'sessions' | 'store'
+    | 'pool' | 'humanRequests' | 'maintenance' | 'quota' | 'recovery' | 'runGraph' | 'runView' | 'schedule' | 'sessions' | 'store'
     | 'supervisors'
   >) {}
 
@@ -22,12 +22,14 @@ export class RunCompletion {
     this.ctx.store.transaction(()=>{
       this.ctx.channelFlow.cancelChannels(id);
       this.ctx.store.cancelHumanRequests(id);
+      this.ctx.pool.cancel(id);
       this.ctx.store.db.prepare("UPDATE dispatches SET status='cancelled',ended_at=? WHERE run_id=? AND wait_reason='human' AND status='waiting'")
         .run(this.ctx.store.timestamp(),id);
       this.ctx.quota.cancel(id);
       this.ctx.store.writeRun(id,this.ctx.store.state(row),'done','返工已达到上限，审核未通过，候选提交仍可检查。');
       this.ctx.store.log(id,[{title:'审核未通过',output:'用户结束已达到返工上限的运行。'}]);
     });
+    this.cancelInactive(id);
     this.ctx.changed(id);
     this.ctx.maintenance.cleanWorktrees();
     return this.ctx.runView.view(id);
@@ -43,6 +45,7 @@ export class RunCompletion {
         .run(this.ctx.store.timestamp(), id);
       this.ctx.channelFlow.cancelChannels(id,true);
       this.ctx.store.cancelHumanRequests(id);
+      this.ctx.pool.cancel(id);
       this.ctx.artifactFlow.logFinished(id, state, graph);
     }
   }

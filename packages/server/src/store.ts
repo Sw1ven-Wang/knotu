@@ -11,7 +11,7 @@ import { redactObservability } from './cli-environment.js';
 export type RunStatus = 'running' | 'paused' | 'done';
 export type RunRow = { id: string; workflow_id: string; workflow_version_id: string; status: RunStatus; state_json: string; reason: string | null; revision: number; base_sha?:string|null; workspace_defaults?:number; manual_replay?:number; terminated_at?:string|null };
 export type DispatchRow = {
-  id: string; run_id: string; token_id: string; node_key: string; attempt: number; session_id: string | null; turn_kind: 'workflow' | 'takeover' | 'delegate' | 'message' | 'discussion';
+  id: string; run_id: string; token_id: string; node_key: string; attempt: number; session_id: string | null; turn_kind: 'workflow' | 'takeover' | 'delegate' | 'message' | 'discussion' | 'pool_item';
   process_json: string | null; process_clean: number; cleanup_error: string | null;
   team_id?: string | null; team_mail_id?: string | null;
   side_effects?:number;
@@ -74,7 +74,7 @@ export class Store {
     try {
       this.db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
       const version = Number(this.db.prepare('PRAGMA user_version').get()?.user_version);
-      if (version > 29) throw Error('此工作区数据库需要更新版本的 Weave。');
+      if (version > 30) throw Error('此工作区数据库需要更新版本的 Weave。');
       if (version === 0) this.db.exec('PRAGMA auto_vacuum=INCREMENTAL');
       if (version === 0) this.transaction(() => this.db.exec(
         'CREATE TABLE workflows (id TEXT PRIMARY KEY, name TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);' +
@@ -320,6 +320,33 @@ export class Store {
         ALTER TABLE agent_sessions ADD COLUMN purpose TEXT NOT NULL DEFAULT 'workflow' CHECK(purpose IN ('workflow','consultation'));
         PRAGMA user_version=29;
       `));
+      if(version<30)this.transaction(()=>this.db.exec(`
+        ALTER TABLE agent_sessions ADD COLUMN pool_worker INTEGER NOT NULL DEFAULT 0;
+        CREATE TABLE pool_activations (
+          id TEXT PRIMARY KEY,
+          run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+          token_uid TEXT NOT NULL,
+          node_key TEXT NOT NULL,
+          template_json TEXT NOT NULL,
+          policy_json TEXT NOT NULL,
+          status TEXT NOT NULL,
+          UNIQUE(run_id,token_uid)
+        );
+        CREATE TABLE pool_items (
+          activation_id TEXT NOT NULL REFERENCES pool_activations(id) ON DELETE CASCADE,
+          ordinal INTEGER NOT NULL,
+          item_id TEXT NOT NULL UNIQUE,
+          input_json TEXT NOT NULL,
+          status TEXT NOT NULL,
+          attempts INTEGER NOT NULL DEFAULT 0,
+          current_dispatch_id TEXT REFERENCES dispatches(id) ON DELETE SET NULL,
+          result_json TEXT,
+          error TEXT,
+          PRIMARY KEY(activation_id,ordinal)
+        );
+        CREATE UNIQUE INDEX pool_item_dispatch ON pool_items(current_dispatch_id);
+        PRAGMA user_version=30;
+      `));
     } catch (error) { this.db.close(); throw error; }
   }
   transaction<T>(fn: () => T): T {
@@ -488,6 +515,12 @@ export class Store {
     return {...state,running:state.queue.filter(token=>reserved.has(token.uid)).map(token=>token.uid)};
   }
 
+  restorePoolWait(id:string,state:RunState):RunState{
+    const pools=this.db.prepare("SELECT token_uid FROM pool_activations WHERE run_id=? AND status='active'").all(id);
+    const reserved=new Set([...state.running,...pools.map(row=>String(row.token_uid))]);
+    return {...state,running:state.queue.filter(token=>reserved.has(token.uid)).map(token=>token.uid)};
+  }
+
   cancelHumanRequests(id:string){
     this.db.prepare("UPDATE human_requests SET status='cancelled',revision=revision+1 WHERE run_id=? AND status IN ('open','resolved') AND consumed_at IS NULL").run(id);
   }
@@ -509,10 +542,11 @@ export class Store {
           (${quotaPaused} AND coalesce(wait_reason,'') IN ('delegation','meeting','ask')) OR
           (wait_reason IS 'human' AND process_clean=1 AND cleanup_error IS NULL)
         ))`).run(now);
+      this.db.exec("UPDATE pool_items SET status='interrupted',error='Weave 已重启，请显式重试本项。' WHERE status='running'");
       this.db.exec(`UPDATE delegations SET status='cancelled',team_reserved=0 WHERE team_id IS NULL AND status IN ('queued','running') AND NOT (${quotaPaused});
         UPDATE delegations SET status='interrupted',team_reserved=0 WHERE team_id IS NOT NULL AND status='running';
         UPDATE mailbox SET status='cancelled',team_reserved=0 WHERE status='queued' AND team_id IS NULL AND NOT (${quotaPaused});`);
-      for (const id of ids) this.writeRun(id, this.restoreHumanWait(id,reset(this.state(this.run(id)))), 'paused', this.dispatches(id).find(dispatch=>dispatch.cleanup_error)?.cleanup_error ?? 'Weave 已重启，请确认后重试。');
+      for (const id of ids) this.writeRun(id, this.restorePoolWait(id,this.restoreHumanWait(id,reset(this.state(this.run(id))))), 'paused', this.dispatches(id).find(dispatch=>dispatch.cleanup_error)?.cleanup_error ?? 'Weave 已重启，请确认后重试。');
     });
   }
 }

@@ -380,7 +380,7 @@ export class Planning {
         try {
           parsed = parsePlanningOutput(output,allowed,env);
           if (parsed.stage === 'plan') {
-            draft = graphFrom(compilePlan(base,parsed.change,{ ...env, authorization: intent!.authorization }));
+            draft = graphFrom(compilePlan(base,parsed.change,{ ...env, authorization: intent!.authorization, poolWorkers:intent!.restatement.roles }));
             this.assertDraft(draft,base,intent!,env);
           }
         } catch (error) {
@@ -457,7 +457,7 @@ export class Planning {
 
   private assertDraft(graph: Graph, base: Graph | undefined, intent: Intent, env: CompilePlanEnv, runnable = true) {
     try {
-      validatePlan(graph,base,{ ...env, authorization: intent.authorization },runnable);
+      validatePlan(graph,base,{ ...env, authorization: intent.authorization, poolWorkers:intent.restatement.roles },runnable);
       assertPlanBounds(graph,intent,runnable);
       if(runnable){
         const issues=teamReleaseIssues(graph,env.gitWorkspace);

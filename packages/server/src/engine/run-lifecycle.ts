@@ -10,7 +10,7 @@ import type { EngineRuntime } from './runtime.js';
 export class RunLifecycle {
   constructor(private readonly ctx: Pick<EngineRuntime,
     | 'active' | 'artifactFlow' | 'assertPermission' | 'changed' | 'channelFlow' | 'clis' | 'closed'
-    | 'controlWork' | 'dispatchEvent' | 'humanRequests' | 'maintenance' | 'planning' | 'providers' | 'quota' | 'recovery'
+    | 'controlWork' | 'dispatchEvent' | 'pool' | 'humanRequests' | 'maintenance' | 'planning' | 'providers' | 'quota' | 'recovery'
     | 'runGraph' | 'runView' | 'runner' | 'schedule' | 'sessions' | 'sharedBusy' | 'store'
     | 'supervisors' | 'waitingShared' | 'worktrees' | 'writesShared'
   >) {}
@@ -82,7 +82,7 @@ export class RunLifecycle {
         !(item.status==='waiting'&&item.wait_reason==='human'&&item.process_clean===1&&!item.cleanup_error));
       const stop=this.ctx.store.db.prepare("UPDATE dispatches SET status=?,ended_at=? WHERE id=?");
       for(const dispatch of dispatches){
-        dispatch.status=this.ctx.humanRequests.pendingQuestion(dispatch.id)?'interrupted':'cancelled';
+        dispatch.status=this.ctx.pool.interrupt(dispatch.id)||this.ctx.humanRequests.pendingQuestion(dispatch.id)?'interrupted':'cancelled';
         stop.run(dispatch.status,this.ctx.store.timestamp(),dispatch.id);
       }
       this.ctx.channelFlow.cancelChannels(id,false,true);
@@ -92,7 +92,7 @@ export class RunLifecycle {
       if(manual)this.ctx.store.requireManualReplay(id);
       const pauseReason=manual&&!manualReplayRequired(reason)?reason+' '+manualReplayNotice:reason;
       const previous=this.ctx.store.state(row);
-      const state=this.ctx.store.restoreHumanWait(id,resume(previous));
+      const state=this.ctx.store.restoreHumanWait(id,this.ctx.store.restorePoolWait(id,resume(previous)));
       if(manual&&previous.failedNode){
         state.failedNode=previous.failedNode;
         state.failure=previous.failure;
@@ -125,6 +125,7 @@ export class RunLifecycle {
       store.db.prepare("UPDATE discussions SET status='cancelled' WHERE run_id=? AND status IN ('running','interrupted')").run(id);
       this.ctx.channelFlow.cancelChannels(id);
       store.cancelHumanRequests(id);
+      this.ctx.pool.cancel(id);
       this.ctx.supervisors.suspend(id);
       this.ctx.quota.cancel(id);
       for(const dispatch of pending)this.ctx.sessions.idle(dispatch.session_id);
@@ -163,10 +164,10 @@ export class RunLifecycle {
       const allDispatches = this.ctx.store.dispatches(id);
       const blocked = allDispatches.find(dispatch => dispatch.cleanup_error && (!retryId || dispatch.id === retryId));
       if (blocked) throw new HttpError(409, blocked.cleanup_error!);
-      const interrupted = allDispatches.filter(dispatch => dispatch.status === 'interrupted' && (dispatch.turn_kind === 'workflow'||dispatch.turn_kind==='discussion'&&!dispatch.team_id));
+      const interrupted = allDispatches.filter(dispatch => dispatch.status === 'interrupted' && (dispatch.turn_kind === 'workflow'||dispatch.turn_kind==='pool_item'||dispatch.turn_kind==='discussion'&&!dispatch.team_id));
       if (retryId) {
         if (!interrupted.some(dispatch => dispatch.id === retryId)) throw new HttpError(409, '此派发不可重试。');
-        if(!this.ctx.humanRequests.retryQuestion(retryId))
+        if(!this.ctx.pool.retry(retryId)&&!this.ctx.humanRequests.retryQuestion(retryId))
           this.ctx.store.db.prepare("UPDATE dispatches SET status='retrying' WHERE id=?").run(retryId);
       } else if (interrupted.length) throw new HttpError(409, '请显式重试被中断的派发。');
       this.ctx.store.db.prepare("DELETE FROM discussions WHERE run_id=? AND status='abstained'").run(id);
@@ -175,7 +176,8 @@ export class RunLifecycle {
       if(this.ctx.closed)throw new HttpError(409,'Weave 正在关闭。');
       this.ctx.quota.consume(id,scheduledAt);
       this.ctx.store.db.prepare("UPDATE runs SET manual_replay=0 WHERE id=?").run(id);
-      const state=this.ctx.store.restoreHumanWait(id,resume(this.ctx.store.state(row)));
+      this.ctx.pool.resumeQuota(id);
+      const state=this.ctx.store.restoreHumanWait(id,this.ctx.store.restorePoolWait(id,resume(this.ctx.store.state(row))));
       const waiting=new Set(allDispatches.filter(dispatch=>dispatch.turn_kind==='workflow'&&dispatch.status==='waiting'&&
         (dispatch.wait_reason==='delegation'||dispatch.wait_reason==='meeting'||dispatch.wait_reason==='ask')).map(dispatch=>dispatch.token_id));
       for(const token of state.queue)if(waiting.has(token.uid)&&!state.running.includes(token.uid))state.running.push(token.uid);

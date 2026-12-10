@@ -7,7 +7,7 @@ const findButton=(root:ParentNode,label:string)=>[...root.querySelectorAll('butt
 test.each([{ready:['claude']},{ready:['antigravity']},{ready:['codex','claude']}])('maps every template role to the ready CLIs $ready',async({ready})=>{
   const web=await loadWeb({claudeSandbox:false});
   const designs=web.evaluate<Graph[]>(`cliHost.enabledClis=${JSON.stringify(ready)};cliHost.tools=Object.fromEntries(cliHost.enabledClis.map(id=>[id,true]));
-    ['code-audit','code-review','code-parallel','discussion','leader','dynamic-read','dynamic-write'].map(id=>newPlannerWorkspace(id))`);
+    ['code-audit','code-review','code-parallel','discussion','leader','dynamic-read','dynamic-write','read-only-pool'].map(id=>newPlannerWorkspace(id))`);
   for(const design of designs){
     for(const item of design.nodes)if(item.type==='agent'){
       expect(ready).toContain(item.cli);
@@ -105,4 +105,27 @@ test('opens an unrun or draft Agent in the editor with access to its session pan
   web.evaluate("editNode(find('worker'))");
   expect(web.select('#dlg').textContent).toContain('编辑 CLI 步骤');
   expect(findButton(web.select('#dlg'),'查看会话')).toBeDefined();
+});
+
+test('restores pool progress and updates the same result card on partial completion',async()=>{
+  const run={...webRun('pool-run','a'),versionId:'v-a',status:'running',pools:[{nodeId:'inspection',status:'active',maxConcurrent:1,items:[
+    {index:0,label:'<em>检查说明</em>',status:'running',attempts:1},
+    {index:1,label:'检查入口',status:'queued',attempts:0},
+  ]}]};
+  const web=await loadWeb({handle:request=>{
+    if(request.path==='/api/workflows/a/runs')return [{id:run.id,status:run.status}];
+    if(request.path==='/api/runs/'+run.id)return run;
+  }});
+  web.evaluate("sideTab='result';openPanel('run')");
+  await vi.waitFor(()=>expect(web.select('.poolCard').textContent).toContain('执行中'));
+  expect(web.select('.poolCard').textContent).toContain('<em>检查说明</em>');
+  expect(web.select('.poolCard').querySelector('em')).toBeNull();
+  const finished={...run,status:'done',revision:2,pools:[{...run.pools[0],status:'done',items:[
+    {...run.pools[0].items[0],status:'done',output:{result:'README 已核对'}},
+    {...run.pools[0].items[1],status:'refused',attempts:1,error:'材料缺失'},
+  ]}]};
+  web.socket.receive({type:'run',run:finished});
+  expect(web.select('.poolCard').textContent).toContain('成功 1 · 失败或拒绝 1');
+  expect(web.select('.poolCard').textContent).toContain('材料缺失');
+  expect(web.select('.poolCard').textContent).toContain('README 已核对');
 });

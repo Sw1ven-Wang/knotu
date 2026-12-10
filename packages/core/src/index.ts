@@ -1,4 +1,5 @@
 export * from './types.js';
+export * from './pool-contract.js';
 export { CLI_CATALOG, CLI_IDS, isCli } from './cli-catalog.js';
 export * from './contracts.js';
 export * from './expressions.js';

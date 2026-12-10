@@ -12,7 +12,7 @@ import { message } from './runtime.js';
 import type { EngineRuntime } from './runtime.js';
 
 type ToolServices = Pick<EngineRuntime,'store'|'runner'|'sessions'|'managementSecrets'|'channels'|
-  'humanRequests'|'supervisors'|'artifacts'|'meetings'|'changed'|'schedule'>;
+  'pool'|'humanRequests'|'supervisors'|'artifacts'|'meetings'|'changed'|'schedule'>;
 
 export function openTurnTools(ctx:ToolServices,options:{
   directory:string; offers:Tool[]; dispatch:DispatchRow; node:AgentNode; body:AgentRequest;
@@ -40,6 +40,8 @@ export function openTurnTools(ctx:ToolServices,options:{
       const error=discussionIssue(discussion,clean,teamDiscussion);
       observeDiscussion(error,clean as Data);
       result=error?{error}:{message:'已接收，请结束回合。'};
+    }else if(name==='weave_pool_result'){
+      result=ctx.pool.submit(dispatch,clean);
     }else if(name==='weave_answer'){
       result=ctx.channels.answer(dispatch,clean);
     }else if(name==='weave_ask_user'){

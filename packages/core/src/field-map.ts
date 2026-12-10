@@ -1,3 +1,4 @@
+import { poolInputs } from './pool-contract.js';
 import { fieldTypes, getNode, goalInput, matchesFieldType, schema, validFieldName } from './contracts.js';
 import type { Data, Edge, Field, FieldLink, FieldMap, Graph, Input, Json, Node } from './types.js';
 
@@ -11,6 +12,7 @@ export function acceptsOutput(source: Field, target: Field): boolean {
 }
 
 export function edgeInputFields(edge: Edge, map: FieldMap | null | undefined, to: Node, from: Node): Field[] {
+  if(to.type==='pool')return poolInputs(to);
   if ((to.type === 'agent'||to.type==='discussion'||to.type==='approval')) return to.inputs ?? [goalInput()];
   if (map) return map.messageFields ?? [];
   const fields = schema(from);
@@ -23,8 +25,8 @@ export function edgeInputFields(edge: Edge, map: FieldMap | null | undefined, to
 export function defaultFieldMap(edge: Edge, from: Node, to: Node): FieldMap {
   const outputs = schema(from), inputs = edgeInputFields(edge, null, to, from);
   const links: FieldLink[] = [], message = edge.bindings ?? outputs.map(field => ({ source: field.name, target: field.name }));
-  if ((to.type === 'agent'||to.type==='discussion'||to.type==='approval')) {
-    for (const field of to.inputs ?? [goalInput()]) {
+  if ((to.type === 'agent'||to.type==='discussion'||to.type==='approval'||to.type==='pool')) {
+    for (const field of to.type==='pool'?poolInputs(to):to.inputs??[goalInput()]) {
       const override = edge.inputMap?.[field.name];
       const direct = outputs.find(source => from.id + '.' + source.name === field.source ||
         (source.publish && 'var.' + source.publish === field.source));
@@ -38,7 +40,7 @@ export function defaultFieldMap(edge: Edge, from: Node, to: Node): FieldMap {
   const names = outputs.filter(field => used.has(field.name) || !links.length).map(field => field.name);
   for (const name of used) if (!names.includes(name)) names.push(name);
   return { outputs: names, inputs: inputs.map(field => field.name), links,
-    ...((to.type === 'agent'||to.type==='discussion'||to.type==='approval') ? {} : { messageFields: inputs }) };
+    ...((to.type === 'agent'||to.type==='discussion'||to.type==='approval'||to.type==='pool') ? {} : { messageFields: inputs }) };
 }
 
 export function localFieldInput(input: Input, from: Node): boolean {
@@ -49,9 +51,11 @@ export function localFieldInput(input: Input, from: Node): boolean {
 export function fieldMapIssue(graph: Graph, edge: Edge, map = edge.fieldMap,
   from = getNode(graph, edge.from), to = getNode(graph, edge.to)): string {
   if (!map || !Array.isArray(map.outputs) || !Array.isArray(map.inputs) || !Array.isArray(map.links)) return '字段映射格式无效';
-  if (to.type !== 'agent' && to.type!=='discussion' && to.type!=='approval' && (!Array.isArray(map.messageFields) ||
+  if (to.type !== 'agent' && to.type!=='discussion' && to.type!=='approval' && to.type!=='pool' && (!Array.isArray(map.messageFields) ||
     map.messageFields.some(field => !field || !validFieldName(field.name) || !Object.hasOwn(fieldTypes, field.type)) ||
     new Set(map.messageFields.map(field => field.name)).size !== map.messageFields.length)) return '接收的消息字段无效或重复';
+  if(to.type==='pool'&&(map.links.length>1||map.links.some(link=>schema(from).find(field=>field.name===link?.source)?.type!=='array')))
+    return '任务池只接收一个上游数组字段';
   const outputs = new Map(schema(from).map(field => [field.name, field]));
   const inputs = new Map(edgeInputFields(edge, map, to, from).map(field => [field.name, field]));
   for (const [names, fields, label] of [[map.outputs, outputs, '上游输出'], [map.inputs, inputs, '下游输入']] as const) {

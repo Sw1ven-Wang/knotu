@@ -3,6 +3,7 @@ function editNode(n){
   if(n?.type==='agent')return !running&&(canvasDraft||!currentRun&&!webState.designs.some(entry=>entry.id===graph.uid&&entry.hasRuns))?
     editCliStep(n):openNodeSession(n);
   if(running||!n)return;
+  if(n.type==='pool')return editPool(n);
   if(n.type==='approval')return editApproval(n);
   const meta=appearance(n);
   let options='';
@@ -164,6 +165,44 @@ function paintDiscussion(node){
     }).join('')+state.briefings.filter(brief=>brief.round===round).map(brief=>'<p><b>主持人小结</b> '+esc(brief.summary)+'</p>').join('')+
     '</section>').join('')+(state.conclusion?'<h3>最终结论</h3><p>'+esc(state.conclusion)+'</p>':'');
  }).join('');
+}
+function editPool(node){
+ const limits=WeaveCore.poolLimits;
+ const workers={'':'请选择静态只读 Agent',...Object.fromEntries(graph.nodes
+  .filter(item=>item.type==='agent'&&WeaveCore.validPoolWorker(item)).map(agent=>[agent.id,agent.name]))};
+ const sources={'':'静态清单',...Object.fromEntries([...inputSources(node)]
+  .filter(([,output])=>output.type==='array').map(([id,output])=>[id,output.label]))};
+ const apply=values=>{
+   let items,issue='';
+   if(!values.source){
+    try{items=JSON.parse(values.items);issue=WeaveCore.poolItemsIssue(items)||''}
+    catch{issue='请输入有效的 JSON 清单。'}
+   }
+   const maxConcurrent=Number(values.maxConcurrent),maxRetries=Number(values.maxRetries);
+   if(!values.name.trim()||!values.worker)issue='请填写名称并选择工人模板。';
+   if(!values.maxRetries.trim()||!Number.isInteger(maxRetries)||maxRetries<0||maxRetries>limits.retries||
+    !Number.isInteger(maxConcurrent)||maxConcurrent<1||maxConcurrent>limits.concurrent)issue='请检查并发与重试上限。';
+   if(issue){$('#poolIssue').textContent=issue;return false}
+   Object.assign(node,{name:values.name.trim(),worker:values.worker,source:values.source||undefined,items,maxConcurrent,maxRetries});
+  return true;
+ };
+ form('编辑只读任务池',field('name','名称',node.name)+select('worker','工人模板',workers,node.worker)+
+  select('source','清单来源',sources,node.source??'')+'<div id="staticPoolItems">'+
+  area('items','对象清单（JSON）',JSON.stringify(node.items??[],null,2))+'</div>'+
+  field('maxConcurrent','最大并发（1–'+limits.concurrent+'）',node.maxConcurrent,'number')+
+  field('maxRetries','单项最多重试（0–'+limits.retries+'）',node.maxRetries,'number')+
+  '<p id="poolIssue" role="alert"></p>'+nextStepOptions(node),apply,()=>{
+   graph.nodes=graph.nodes.filter(other=>other!==node);
+   graph.edges=graph.edges.filter(edge=>edge.from!==node.id&&edge.to!==node.id);
+  });
+ const source=dlg.querySelector('[name=source]');
+ const toggle=()=>{$('#staticPoolItems').hidden=Boolean(source.value)};
+ source.onchange=toggle;toggle();
+ const connect=$('#connectStep');
+ if(connect)connect.onclick=()=>{
+  const values=Object.fromEntries(new FormData(dlg.querySelector('form')));
+  if(apply(values)){save();connectNodes(node,find(values.connectTo))}
+ };
 }
 function editApproval(node){
  form('编辑人工审批',field('name','名称',node.name)+area('prompt','审批说明',node.prompt??'')+

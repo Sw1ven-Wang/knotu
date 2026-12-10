@@ -9,7 +9,7 @@ import type { EngineRuntime } from './runtime.js';
 type WorkspaceServices = Pick<EngineRuntime,'store'|'sessions'|'artifacts'|'supervisors'|'worktrees'|'workspace'>;
 
 export async function resolveTurnWorkspace(ctx:WorkspaceServices,options:{
-  node?:AgentNode; dispatch?:DispatchRow; overrideCwd?:string; inputs:Data; consultation?:boolean;
+  node?:AgentNode; dispatch?:DispatchRow; overrideCwd?:string; inputs:Data; consultation?:boolean; poolWorker?:boolean;
 }){
   let {node}=options;
   const {dispatch,overrideCwd,inputs,consultation}=options;
@@ -21,7 +21,7 @@ export async function resolveTurnWorkspace(ctx:WorkspaceServices,options:{
   const row=dispatch?ctx.store.run(dispatch.run_id):undefined;
   const inbound=row?ctx.artifacts.references(row.id,inputs).filter(ref=>ref.kind==='git-commit'):[];
   const knownCwd=session?.cwd;
-  const member=!consultation&&dispatch&&ctx.supervisors.member(dispatch.run_id,dispatch.node_key);
+  const member=!consultation&&!options.poolWorker&&dispatch&&ctx.supervisors.member(dispatch.run_id,dispatch.node_key);
   const writableMember=Boolean(member&&node?.permission==='workspace-write');
   if(writableMember&&node?.workspace!=='worktree')throw new HttpError(422,'可写成员必须使用独立 worktree，禁止共享写入。');
   const reviewing=Boolean(!member&&node?.permission==='read-only'&&inbound.length&&schema(node).some(field=>field.type==='boolean'&&field.name==='approved'));

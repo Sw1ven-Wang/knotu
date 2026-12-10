@@ -5,6 +5,7 @@ const controlRoles = {
   join:{title:'汇合结果',action:'汇集各路成果',icon:'merge',color:'neutral'},
   approval:{title:'人工审批',action:'等待人工决定',icon:'clipboard-list',color:'lilac'},
   discussion:{title:'多 Agent 讨论',action:'按轮汇集观点',icon:'workflow',color:'lilac'},
+  pool:{title:'只读任务池',action:'分配清单并汇总状态',icon:'layers',color:'lilac'},
   loop:{title:'退回修改',action:'带上意见再做一轮',icon:'repeat',color:'rose'}
 };
 function appearance(n){
@@ -21,6 +22,7 @@ function modelLead(meta){
 }
 function control(type,id=key()){
   const n=node(id,type,controlRoles[type].title,0,0);
+  if(type==='pool')Object.assign(n,{worker:'',items:[],maxConcurrent:2,maxRetries:1});
   if(type==='loop')n.maxReworks=3;
   if(type==='discussion')Object.assign(n,{topic:'比较可选方案',participants:[],maxRounds:3,endWhen:'consensus',keepRecentRounds:1});
   return n;

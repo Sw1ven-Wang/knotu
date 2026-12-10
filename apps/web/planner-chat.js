@@ -232,6 +232,12 @@ function paintPlanningBanner(){
  const counts=['added','changed','removed'].map(key=>['nodes','edges','channels'].reduce((n,group)=>n+(diff[group]?.[key]?.length||0),0));
  const canConfirm=!plannerBusy&&!canvasDraft.unsaved&&planningSession?.stage==='awaiting_structure'&&!planningSession.activeTurnId;
  banner.innerHTML='<div><strong>草稿预览</strong><span class="planLegend"><span class="planAdded">新增 '+counts[0]+'</span><span class="planChanged">修改 '+counts[1]+'</span><span class="planRemoved">删除 '+counts[2]+'</span></span></div>';
+ for(const pool of graph.nodes.filter(node=>node.type==='pool')){
+  const summary=document.createElement('p');
+  const items=pool.items?.length??WeaveCore.poolLimits.items;
+  summary.textContent=pool.name+' · 每次激活最多 '+(items*(1+pool.maxRetries))+' 次模型尝试 · 并发 '+pool.maxConcurrent;
+  banner.append(summary);
+ }
  const consultations=(graph.channels??[]).filter(channel=>channel.kinds.includes('ask'));
  if(consultations.length){
   const summary=document.createElement('p');
@@ -386,6 +392,27 @@ function renderPlannerPanel(){
 }
 function newPlannerWorkspace(id){
   const available=readyTemplateClis();
+  if(id==='read-only-pool'){
+   const [cli]=pickRoleClis(available,1);
+   const flow=createCliDesign(),[start,end]=flow.nodes;
+   const worker=Object.assign(cliStep(cli,'只读检查工人','根据当前池项的 description 检查项目，返回带路径的简短结论。'),{
+    permission:'read-only',delivery:'single',fields:[def('result','string','检查结论')],
+   });
+   const pool=Object.assign(control('pool'),{
+    worker:worker.id,items:[{description:'检查项目 README'}, {description:'检查测试入口'}, {description:'检查构建配置'}],
+   });
+   const incomplete=control('end');
+   end.name='全部成功';incomplete.name='包含失败项';
+   end.deliver=incomplete.deliver=pool.id+'.results';
+   flow.name=cliStarters[id].title;
+   flow.goal='按清单检查项目，按输入顺序交付每项检查结论与失败原因。';
+   flow.nodes=[start,pool,worker,end,incomplete];
+   flow.edges=[edge(start.id,pool.id),
+    {...edge(pool.id,end.id,'equals','0'),field:'failedCount'},
+    {...edge(pool.id,incomplete.id,'gte','1'),field:'failedCount'}];
+   arrange(flow);
+   return flow;
+  }
   if(id==='agent-consultation'){
    const flow=createReadOnlyAuditDesign(available);
    const reviewer=flow.nodes.find(node=>node.type==='agent');

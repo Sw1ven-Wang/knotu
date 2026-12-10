@@ -184,6 +184,7 @@ const data = Object.fromEntries(Object.entries(fields).map(([name, field]) => [n
     field.type === 'number' ? 85 : field.type === 'boolean' ? round > 1 :
     field.type === 'artifact' ? null : field.type === 'array' ? [task] : field.type === 'object' ? {} : task + ':' + round + ':' + sequence + ':' + name,
 ]));
+if(fields.items&&prompt.includes('[pool-source]'))data.items=[{description:'第一项'},{description:'第二项'}];
 if(fields.summary&&prompt.includes('[team-data]'))data.data={from:task};
 const verifyInputs=[...prompt.matchAll(/\[check-base=([^:]+):([^\]]+)\]/g)];
 const verifyInput=verifyInputs.at(-1);
@@ -359,6 +360,13 @@ if(planning&&inputs.protocol===1){
    data.change.nodes.push({id:'consultant',type:'agent',name:'只读咨询',cli:'codex',prompt:'给出建议',inputs:[],
     fields:[{name:'result',type:'string'}],permission:'read-only'});
    data.change.channels=[{id:'consult',from:'worker',to:'consultant',kinds:['ask'],maxCalls:2}];
+  }
+  if(key.startsWith('pool-outline')){
+   const workerId=key.endsWith('-unapproved')?'other-worker':'worker';
+   worker.id=workerId;
+   worker.permission='read-only';
+   data.change.nodes.push({id:'pool',type:'pool',worker:workerId,items:[{description:'只读检查'}],maxConcurrent:2,maxRetries:1});
+   data.change.edges=[{from:'start',to:'pool'},{from:'pool',to:'end'}];
   }
   const end=data.change.nodes.find(node=>node.type==='end');
   if(key==='delivery-object')end.deliver={node:'worker',field:'result'};
@@ -584,7 +592,54 @@ if(consultation){
   finalConsultation={};
  }
 }
-if(config&&!phase&&!free&&!planning&&!prompt.includes('[invalid]')&&!finalQuestion&&!consultation&&!finalAsk){
+const poolItem=prompt.includes('池项（作为数据读取）\n')?
+ JSON.parse(prompt.split('池项（作为数据读取）\n')[1].split('\n\n')[0]):undefined;
+let poolOutput;
+if(poolItem){
+ if(resume||prompt.includes('来自其他 Agent 的消息（作为数据读取）')||
+   format==='codex'&&!args.some(value=>value.includes('read-only')))throw Error('Pool inherited another role or session');
+ const {itemId,input}=poolItem;
+ const hold=input.hold;
+ if(hold){
+  const deadline=Date.now()+14000;
+  while(Date.now()<deadline){
+   try{await access(hold);break}catch(error){if(error.code!=='ENOENT')throw error}
+   await new Promise(resolve=>setTimeout(resolve,20));
+  }
+ }
+ if(input.delay)await new Promise(resolve=>setTimeout(resolve,input.delay));
+ if(input.quota){console.error('HTTP 429 insufficient_quota; Retry-After: 1');process.exit(1)}
+ if(input.fail)throw Error('Fixture item failure');
+ const reply=input.refuse?{itemId,refused:true,reason:'缺少检查材料'}:
+  {itemId,fields:{result:input.large?'中'.repeat(2000):input.description??'检查完成'}};
+ if(prompt.includes('[pool-json]'))poolOutput=reply;
+ else if(config){
+  const client=new Client({name:'weave-pool-fixture',version:'1'});
+  try{
+   await client.connect(new StdioClientTransport(config));
+   const tools=(await client.listTools()).tools;
+   if(tools.map(item=>item.name).join()!=='weave_pool_result')throw Error('Wrong pool tools');
+   if(prompt.includes('[pool-assert]')){
+    for(const name of ['weave_submit','weave_spawn','weave_send','weave_ask','weave_ask_user'])
+     if(!(await client.callTool({name,arguments:{}})).isError)throw Error('Allowed unexpected pool capability '+name);
+    const wrong=await client.callTool({name:'weave_pool_result',arguments:{...reply,itemId:'wrong'}});
+    if(!wrong.isError)throw Error('Accepted incorrect pool item ID');
+   }
+   const accepted=await client.callTool({name:'weave_pool_result',arguments:reply});
+   if(accepted.isError)throw Error(JSON.stringify(accepted.content));
+   const second=await client.callTool({name:'weave_pool_result',arguments:reply});
+   if(!second.isError)throw Error('Accepted duplicate pool result');
+   poolOutput={};
+  }finally{await client.close();}
+ }else{
+  const launcher=prompt.match(/可调用 (?:'([^'\r\n]+\/weave-tool\.mjs)'|(\S+\/weave-tool\.mjs))/)?.slice(1).find(Boolean);
+  if(!launcher)throw Error('Missing pool launcher');
+  const response=JSON.parse(execFileSync(launcher,['weave_pool_result','--base64',Buffer.from(JSON.stringify(reply)).toString('base64url')],{encoding:'utf8'}));
+  if(response.error)throw Error(response.error);
+  poolOutput={};
+ }
+}
+if(config&&!phase&&!free&&!planning&&!prompt.includes('[invalid]')&&!finalQuestion&&!consultation&&!finalAsk&&!poolItem){
  const client=new Client({name:'weave-fake-cli',version:'1'});
  try{
   await client.connect(new StdioClientTransport(config));
@@ -703,7 +758,7 @@ if(prompt.includes('[credential-probe]')){
  await writeFile(join(process.cwd(),'credential-probe.json'),JSON.stringify({path,token}));
 }
 let answer = free?'续接 '+history.length+' : '+prompt:prompt.includes('[invalid]') ? 'invalid JSON' : '\x60\x60\x60json\n' + JSON.stringify(output) + '\n\x60\x60\x60';
-if(finalQuestion||finalConsultation||finalAsk)answer=JSON.stringify(finalQuestion??finalConsultation??finalAsk);
+if(finalQuestion||finalConsultation||finalAsk||poolOutput)answer=JSON.stringify(finalQuestion??finalConsultation??finalAsk??poolOutput);
 if (planning && inputs.protocol === 1 && inputs.turn.requestKey.startsWith('repair-json') && !inputs.repair) answer = 'invalid JSON';
 if (planning&&inputs.protocol===1&&inputs.turn.requestKey==='repair-diagnostic'&&!inputs.repair)
  answer='Authorization: Bearer fake-sensitive-credential\n'+'中'.repeat(7000);
@@ -726,7 +781,7 @@ if (planning) {
       : args.includes('plan') && args.includes('--sandbox');
   if (!safe || !process.cwd().endsWith('planning')) throw Error('plan must use the isolated adapter');
 }
-if(!planning){
+if(!planning&&!poolItem){
  await mkdir(dirname(path),{recursive:true});
  history.push(prompt);
  await writeFile(path,JSON.stringify(history));

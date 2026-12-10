@@ -45,7 +45,7 @@ export function graphFrom(raw: unknown): Graph {
   for (const rawNode of graph.nodes) {
     const node = asObject(rawNode);
     requireShape(id(node.id) && text(node.name, 100) && String(node.name).trim() &&
-      typeof node.type === 'string' && ['agent', 'start', 'end', 'branch', 'join', 'loop','discussion','approval'].includes(node.type) &&
+      typeof node.type === 'string' && ['agent', 'start', 'end', 'branch', 'join', 'loop','discussion','approval','pool'].includes(node.type) &&
       optional(node.x, value => Number.isFinite(value)) && optional(node.y, value => Number.isFinite(value)), '节点格式无效。');
     requireShape(node.team===undefined||node.type==='agent','只有 Agent 节点支持主管团队。');
     if (node.type === 'agent') {
@@ -68,6 +68,10 @@ export function graphFrom(raw: unknown): Graph {
         optional(node.permission, value=>value==='read-only'||value==='workspace-write'||value==='full'||value==='workspace-write-no-shell'&&isCli(node.cli)&&CLI_CATALOG[node.cli].noShell), '会话策略或提供方配置无效。');
       if (node.fields !== undefined) { fields(node.fields); requireShape((node.fields as unknown[]).length, '至少声明一个交付字段。'); }
       if (node.inputs !== undefined) fields(node.inputs, true);
+    }
+    if(node.type==='pool'){
+      requireShape((id(node.worker)||node.worker==='')&&optional(node.source,value=>text(value,220))&&
+        count(node.maxConcurrent)&&count(node.maxRetries)&&optional(node.items,Array.isArray),'任务池设置无效。');
     }
     if(node.type==='approval'){
       requireShape(optional(node.prompt,value=>text(value,3000)),'人工审批说明格式无效。');

@@ -30,6 +30,10 @@ function nodeSub(n){
  if(active.has(n.id))return '正在处理';
   const meta=appearance(n);
   if(badgesDone.has(n.id))return '已完成 '+badgesDone.get(n.id)+' 次';
+  if(n.type==='pool'){
+    const pool=currentRun?.pools?.findLast(pool=>pool.nodeId===n.id);
+    if(pool?.status==='active')return '任务池运行中';
+  }
   if(n.type==='join')return n.joinMode==='any'?'收到一路即继续':'等各路结果到齐';
   if(n.type==='end')return n.finish==='first'?'收到合格结果即停止':'收集本次交付';
   return meta.action;
@@ -110,7 +114,7 @@ function renderStepList(){
   }).join('');
 }
 function progressView(){
-  const list=graph.nodes.filter(node=>isTaskNode(node)||node.type==='approval');
+  const list=graph.nodes.filter(node=>isTaskNode(node)||node.type==='approval'||node.type==='pool');
   return '<div class="progressList">'+list.map(n=>'<div class="'+(active.has(n.id)?'working':badgesDone.has(n.id)?'finished':'')+'">'+roleBadge(appearance(n))+'<b>'+esc(n.name)+'</b><small>'+ (waiting.has(n.id)?waitLabel(currentRun,n.id):active.has(n.id)?'处理中':badgesDone.has(n.id)?'已完成':'等待交接')+'</small></div>').join('')+'</div>';
 }
 function reportMarkup(value){
@@ -160,8 +164,9 @@ function renderRunner(){
     if($('#viewPausedNode'))$('#viewPausedNode').onclick=()=>editNode(find(paused.failedNode));
     if($('#showRunnerTask'))$('#showRunnerTask').onclick=()=>{sideTab='task';renderRunner()};
   }
-  if(currentRun&&(sideTab==='result'||currentRun.interactions?.some(request=>request.status==='open')))
-    body.prepend(...questionCards(currentRun),...approvalCards(currentRun),...consultationCards(currentRun));
+  if(currentRun&&(sideTab==='result'||currentRun.pools?.some(pool=>pool.status==='active')||
+    currentRun.interactions?.some(request=>request.status==='open')))
+    body.prepend(...questionCards(currentRun),...approvalCards(currentRun),...consultationCards(currentRun),...poolCards(currentRun));
   if(currentRun?.conflict)renderArtifactConflict(body,currentRun);
   if(sideTab==='result'&&currentRun?.release)renderPublishedArtifact(body,currentRun);
   if(sideTab==='result'&&currentRun){

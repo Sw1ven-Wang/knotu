@@ -3,6 +3,7 @@ import type { UsageLedger } from '../usage-ledger.js';
 import type { QuotaResume } from '../quota-resume.js';
 import type { CliSettings } from '../cli-settings.js';
 import type { AgentChannels } from '../agent-channels.js';
+import type { Pools } from './pool.js';
 import type { HumanRequests } from '../human-requests.js';
 import type { Artifacts } from '../artifacts.js';
 import type { Worktrees } from '../worktrees.js';
@@ -35,6 +36,7 @@ export interface EngineRuntime {
   readonly activeDiscussions:Set<string>;
   readonly artifactFlow:RunArtifacts;
   readonly artifacts:Artifacts;
+  readonly pool:Pools;
   readonly humanRequests:HumanRequests;
   readonly assertPermission:(node:AgentNode)=>void;
   readonly changed:(id:string)=>void;

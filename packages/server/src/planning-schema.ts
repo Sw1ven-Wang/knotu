@@ -31,6 +31,7 @@ const node={anyOf:[
   nodeType('agent',{cli,prompt:string,inputs:array(input),fields:array(field),delivery:enumeration('single','stream'),
     permission,workspace,allowAskUser:boolean,sessionPolicy:enumeration('fresh','run','persistent'),shareContext:enumeration('none','summary'),
     summaryLimit:integer,providerProfile:string,team,clearTeam:boolean}),
+  nodeType('pool',{worker:string,source:string,items:array(object({description:string},{taskId:string})),maxConcurrent:integer,maxRetries:integer}),
   nodeType('approval',{inputs:array(input),prompt:string}),
   nodeType('end',{requiredHumanApproval:string,deliver:{...string,description:'节点ID.字段名，例如 review.report'},finish:enumeration('first','all')}),
   nodeType('loop',{maxReworks:integer}),

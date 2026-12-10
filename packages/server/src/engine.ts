@@ -1,3 +1,4 @@
+import { Pools } from './engine/pool.js';
 import { adapters } from './adapters/index.js';
 import { EventLogStore } from './event-log.js';
 import { UsageLedger } from './usage-ledger.js';
@@ -42,6 +43,7 @@ import type { PlanningProcess } from './engine/turn-executor.js';
 export type { Publish } from './engine/runtime.js';
 
 export class Engine {
+  readonly pool:Pools;
   private readonly turn: TurnExecutor;
   private readonly discussionFlow: Discussions;
   private readonly channelFlow: Channels;
@@ -119,6 +121,7 @@ export class Engine {
       channels:this.channels,
       clis:this.clis,
       get closed(){return engine.closed;},
+      get pool(){return engine.pool;},
       get completion(){return engine.completion;},
       controlWork:this.controlWork,
       get crashing(){return engine.crashing;},
@@ -160,6 +163,7 @@ export class Engine {
       worktrees:this.worktrees,
       writesShared:this.writesShared.bind(this),
     };
+    this.pool=new Pools(runtime);
     this.turn=new TurnExecutor(runtime);
     this.discussionFlow=new Discussions(runtime);
     this.channelFlow=new Channels(runtime);
@@ -310,7 +314,7 @@ export class Engine {
         this.store.transaction(()=>{
           this.store.db.prepare("UPDATE dispatches SET status='interrupted',ended_at=? WHERE run_id=? AND status='waiting' AND NOT (wait_reason IS 'human' AND process_clean=1 AND cleanup_error IS NULL)").run(this.store.timestamp(),id);
           this.channelFlow.cancelChannels(id,false,true);
-          this.store.writeRun(id,this.store.restoreHumanWait(id,resume(state)),'paused',cleanup.reason);
+          this.store.writeRun(id,this.store.restoreHumanWait(id,this.store.restorePoolWait(id,resume(state))),'paused',cleanup.reason);
         });
         this.changed(id);
       }
@@ -332,6 +336,7 @@ export class Engine {
       if(!state.running.includes(pending.uid))continue;
       const node=getNode(graph,pending.id);
       if(node.type==='discussion'&&this.discussionFlow.advanceDiscussion(row,graph,state,pending,node))return true;
+      if(node.type==='pool'&&this.pool.advance(row,graph,state,pending))return true;
     }
     if(this.active.size<this.maxCli&&this.channelFlow.advanceChannels(row,graph,state))return true;
     if (token) {
@@ -339,15 +344,17 @@ export class Engine {
       return true;
     }
     const awaitingApproval=state.failure?new Set(this.humanRequests.openTokenIds(id)):null;
-    const unfinished=state.running.some(uid=>!awaitingApproval?.has(uid));
+    const poolBlock=this.pool.blocked(row,graph,state);
+    const unfinished=state.running.some(uid=>!awaitingApproval?.has(uid)&&!poolBlock.tokens.has(uid));
     if (unfinished || candidates.length || this.store.dispatches(id).some(item=>item.status==='running'||item.status==='waiting'&&(!state.failure||item.wait_reason!=='human'))) return false;
     const summary = summarize(graph, state);
     const failure=state.failure?.replace('可调整此节点的返工上限后继续。','可以结束运行并保留候选提交。');
-    const reason = failure ?? (blocked.size ? '请重试被中断的派发。' : summary.pending ? '已到执行上限，请调整上限' : null);
+    const reason = failure ?? (blocked.size||poolBlock.interrupted ? '请重试被中断的派发。' : summary.pending ? '已到执行上限，请调整上限' : null);
     this.store.transaction(() => {
       this.store.writeRun(id, state, reason ? 'paused' : 'done', reason);
       if (!reason) {
         this.store.cancelHumanRequests(id);
+        this.pool.cancel(id);
         this.artifactFlow.logFinished(id,state,graph);
       }
     });
@@ -386,6 +393,15 @@ export class Engine {
           this.humanRequests.openApproval(row,graph,reserved,token,node);
           this.store.writeRun(row.id,reserved,'running');
         });
+      }catch(error){
+        this.store.transaction(()=>this.completion.apply(row.id,graph,fail(graph,reserved,token.uid,message(error))));
+      }
+      this.changed(row.id);
+      return;
+    }
+    if(node.type==='pool'){
+      try{
+        this.store.transaction(()=>this.pool.activate(row,graph,reserved,token,node));
       }catch(error){
         this.store.transaction(()=>this.completion.apply(row.id,graph,fail(graph,reserved,token.uid,message(error))));
       }

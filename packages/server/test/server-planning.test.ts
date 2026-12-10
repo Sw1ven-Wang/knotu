@@ -457,3 +457,25 @@ test('round-trips an ask-only target and its independent consultation grant thro
   expect(graph.channels).toEqual(draft.draft?.channels);
   expect(graph.edges.some((edge:{to:string})=>edge.to==='consultant')).toBe(false);
 },12000);
+
+test('confirms a pool using the approved static worker and persists the template without graph edges',async()=>{
+  const {workflow,url,session}=await begin();
+  const stated=await say(url,session,'pool-intent','只读处理清单');
+  await accept(url,stated,'pool-outline');
+  const draft=await finished(url,'pool-outline');
+  expect(draft.draft?.nodes).toEqual(expect.arrayContaining([
+    expect.objectContaining({type:'pool',worker:'worker',items:[{description:'只读检查'}],maxConcurrent:2,maxRetries:1}),
+  ]));
+  await api(url+'/confirm-structure','POST',structure(draft));
+  const {graph}=await api(workflow);
+  expect(graph.edges.some((edge:{to:string;from:string})=>edge.to==='worker'||edge.from==='worker')).toBe(false);
+  expect(graph.nodes).toEqual(draft.draft?.nodes);
+},12000);
+
+test('rejects pool dispatch through a static role absent from the confirmed intent',async()=>{
+  const {url,session}=await begin();
+  const stated=await say(url,session,'pool-intent','只读处理清单');
+  await accept(url,stated,'pool-outline-unapproved');
+  const failed=await finished(url,'pool-outline-unapproved','failed');
+  expect(failed.turns.at(-1)?.error).toContain('已确认的只读工人');
+},12000);

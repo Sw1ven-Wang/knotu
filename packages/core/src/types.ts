@@ -32,7 +32,8 @@ export type DiscussionNode = NodeBase & {
   maxRounds: number; endWhen: 'consensus' | 'moderator' | 'maxRounds'; keepRecentRounds?: number;
 };
 export type ApprovalNode = NodeBase & {type:'approval'; inputs?:Input[]};
-export type Node = AgentNode | ControlNode | DiscussionNode | ApprovalNode;
+export type PoolNode = NodeBase & {type:'pool';worker:string;items?:Data[];source?:string;maxConcurrent:number;maxRetries:number};
+export type Node = AgentNode | ControlNode | DiscussionNode | ApprovalNode | PoolNode;
 export type Channel = { id: string; from: string; to: string; kinds: ('delegate' | 'message' | 'ask')[]; maxCalls: number };
 export type Phase = 'first' | 'rework';
 export type Condition = {

@@ -3,8 +3,9 @@ const cliTools={
   antigravity:{title:'Antigravity CLI',command:'agy',logo:'antigravity-color',color:'lilac',docs:'https://antigravity.google/docs/cli/tutorial/'},
   claude:{title:'Claude Code',command:'claude',logo:'claude-color',color:'peach',docs:'https://code.claude.com/docs/en/quickstart'}
 };
-const codingExamples=['code-audit','code-review','human-approval','discussion','dynamic-read'];
+const codingExamples=['code-audit','code-review','human-approval','read-only-pool','discussion','dynamic-read'];
 const cliStarters={
+  'read-only-pool':{title:'只读批处理 → 按失败数分支',description:'分配各项只读检查，按输入顺序汇总，并按失败数交付。',icon:'layers',color:'lilac'},
   'agent-consultation':{title:'只读审查与 Agent 咨询',description:'提出具体问题，独立咨询 Agent 回答后继续汇总。',icon:'circle-help',color:'lilac'},
   'clarify-audit':{title:'确认范围后只读审查',description:'Agent 向你确认审查范围，收到回答后继续原会话。',icon:'circle-help',color:'lilac'},
   'code-audit':{title:'只读代码审查',description:'梳理项目结构，交付带文件路径的审查报告。',icon:'file-text',color:'mint'},

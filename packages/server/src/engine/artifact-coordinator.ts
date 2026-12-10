@@ -148,7 +148,8 @@ export class RunArtifacts {
             this.ctx.store.transaction(()=>{
               this.ctx.store.db.prepare('INSERT INTO artifact_conflicts(run_id,token_id,path,payload) VALUES(?,?,?,?) ON CONFLICT(run_id) DO UPDATE SET payload=excluded.payload')
                 .run(row.id,token.uid,path,JSON.stringify(files));
-              this.ctx.store.writeRun(row.id,this.ctx.store.restoreHumanWait(row.id,resume(this.ctx.store.state(this.ctx.store.run(row.id)))),'paused','产物合并冲突，请解决后继续。');
+              this.ctx.store.writeRun(row.id,this.ctx.store.restoreHumanWait(row.id,this.ctx.store.restorePoolWait(row.id,
+                resume(this.ctx.store.state(this.ctx.store.run(row.id))))),'paused','产物合并冲突，请解决后继续。');
             });
             this.ctx.changed(row.id);
             return;

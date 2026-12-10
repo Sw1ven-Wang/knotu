@@ -9,19 +9,30 @@ import type { EngineRuntime } from './runtime.js';
 export class RunView {
   constructor(private readonly ctx: Pick<EngineRuntime,
     | 'artifactFlow' | 'artifacts' | 'meetings' | 'quota' | 'recovery' | 'runGraph' | 'runner'
-    | 'humanRequests' | 'staticIsolation' | 'store' | 'supervisors' | 'usage' | 'waitingShared'
+    | 'pool' | 'humanRequests' | 'staticIsolation' | 'store' | 'supervisors' | 'usage' | 'waitingShared'
   >) {}
 
-  private runNodeProgress(row: RunRow, dispatches = this.ctx.store.dispatches(row.id), interactions = this.ctx.humanRequests.view(row.id)) {
+  private runNodeProgress(row: RunRow, dispatches = this.ctx.store.dispatches(row.id), interactions = this.ctx.humanRequests.view(row.id), pools=this.ctx.pool.view(row.id)) {
     const consultationDispatches=new Set(this.ctx.store.db.prepare("SELECT child_dispatch_id FROM delegations WHERE run_id=? AND mode='ask'")
       .all(row.id).map(item=>item.child_dispatch_id));
     const latest = new Map<string,DispatchRow>();
-    for (const dispatch of dispatches) if(dispatch.turn_kind!=='takeover'&&!consultationDispatches.has(dispatch.id))
+    for (const dispatch of dispatches) if(dispatch.turn_kind!=='takeover'&&dispatch.turn_kind!=='pool_item'&&!consultationDispatches.has(dispatch.id))
       latest.set(dispatch.node_key,dispatch);
     const recorded=this.ctx.store.db.prepare('SELECT last_summary,last_summary_seq FROM dispatches WHERE id=?');
     const eventFor = this.ctx.store.db.prepare(`SELECT seq,payload_json FROM events WHERE dispatch_id=?
       AND kind IN ('message','tool_call','command','error') ORDER BY seq DESC LIMIT 1`);
-    return this.ctx.store.version(row.workflow_version_id).nodes.filter(node => node.type === 'agent' || node.type === 'discussion'||node.type==='approval').map(node => {
+    const graph=this.ctx.store.version(row.workflow_version_id);
+    const workers=new Set(graph.nodes.flatMap(node=>node.type==='pool'?[node.worker]:[]));
+    const templateOnly=(id:string)=>workers.has(id)&&!graph.edges.some(edge=>edge.from===id||edge.to===id)&&
+      !graph.channels?.some(channel=>channel.from===id||channel.to===id);
+    return graph.nodes.filter(node => (node.type==='agent'&&!templateOnly(node.id))||
+      node.type==='discussion'||node.type==='approval'||node.type==='pool').map(node => {
+      if(node.type==='pool'){
+        const pool=pools.findLast(item=>item.nodeId===node.id);
+        const finished=pool?.items.filter(item=>['done','failed','refused','cancelled'].includes(item.status)).length;
+        return {id:node.id,name:node.name,status:pool?.status==='active'?row.status:pool?.status,
+          summary:pool?finished+' / '+pool.items.length+' 项已处理':'',seq:0};
+      }
       if(node.type==='approval'){
         const request=interactions.find(item=>item.kind==='approval'&&item.nodeId===node.id);
         return {id:node.id,name:node.name,status:request?.status==='open'?'waiting':request?.status==='resolved'?'done':request?.status,
@@ -57,6 +68,7 @@ export class RunView {
     });
     const openRequests=interactions.filter(request=>request.status==='open');
     const graph=this.ctx.store.version(row.workflow_version_id);
+    const pools=this.ctx.pool.view(id);
     const blockedSteps=new Map<string,'serial'|'merge'>();
     if(row.status==='running'&&openRequests.length){
       const reservations=new Set(state.running);
@@ -75,7 +87,7 @@ export class RunView {
     return { id, terminatedAt:row.terminated_at??null, reworkExhausted:this.reworkExhausted(row), reviewRejected:row.status==='done'&&Boolean(row.reason?.startsWith('返工已达到上限')), workflowId: row.workflow_id, versionId: row.workflow_version_id, versionNumber:this.ctx.store.versionNumber(row.workflow_id,row.workflow_version_id), status: row.status,
       autoResumeAt:row.status==='paused'?this.ctx.quota.view(id):null, manualReplay:row.status==='paused'&&Boolean(row.manual_replay), quotaPaused:row.status==='paused'&&!row.manual_replay&&classifyFailure(row.reason??'')==='quota_exhausted',
       projectConfigWarning:this.ctx.store.db.prepare("SELECT json_extract(payload_json,'$.output') AS output FROM orchestration_log WHERE run_id=? AND json_extract(payload_json,'$.title')='项目配置警告' ORDER BY id DESC LIMIT 1").get(id)?.output,
-      nodeProgress:this.runNodeProgress(row,dispatches,interactions),
+      nodeProgress:this.runNodeProgress(row,dispatches,interactions,pools),
       teams:this.ctx.supervisors.view(id),usage:this.ctx.usage.view({runId:id}),
       members:this.ctx.supervisors.members(id),
       meetings:this.ctx.meetings.view(id),
@@ -86,7 +98,8 @@ export class RunView {
       rejectedReview:this.ctx.store.db.prepare(`SELECT json_extract(payload_json,'$.output') AS output FROM orchestration_log
         WHERE run_id=? AND kind='record' AND json_extract(payload_json,'$.title')='审核驳回' ORDER BY id DESC LIMIT 1`).get(id)?.output,
       outputs: state.outputs, missing: summarize(graph,state).missing,
-      active: dispatches.filter(dispatch => dispatch.status === 'running' && dispatch.turn_kind !== 'takeover').map(dispatch => dispatch.node_key),
+      active: [...dispatches.filter(dispatch => dispatch.status === 'running' && dispatch.turn_kind !== 'takeover'&&dispatch.turn_kind!=='pool_item').map(dispatch => dispatch.node_key),
+        ...pools.filter(pool=>pool.items.some(item=>item.status==='running')).map(pool=>pool.nodeId)],
       waiting:Object.keys(waitReasons),interactions,waitReasons,
       consultations:this.ctx.store.db.prepare(`SELECT a.id,a.from_node,a.to_node,a.status,a.child_dispatch_id,d.session_id,
         json_extract(a.task_json,'$.question') AS question,a.result_json FROM delegations a
@@ -95,9 +108,10 @@ export class RunView {
           id:item.id,from:item.from_node,to:item.to_node,status:item.status,dispatchId:item.child_dispatch_id,
           sessionId:item.session_id,question:item.question,result:item.result_json?JSON.parse(String(item.result_json)):null,
         })),
+      pools,
       discussions:this.ctx.store.db.prepare('SELECT id,node_key,status,transcript_json,summary FROM discussions WHERE run_id=? ORDER BY rowid').all(id)
         .map(item=>({id:item.id,nodeId:item.node_key,status:item.status,state:JSON.parse(String(item.transcript_json)) as DiscussionState})),
-      interrupted: dispatches.filter(dispatch => dispatch.status === 'interrupted' && (dispatch.turn_kind === 'workflow'||dispatch.turn_kind==='discussion'&&!dispatch.team_id)), records: this.ctx.store.logs(id) };
+      interrupted: dispatches.filter(dispatch => dispatch.status === 'interrupted' && (dispatch.turn_kind === 'workflow'||dispatch.turn_kind==='pool_item'||dispatch.turn_kind==='discussion'&&!dispatch.team_id)), records: this.ctx.store.logs(id) };
   }
 
   reworkExhausted(row:RunRow){

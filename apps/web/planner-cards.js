@@ -287,6 +287,25 @@ function consultationCards(run){
   return card;
  });
 }
+function poolCards(run){
+ const labels={queued:'排队',running:'执行中',done:'成功',failed:'失败',refused:'拒绝',
+  interrupted:'待重试',quota:'等待额度',cancelled:'已取消'};
+ return (run.pools??[]).map(pool=>{
+  const title=find(pool.nodeId)?.name??'只读任务池';
+  const success=pool.items.filter(item=>item.status==='done').length;
+  const failures=pool.items.filter(item=>item.status==='failed'||item.status==='refused').length;
+  const working=pool.items.filter(item=>item.status==='running').length;
+  const totals=pool.status==='active'?'处理中 '+working+' / '+pool.maxConcurrent:
+   pool.status==='cancelled'?'已取消':'已汇总';
+  return planCard(esc(title),'layers','<p class="runReason">'+esc(totals+' · 共 '+pool.items.length+' 项 · 成功 '+success+' · 失败或拒绝 '+failures)+'</p>'+
+   '<ol class="planRunNodes">'+pool.items.map(item=>{
+    const name=item.label??item.taskId??'池项 '+(item.index+1);
+    const detail=item.error??(item.output?Object.values(item.output).map(value=>typeof value==='string'?value:JSON.stringify(value)).join(' · '):'');
+    return '<li><div><b>'+esc(name)+'</b><span class="runBadge '+esc(item.status)+'">'+esc(labels[item.status])+
+     '</span></div><small>'+esc('尝试 '+item.attempts+' 次'+(detail?' · '+detail:''))+'</small></li>';
+   }).join('')+'</ol>','poolCard');
+ });
+}
 function runCard(run){
  const details=run.waitingSharedWorkspace?'等待共享工作区':run.reason||
   (run.waiting?.length?(waitLabel(run)):run.status==='done'?'已完成 '+run.count+' 步':'');
@@ -303,7 +322,7 @@ function runCard(run){
   (run.release?'<p class="planSha">已审核产物 <code>'+esc(run.release.sha.slice(0,12))+'</code></p>':''),'planRunCard');
  if(run.projectConfigWarning){const warning=document.createElement('p');warning.textContent=run.projectConfigWarning;card.append(warning)}
  const scheduled=autoResumeCard(run);
- card.append(...questionCards(run),...approvalCards(run),...consultationCards(run));
+ card.append(...questionCards(run),...approvalCards(run),...consultationCards(run),...poolCards(run));
  if(run.usage)card.append(usageCard(run.usage));
  if(scheduled)card.append(scheduled);
  for(const meeting of run.meetings??[])card.append(teamMeetingCard(run,meeting));
