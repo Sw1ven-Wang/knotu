@@ -19,7 +19,7 @@ export function openTurnTools(ctx:ToolServices,options:{
   graph?:Graph; row?:RunRow; signal:AbortSignal; providerSecret?:string; discussion?:DiscussionPhase;
   teamDiscussion:boolean; member:boolean; writableMember:boolean; hop:number; delegationId?:string;
   emit:(seq:number,event:WeaveEvent)=>void;
-  markSideEffects:()=>void;
+  markSideEffects:(persist:boolean)=>void;
   observeDiscussion:(error:string,answer:Data)=>void;
 }){
   const {directory,offers,dispatch,node,body,graph,row,signal,providerSecret,discussion,teamDiscussion,
@@ -32,7 +32,7 @@ export function openTurnTools(ctx:ToolServices,options:{
     const serialized=JSON.stringify(clean);
     emit(ctx.sessions.sequence(dispatch.id)+1,{kind:'tool_call',name,
       input:Buffer.byteLength(serialized)<=16384?clean as Json:serialized.slice(0,4000)+'…'});
-    markSideEffects();
+    markSideEffects(name==='weave_merge_artifacts');
     let result: Data;
     if(discussion){
       const error=discussionIssue(discussion,clean,teamDiscussion);
@@ -67,6 +67,9 @@ export function openTurnTools(ctx:ToolServices,options:{
         submission.fields={...submission.fields,artifact:null};
       result=issue?{error:issue}:submit(ctx.store,dispatch,node,body,submission);
     }
+    // Rejected operations and submission validation can still receive reminders.
+    if(!discussion&&!result.error&&['weave_spawn','weave_convene','weave_dismiss','weave_delegate','weave_send'].includes(name))
+      markSideEffects(true);
     emit(ctx.sessions.sequence(dispatch.id)+1,{kind:'tool_result',id:name,output:result});
     return result;
   },process:()=>{

@@ -1,5 +1,5 @@
 import { HttpError, Store } from './store.js';
-import type { TurnFailure } from './turn-failure.js';
+import { manualReplayNotice, type TurnFailure } from './turn-failure.js';
 
 type Schedule = {at:number|null;probes:number;cancelled:number};
 const maxDelay=2**31-1;
@@ -21,11 +21,11 @@ export class QuotaResume {
 
   recover(){
     for(const row of this.store.db.prepare(`SELECT t.run_id,t.at FROM run_auto_resume t JOIN runs r ON r.id=t.run_id
-      WHERE r.status='paused' AND t.at IS NOT NULL`).all())this.arm(String(row.run_id),Number(row.at));
+      WHERE r.status='paused' AND r.manual_replay=0 AND t.at IS NOT NULL`).all())this.arm(String(row.run_id),Number(row.at));
   }
 
   failure(id:string,error:TurnFailure,safe:boolean){
-    if(!safe||error.afterSideEffects)return;
+    if(!safe||error.afterSideEffects||this.store.run(id).manual_replay)return;
     const previous=this.get(id);
     if(previous?.cancelled)return;
     const count=previous?.probes??0;
@@ -35,7 +35,9 @@ export class QuotaResume {
   }
 
   set(id:string,value:unknown){
-    if(this.store.run(id).status!=='paused')throw new HttpError(409,'只有暂停的运行可以设定自动继续。');
+    const run=this.store.run(id);
+    if(run.status!=='paused')throw new HttpError(409,'只有暂停的运行可以设定自动继续。');
+    if(value!==null&&run.manual_replay)throw new HttpError(409,manualReplayNotice);
     if(value===null){
       this.cancel(id);
     }else{

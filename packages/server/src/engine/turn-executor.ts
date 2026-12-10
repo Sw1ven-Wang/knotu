@@ -3,7 +3,7 @@ import { setImmediate as yieldIO } from 'node:timers/promises';
 import { latestSubmission, submit } from '../agent-tools.js';
 import { git, head } from '../worktrees.js';
 import { setTimeout as delay } from 'node:timers/promises';
-import { classifyFailure, retryDelay, TurnFailure } from '../turn-failure.js';
+import { classifyFailure, manualReplayNotice, retryDelay, TurnFailure } from '../turn-failure.js';
 import { randomUUID } from 'node:crypto';
 import { agentOutput, gitDeliveryProducers, schema } from '@weave/core';
 import type { AgentNode, AgentRequest, Cli, Data } from '@weave/core';
@@ -124,7 +124,16 @@ export class TurnExecutor {
     const teamAttempt=dispatch&&this.ctx.supervisors.beginAttempt(dispatch,cycle);
     const budgetSignal=teamAttempt?AbortSignal.timeout(Math.max(1,teamAttempt.remainingMs)):undefined;
     const turnSignal=budgetSignal?AbortSignal.any([signal,budgetSignal]):signal;
-    let leaseOpen=Boolean(teamAttempt), sideEffects=false, fallbackVerified=false;
+    let leaseOpen=Boolean(teamAttempt), fallbackVerified=false;
+    let durableEffects=Boolean(dispatch&&this.ctx.store.dispatch(dispatch.id)?.side_effects);
+    let sideEffects=durableEffects;
+    const markSideEffects=(persist=true)=>{
+      if(persist&&!durableEffects&&dispatch&&node&&node.permission!=='read-only'){
+        this.ctx.store.recordDispatchSideEffects(dispatch.id);
+        durableEffects=true;
+      }
+      sideEffects=true;
+    };
     const releaseLease=()=>{
       if(leaseOpen&&teamAttempt&&!this.ctx.crashing)this.ctx.supervisors.endAttemptLease(teamAttempt);
       leaseOpen=false;
@@ -146,7 +155,7 @@ export class TurnExecutor {
           directory,offers,dispatch,node,body,graph,row,signal:turnSignal,providerSecret:profile?.secret,
           discussion,teamDiscussion,member:Boolean(member),writableMember,hop,delegationId:delegated?.id,
           emit:(seq,event)=>this.emitTurnEvent(dispatch,seq,event),
-          markSideEffects:()=>{sideEffects=true;},
+          markSideEffects,
           observeDiscussion:(error,answer)=>{
             discussionError=error;
             if(!error)discussionAnswer=answer;
@@ -223,10 +232,10 @@ export class TurnExecutor {
         const actionable=event.kind==='command'||event.kind==='file_change'||event.kind==='tool_call';
         if(node&&node.permission!=='read-only'){
           const observableSafe=event.kind==='session'||event.kind==='usage'||event.kind==='message'||
-            event.kind==='reasoning'||event.kind==='turn_end'||event.kind==='error'||
+            event.kind==='reasoning'||event.kind==='turn_end'||event.kind==='error'||event.kind==='result'||
             event.kind==='stderr'&&classifyFailure(event.text)!=='other';
-          if(!observableSafe)sideEffects=true;
-        }else if(freeText!==undefined&&actionable)sideEffects=true;
+          if(!observableSafe)markSideEffects(event.kind!=='stderr');
+        }else if(freeText!==undefined&&actionable)markSideEffects();
         if(event.kind==='session')nativeSession=event.cliSessionId;
         if(event.kind==='usage'){
           event=this.ctx.usage.record({id:usageId+':'+usageIndex++,cli,
@@ -399,7 +408,7 @@ export class TurnExecutor {
             try{return await this.executeWithBackoff(node.cli,{...body,taskSections:prompt===body.task?taskSections:
               [...taskSections,{kind:'system',text:prompt.slice(body.task.length)}]},signal,{dispatch,node,cycle});}
             catch(error){
-              if(!(error instanceof MissingSubmission)||retry>=2||signal.aborted||
+              if(!(error instanceof MissingSubmission)||retry>=2||signal.aborted||this.ctx.store.dispatch(dispatch.id)?.side_effects||
                 !this.ctx.sessions.get(dispatch.session_id!).cli_session_id)throw error;
               prompt=body.task+'\n\n提交提醒 '+(retry+1)+'/2：'+error.message;
               this.ctx.store.log(dispatch.run_id,[{title:'提交提醒',nodeId:node.id,output:error.message}]);
@@ -411,31 +420,40 @@ export class TurnExecutor {
         catch (error) {
           const reason=message(error);
           if (!this.ctx.closed) this.emitTurnEvent(dispatch,this.ctx.sessions.sequence(dispatch.id)+1,{kind:'error',text:reason});
-          if (!existing || signal.aborted || node.resumeFailure !== 'fresh' ||
+          if (!existing || signal.aborted || this.ctx.store.dispatch(dispatch.id)?.side_effects || node.resumeFailure !== 'fresh' ||
             !/session.*not found|no conversation found|thread.*not found|no session found|找不到.*会话/i.test(reason)) throw error;
           this.ctx.sessions.updateCliId(dispatch.session_id!,null);
           output = await runTurn();
         }
         result = { output, ...(node.shareContext==='summary'?{contextSummary:latestSubmission(this.ctx.store,dispatch.id).summary}:{}) };
       } catch (error) {
+        const persistedEffects=Boolean(this.ctx.store.dispatch(dispatch.id)?.side_effects);
         if(error instanceof TeamBudgetPauseError){
-          if(!this.ctx.closed)this.ctx.lifecycle.pause(dispatch.run_id,error.message);
+          if(!this.ctx.closed)this.ctx.lifecycle.pause(dispatch.run_id,error.message+(persistedEffects?' '+manualReplayNotice:''));
           return;
         }
         if(!this.ctx.closed&&this.ctx.store.dispatch(dispatch.id)?.status==='running'&&
-          (error instanceof WaitingForDelegation||this.ctx.channelFlow.waitingForTeam(dispatch))){
+          (error instanceof WaitingForDelegation||!persistedEffects&&this.ctx.channelFlow.waitingForTeam(dispatch))){
           this.ctx.store.db.prepare("UPDATE dispatches SET status='waiting' WHERE id=?").run(dispatch.id);
           this.ctx.dispatchEvent(dispatch,'waiting');
           this.ctx.changed(dispatch.run_id);
           return;
         }
-        if(error instanceof TurnFailure&&error.kind==='quota_exhausted'){
+        if(error instanceof TurnFailure&&error.kind==='quota_exhausted'&&!persistedEffects){
           if(dispatch.turn_kind==='delegate'){this.ctx.channelFlow.pauseAuxQuota(dispatch,error);return;}
           quotaError=error;
         }
-        const hasEffects=error instanceof TurnFailure&&error.afterSideEffects&&
+        const hasEffects=persistedEffects||error instanceof TurnFailure&&error.afterSideEffects&&
           (error.kind==='quota_exhausted'||error.kind==='rate_limit');
-        result = { error: message(error)+(hasEffects?' 本回合已有副作用，请检查现场后手动继续。':'') };
+        result = { error: message(error)+(hasEffects?' '+manualReplayNotice:'') };
+        if(persistedEffects){
+          if(this.ctx.closed||this.ctx.store.dispatch(dispatch.id)?.status!=='running')return;
+          this.ctx.store.requireManualReplay(dispatch.run_id);
+          this.ctx.quota.cancel(dispatch.run_id);
+          if(dispatch.turn_kind==='workflow')this.ctx.completion.complete(dispatch.id,result);
+          this.ctx.lifecycle.pause(dispatch.run_id,result.error);
+          return;
+        }
       }
       if(dispatch.turn_kind==='workflow'){
         const safe=this.ctx.store.dispatches(dispatch.run_id).every(item=>item.id===dispatch.id||

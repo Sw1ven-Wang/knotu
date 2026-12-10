@@ -88,6 +88,22 @@ if(failOnce&&(failOnce[1]!=='free-retry-once'||free)&&(failOnce[1]!=='discussion
   process.exit(7);
  }catch(error){if(error.code!=='EEXIST')throw error;}
 }
+if(prompt.includes('[write-before-reminder]')){
+ if(prompt.includes('提交提醒')){
+  console.error('HTTP 429 insufficient_quota; Retry-After: 1');
+  process.exit(7);
+ }
+ await mkdir(dirname(path),{recursive:true});
+ await writeFile(path,JSON.stringify(history));
+ appendFileSync('effect.txt','written once\n');
+ const event={
+  codex:{type:'item.completed',item:{type:'file_change',changes:[]}},
+  claude:{type:'assistant',message:{content:[{type:'tool_use',name:'Write',input:{file_path:'effect.txt'}}]}},
+  antigravity:{event:'step_update',step_update:{step_type:'FILE_EDIT'}},
+ };
+ console.log(JSON.stringify(event[format]));
+ process.exit(0);
+}
 if(prompt.includes('[quota-always]')){
  console.error('HTTP 429 insufficient_quota');
  process.exit(7);

@@ -3,6 +3,7 @@ import { git } from '../worktrees.js';
 import { randomUUID } from 'node:crypto';
 import { ancestors, artifactDeliverySources, commit, fail, getNode, resume, schema, summarize } from '@weave/core';
 import type { ControlNode, Data, Graph, Json, RunState, Token, Transition } from '@weave/core';
+import { manualReplayNotice } from '../turn-failure.js';
 import { HttpError } from '../store.js';
 import type { DispatchRow, RunRow } from '../store.js';
 import type { EngineRuntime } from './runtime.js';
@@ -11,7 +12,7 @@ import { message } from './runtime.js';
 export class RunArtifacts {
   constructor(private readonly ctx: Pick<EngineRuntime,
     | 'active' | 'artifacts' | 'assertPermission' | 'changed' | 'channelFlow' | 'closed' | 'completion'
-    | 'dispatchEvent' | 'maintenance' | 'maxCli' | 'planning' | 'publish' | 'recovery' | 'runGraph'
+    | 'dispatchEvent' | 'maintenance' | 'maxCli' | 'planning' | 'publish' | 'quota' | 'recovery' | 'runGraph'
     | 'runView' | 'schedule' | 'sessions' | 'sharedBusy' | 'sharedWriter' | 'store' | 'track' | 'turn'
     | 'workspace' | 'worktrees'
   >) {}
@@ -103,7 +104,15 @@ export class RunArtifacts {
         if((await this.refreshConflict(id))?.files.length)status='failed';
       }catch(error){
         status='failed';
-        if(!this.ctx.closed)this.ctx.turn.emitTurnEvent(dispatch,this.ctx.sessions.sequence(dispatchId)+1,{kind:'error',text:message(error)});
+        if(!this.ctx.closed){
+          const effects=this.ctx.store.dispatch(dispatchId)?.side_effects;
+          if(effects){
+            this.ctx.store.requireManualReplay(id);
+            this.ctx.quota.cancel(id);
+          }
+          this.ctx.turn.emitTurnEvent(dispatch,this.ctx.sessions.sequence(dispatchId)+1,
+            {kind:'error',text:message(error)+(effects?' '+manualReplayNotice:'')});
+        }
       }
       if(this.ctx.closed)return;
       this.ctx.store.db.prepare("UPDATE dispatches SET status=?,ended_at=? WHERE id=?").run(status,this.ctx.store.timestamp(),dispatchId);

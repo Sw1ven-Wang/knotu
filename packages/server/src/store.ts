@@ -9,11 +9,12 @@ import type { Graph, RunLog, RunState } from '@weave/core';
 import { redactObservability } from './cli-environment.js';
 
 export type RunStatus = 'running' | 'paused' | 'done';
-export type RunRow = { id: string; workflow_id: string; workflow_version_id: string; status: RunStatus; state_json: string; reason: string | null; revision: number; base_sha?:string|null; workspace_defaults?:number };
+export type RunRow = { id: string; workflow_id: string; workflow_version_id: string; status: RunStatus; state_json: string; reason: string | null; revision: number; base_sha?:string|null; workspace_defaults?:number; manual_replay?:number };
 export type DispatchRow = {
   id: string; run_id: string; token_id: string; node_key: string; attempt: number; session_id: string | null; turn_kind: 'workflow' | 'takeover' | 'delegate' | 'message' | 'discussion';
   process_json: string | null; process_clean: number; cleanup_error: string | null;
   team_id?: string | null; team_mail_id?: string | null;
+  side_effects?:number;
   status: 'running' | 'waiting' | 'interrupted' | 'retrying' | 'retried' | 'cancelled' | 'done' | 'failed';
 };
 type WorkflowRow = { id: string; name: string; pinned: number; version_id: string; graph_json: string };
@@ -71,7 +72,7 @@ export class Store {
     try {
       this.db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
       const version = Number(this.db.prepare('PRAGMA user_version').get()?.user_version);
-      if (version > 23) throw Error('此工作区数据库需要更新版本的 Weave。');
+      if (version > 24) throw Error('此工作区数据库需要更新版本的 Weave。');
       if (version === 0) this.db.exec('PRAGMA auto_vacuum=INCREMENTAL');
       if (version === 0) this.transaction(() => this.db.exec(
         'CREATE TABLE workflows (id TEXT PRIMARY KEY, name TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);' +
@@ -279,6 +280,9 @@ export class Store {
         CREATE INDEX turn_usage_workflow ON turn_usage(workflow_id);
         PRAGMA user_version=23;
       `));
+      if(version<24)this.transaction(()=>this.db.exec(
+        "ALTER TABLE dispatches ADD COLUMN side_effects INTEGER NOT NULL DEFAULT 0; ALTER TABLE runs ADD COLUMN manual_replay INTEGER NOT NULL DEFAULT 0; PRAGMA user_version=24;"
+      ));
     } catch (error) { this.db.close(); throw error; }
   }
   transaction<T>(fn: () => T): T {
@@ -417,6 +421,12 @@ export class Store {
       this.db.exec('DELETE FROM security_events WHERE id IN (SELECT id FROM security_events ORDER BY id DESC LIMIT -1 OFFSET 1000)');
     });
   }
+  requireManualReplay(id:string){
+    this.db.prepare('UPDATE runs SET manual_replay=1 WHERE id=?').run(id);
+  }
+  recordDispatchSideEffects(id:string){
+    this.db.prepare('UPDATE dispatches SET side_effects=1 WHERE id=? AND side_effects=0').run(id);
+  }
   recordProcess(id: string, identity: unknown) {
     const updated = this.db.prepare("UPDATE dispatches SET process_json=?,process_clean=0 WHERE id=? AND status='running'").run(JSON.stringify(identity), id);
     if (!updated.changes) throw Error('CLI 派发已取消。');
@@ -436,6 +446,9 @@ export class Store {
         FROM events e JOIN dispatches d ON d.id=e.dispatch_id JOIN team_activations a ON a.id=d.team_id
         WHERE a.run_id=l.run_id AND a.owner_node=l.owner_node AND d.status IN ('running','waiting','retrying')
       ),active_since)-active_since)),active_count=0,active_since=NULL WHERE active_count>0;`);
+      this.db.exec(`UPDATE runs SET manual_replay=1 WHERE status<>'done' AND EXISTS(
+        SELECT 1 FROM dispatches d WHERE d.run_id=runs.id AND d.side_effects=1 AND d.status IN ('running','waiting','retrying')
+      );`);
       const quotaPaused="run_id IN (SELECT id FROM runs WHERE status='paused' AND reason LIKE '额度等待 · %')";
       this.db.prepare("UPDATE dispatches SET status='interrupted',ended_at=? WHERE status IN ('running','waiting','retrying') AND NOT (status='waiting' AND "+quotaPaused+")").run(now);
       this.db.exec(`UPDATE delegations SET status='cancelled',team_reserved=0 WHERE team_id IS NULL AND status IN ('queued','running') AND NOT (${quotaPaused});

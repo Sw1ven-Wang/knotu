@@ -1,4 +1,4 @@
-import { TurnFailure } from '../turn-failure.js';
+import { manualReplayNotice, TurnFailure } from '../turn-failure.js';
 import { randomUUID } from 'node:crypto';
 import { commit, fail, getNode, prepare } from '@weave/core';
 import type { AgentNode, Data, DiscussionNode, Graph, Json, RunState, Token } from '@weave/core';
@@ -15,7 +15,7 @@ type DiscussionTurnResult =
   | {outcome:'spoke';speech:Data}
   | {outcome:'abstained';explicit:boolean;error?:string}
   | {outcome:'withdrawn'|'cancelled'}
-  | {outcome:'budget_paused'|'hard_failure';error:string}
+  | {outcome:'budget_paused'|'manual_paused'|'hard_failure';error:string}
   | {outcome:'quota_paused';failure:TurnFailure};
 
 export class Discussions {
@@ -96,7 +96,7 @@ export class Discussions {
       });
       if(result.outcome==='quota_paused'){this.ctx.channelFlow.pauseAuxQuota(dispatch,result.failure);return;}
       if(result.outcome==='cancelled')return;
-      if(result.outcome==='budget_paused'){this.ctx.lifecycle.pause(row.id,result.error);return}
+      if(result.outcome==='budget_paused'||result.outcome==='manual_paused'){this.ctx.lifecycle.pause(row.id,result.error);return}
       const output=result.outcome==='spoke'?result.speech:undefined;
       const error='error' in result?result.error??'':'';
       if(result.outcome==='hard_failure'){
@@ -179,7 +179,7 @@ export class Discussions {
       });
       if(result.outcome==='quota_paused'){this.ctx.channelFlow.pauseAuxQuota(dispatch,result.failure);return;}
       if(result.outcome==='cancelled')return;
-      if(result.outcome==='budget_paused'){this.ctx.lifecycle.pause(row.id,result.error);return}
+      if(result.outcome==='budget_paused'||result.outcome==='manual_paused'){this.ctx.lifecycle.pause(row.id,result.error);return}
       if(result.outcome==='hard_failure'){
         this.ctx.store.transaction(()=>{
           this.ctx.store.db.prepare("UPDATE dispatches SET status='failed',ended_at=? WHERE id=?").run(this.ctx.store.timestamp(),dispatch.id);
@@ -228,6 +228,7 @@ export class Discussions {
       }catch(cause){
         if(cancelled())return {outcome:'cancelled'};
         const error=message(cause);
+        if(this.ctx.store.dispatch(dispatch.id)?.side_effects)return {outcome:'manual_paused',error:error+' '+manualReplayNotice};
         if(cause instanceof TeamBudgetPauseError)return {outcome:'budget_paused',error};
         if(cause instanceof TurnFailure&&cause.kind==='quota_exhausted')return {outcome:'quota_paused',failure:cause};
         if(!(cause instanceof MissingSubmission)){

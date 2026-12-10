@@ -114,7 +114,8 @@ function resumeRun(teamBudget){
  if(run.cleanup?.length){confirmRunCleanup();return}
  const interrupted=run.interrupted.find(item=>!item.cleanup_error)||run.interrupted[0];
  if(interrupted?.cleanup_error){report(interrupted.cleanup_error);return}
- if(interrupted&&!confirm('重试中断的 CLI 步骤会重新执行该任务。继续吗？'))return;
+ if(run.manualReplay&&!confirm('此运行已有写入或其他副作用。确认检查现场后再执行任务？'))return;
+ if(interrupted&&!run.manualReplay&&!confirm('重试中断的 CLI 步骤会重新执行该任务。继续吗？'))return;
  changeRun('runs/'+run.id+(interrupted?'/retry/'+interrupted.id:'/continue'),teamBudget?.ownerNode?{teamBudget}:{});
 }
 function autoResumeText(at){

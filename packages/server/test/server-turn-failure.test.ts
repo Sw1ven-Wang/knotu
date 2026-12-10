@@ -168,3 +168,17 @@ test('quota pause retries the same delegated task without waking the parent earl
   expect(jobs).toEqual([{status:'done'}]);
   expect(app.store.dispatches(run.id).filter(turn=>turn.turn_kind==='delegate').map(turn=>turn.status)).toEqual(['failed','done']);
 },15000);
+
+test.each(['codex','claude','antigravity'] as const)('stops %s before starting a submission reminder after a write',async cli=>{
+  await reopen({quotaDelayMs:100});
+  const probe=join(fixtureRoot,'write-reminder.ndjson');
+  const run=await launch(linear('写入后缺少提交',agent('worker',cli,{
+    prompt:'[write-before-reminder] [probe='+probe+']',
+  })));
+  const paused=await runStatus(run.id,'paused');
+  expect(paused).toMatchObject({autoResumeAt:null,quotaPaused:false,reason:expect.stringContaining('已有副作用')});
+  expect(app.store.dispatches(run.id)).toMatchObject([{side_effects:1}]);
+  await api('runs/'+run.id+'/auto-resume','POST',{at:Date.now()+500},409);
+  expect((await readFile(probe,'utf8')).match(/"action":"start"/g)).toHaveLength(1);
+  expect(await readFile(join(directory,'effect.txt'),'utf8')).toBe('written once\n');
+});

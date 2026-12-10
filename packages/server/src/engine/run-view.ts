@@ -1,5 +1,5 @@
 import { eventSummary } from '../event-log.js';
-import { classifyFailure } from '../turn-failure.js';
+import { classifyFailure, manualReplayNotice, manualReplayRequired } from '../turn-failure.js';
 import { summarize } from '@weave/core';
 import type { DiscussionState } from '../discussions.js';
 import type { WeaveEvent } from '@weave/core';
@@ -42,12 +42,12 @@ export class RunView {
     const row = this.ctx.store.run(id), state = this.ctx.store.state(row);
     const dispatches = this.ctx.store.dispatches(id), cleanup = this.ctx.recovery.blockedProcesses(row.workflow_id);
     return { id, reworkExhausted:this.reworkExhausted(row), reviewRejected:row.status==='done'&&Boolean(row.reason?.startsWith('返工已达到上限')), workflowId: row.workflow_id, versionId: row.workflow_version_id, versionNumber:this.ctx.store.versionNumber(row.workflow_id,row.workflow_version_id), status: row.status,
-      autoResumeAt:row.status==='paused'?this.ctx.quota.view(id):null, quotaPaused:row.status==='paused'&&classifyFailure(row.reason??'')==='quota_exhausted',
+      autoResumeAt:row.status==='paused'?this.ctx.quota.view(id):null, manualReplay:row.status==='paused'&&Boolean(row.manual_replay), quotaPaused:row.status==='paused'&&!row.manual_replay&&classifyFailure(row.reason??'')==='quota_exhausted',
       nodeProgress:this.runNodeProgress(row,dispatches),
       teams:this.ctx.supervisors.view(id),usage:this.ctx.usage.view({runId:id}),
       members:this.ctx.supervisors.members(id),
       meetings:this.ctx.meetings.view(id),
-      revision: row.revision, cleanup, waitingSharedWorkspace: row.status==='running'&&this.ctx.waitingShared.has(id), reason: cleanup[0]?.reason ?? row.reason, failedNode: state.failedNode, count: state.count, goal: state.goal, material: state.material,
+      revision: row.revision, cleanup, waitingSharedWorkspace: row.status==='running'&&this.ctx.waitingShared.has(id), reason: cleanup[0]?.reason ?? (row.status==='paused'&&row.manual_replay&&!manualReplayRequired(row.reason)?[row.reason,manualReplayNotice].filter(Boolean).join(' '):row.reason), failedNode: state.failedNode, count: state.count, goal: state.goal, material: state.material,
       release:this.ctx.artifacts.releaseView(id), conflict:this.ctx.artifactFlow.conflict(id), files:this.ctx.artifacts.listFiles(id),
       teamMerge:this.ctx.store.db.prepare(`SELECT json_extract(payload_json,'$.output') AS output FROM orchestration_log
         WHERE run_id=? AND kind='record' AND json_extract(payload_json,'$.title')='团队产物合并' ORDER BY id DESC LIMIT 1`).get(id)?.output,

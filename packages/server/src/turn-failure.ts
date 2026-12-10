@@ -1,3 +1,6 @@
+export const manualReplayNotice='本回合已有副作用，请检查现场后手动继续。';
+export const manualReplayRequired=(reason:string|null)=>Boolean(reason?.includes(manualReplayNotice));
+
 export type FailureKind='rate_limit'|'quota_exhausted'|'authentication'|'network'|'timeout'|'other';
 
 const guidance:Record<FailureKind,string>={

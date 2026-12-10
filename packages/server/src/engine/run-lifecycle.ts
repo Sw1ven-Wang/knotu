@@ -3,6 +3,7 @@ import { createRun, resume, validateGraph, worktreeDefaults } from '@weave/core'
 import { cliIds } from '../runner.js';
 import { HttpError } from '../store.js';
 import { teamReleaseIssues } from '../team-release.js';
+import { manualReplayNotice, manualReplayRequired } from '../turn-failure.js';
 import type { EngineRuntime } from './runtime.js';
 
 export class RunLifecycle {
@@ -79,7 +80,16 @@ export class RunLifecycle {
       this.ctx.channelFlow.cancelChannels(id,false,true);
       this.ctx.supervisors.suspend(id);
       for(const dispatch of dispatches)this.ctx.sessions.idle(dispatch.session_id);
-      this.ctx.store.writeRun(id, resume(this.ctx.store.state(row)), 'paused', reason);
+      const manual=row.manual_replay||dispatches.some(dispatch=>dispatch.side_effects);
+      if(manual)this.ctx.store.requireManualReplay(id);
+      const pauseReason=manual&&!manualReplayRequired(reason)?reason+' '+manualReplayNotice:reason;
+      const previous=this.ctx.store.state(row);
+      const state=resume(previous);
+      if(manual&&previous.failedNode){
+        state.failedNode=previous.failedNode;
+        state.failure=previous.failure;
+      }
+      this.ctx.store.writeRun(id,state,'paused',pauseReason);
       return dispatches;
     });
     this.ctx.waitingShared.delete(id);
@@ -101,6 +111,7 @@ export class RunLifecycle {
       const row = this.ctx.store.run(id);
       this.ctx.maintenance.assertWorkflowAvailable(row.workflow_id);
       if (row.status !== 'paused') throw new HttpError(409, '只有暂停的运行可以继续。');
+      if(scheduledAt!==undefined&&row.manual_replay)throw new HttpError(409,manualReplayNotice);
       if(this.ctx.runView.reworkExhausted(row))throw new HttpError(409,'返工已达到上限。可以结束运行并保留候选提交。');
       const graph=this.ctx.runGraph(row);
       if(limit!==undefined)graph.limit=limit;
@@ -122,6 +133,7 @@ export class RunLifecycle {
       if (limit !== undefined) this.ctx.store.db.prepare('UPDATE runs SET budget_json=? WHERE id=?').run(JSON.stringify({ limit }), id);
       if(this.ctx.closed)throw new HttpError(409,'Weave 正在关闭。');
       this.ctx.quota.consume(id,scheduledAt);
+      this.ctx.store.db.prepare("UPDATE runs SET manual_replay=0 WHERE id=?").run(id);
       const state=resume(this.ctx.store.state(row));
       if(row.reason?.startsWith('额度等待 · ')){
         const waiting=new Set(allDispatches.filter(dispatch=>dispatch.turn_kind==='workflow'&&dispatch.status==='waiting').map(dispatch=>dispatch.token_id));

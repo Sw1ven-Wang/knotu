@@ -58,14 +58,14 @@ function direct(fixture: Graph) {
 }
 
 test('creates and reopens the versioned SQLite schema with all architecture tables', () => {
-  expect(app.store.db.prepare('PRAGMA user_version').get()?.user_version).toBe(23);
+  expect(app.store.db.prepare('PRAGMA user_version').get()?.user_version).toBe(24);
   expect(app.store.db.prepare('PRAGMA foreign_keys').get()?.foreign_keys).toBe(1);
   expect(app.store.db.prepare('PRAGMA journal_mode').get()?.journal_mode).toBe('wal');
   const tables = app.store.db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(row => row.name);
   expect(tables).toEqual(expect.arrayContaining(['workflows','workflow_versions','provider_profiles','agent_sessions','runs','dispatches',
     'events','submissions','delegations','mailbox','discussions','orchestration_log','planning_sessions','planning_turns','turn_prompts','turn_usage','usage_watermarks']));
   const second = new Store(join(directory, 'weave.sqlite'));
-  expect(second.db.prepare('PRAGMA user_version').get()?.user_version).toBe(23);
+  expect(second.db.prepare('PRAGMA user_version').get()?.user_version).toBe(24);
   second.db.close();
 });
 
@@ -83,11 +83,12 @@ test('upgrades a v15 store while preserving its saved graph', () => {
     ALTER TABLE dispatches DROP COLUMN team_id; ALTER TABLE dispatches DROP COLUMN team_mail_id;
     ALTER TABLE delegations DROP COLUMN team_id; ALTER TABLE delegations DROP COLUMN team_reserved;
     ALTER TABLE mailbox DROP COLUMN team_id; ALTER TABLE mailbox DROP COLUMN team_reserved;
+    ALTER TABLE dispatches DROP COLUMN side_effects; ALTER TABLE runs DROP COLUMN manual_replay;
     PRAGMA user_version=15;`);
   previous.db.close();
   const upgraded = new Store(database);
   try {
-    expect(upgraded.db.prepare('PRAGMA user_version').get()?.user_version).toBe(23);
+    expect(upgraded.db.prepare('PRAGMA user_version').get()?.user_version).toBe(24);
     expect(upgraded.workflow(saved.id).version_id).toBe(saved.versionId);
     expect(upgraded.version(saved.versionId).nodes.find(node => node.id === 'old')).toMatchObject({ cli:'codex' });
     expect(upgraded.db.prepare('SELECT count(*) AS n FROM planning_turns').get()?.n).toBe(0);
