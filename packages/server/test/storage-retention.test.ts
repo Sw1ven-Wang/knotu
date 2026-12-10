@@ -1,0 +1,62 @@
+import { execFile } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { access } from 'node:fs/promises';
+import { expect,test,vi } from 'vitest';
+import { startServer } from '../src/server.js';
+import { api,app,agent,directory,initArtifactRepo,launch,linear,replaceApp,runStatus } from './server-fixture.js';
+import { git } from './git-fixture.js';
+
+test('keeps writable checkouts while reclaiming the read-only review immediately',async()=>{
+  await initArtifactRepo();
+  const field={name:'artifact',type:'artifact',artifactKind:'git-commit'} as const;
+  const flow=linear('审查回收',agent('writer','codex',{workspace:'worktree',fields:[field],prompt:'[write=common.txt:reviewed]'}),
+    agent('review','codex',{workspace:'worktree',permission:'read-only',prompt:'[approve-artifact]',
+      fields:[{name:'approved',type:'boolean'}],inputs:[{name:'artifact',type:'artifact',source:'writer.artifact',first:true,rework:true}]}));
+  Object.assign(flow.nodes.at(-1)!,{deliver:'writer.artifact'});
+  Object.assign(flow.edges.at(-1)!,{op:'equals',field:'approved',value:'true'});
+  const run=await launch(flow);
+  const done=await runStatus(run.id,'done');
+  const [writer]=await api('workflows/'+run.workflowId+'/sessions/writer');
+  const [review]=await api('workflows/'+run.workflowId+'/sessions/review');
+  await vi.waitFor(async()=>expect(await api('workflows/'+run.workflowId+'/sessions/review')).toMatchObject([{canTakeOver:false}]));
+  await expect(access(review.cwd)).rejects.toMatchObject({code:'ENOENT'});
+  await expect(access(writer.cwd)).resolves.toBeUndefined();
+  expect(await api('environment/storage')).toMatchObject({worktrees:expect.any(Number),events:expect.any(Number)});
+  await api('runs/'+run.id,'DELETE');
+  expect(git(directory,['rev-parse',done.release.branch]).trim()).toBe(done.release.sha);
+},16000);
+
+test('rejects deleting active runs then deletes closed event and file-artifact data together',async()=>{
+  const writer=agent('file','codex',{prompt:'[delay=800] [write=note.txt:content] [file-artifact]',
+    fields:[{name:'artifact',type:'artifact',artifactKind:'file'}]});
+  const run=await launch(linear('文件清理',writer));
+  await api('runs/'+run.id,'DELETE',undefined,409);
+  await runStatus(run.id,'done');
+  const [dispatch]=app.store.dispatches(run.id);
+  const data=await api('runs/'+run.id);
+  await api('runs/'+run.id,'DELETE');
+  await api('dispatches/'+dispatch.id+'/events?tail=200','GET',undefined,404);
+  await api('dispatches/'+dispatch.id+'/prompts','GET',undefined,404);
+  expect(app.store.db.prepare('SELECT count(*) AS n FROM artifacts WHERE run_id=?').get(run.id)?.n).toBe(0);
+  expect(data.files).toHaveLength(1);
+},14000);
+
+test('offline GC and the maintenance page apply the same limits to ended runs',async()=>{
+  await app.close();
+  replaceApp(await startServer({workspace:directory,port:0}));
+  const seeds=[];
+  for(let index=0;index<3;index++){
+    const run=await launch(linear('保留策略 '+index,agent('a','codex')));
+    await runStatus(run.id,'done');
+    seeds.push(run);
+  }
+  await api('settings/retention','PUT',{maxRuns:2});
+  const panel=await api('environment/gc','POST',{});
+  expect(panel.removedRuns).toEqual([seeds[0].id]);
+  await api('settings/retention','PUT',{maxRuns:1});
+  await app.close();
+  const cli=fileURLToPath(new URL('../bin/weave.mjs',import.meta.url));
+  const {stdout}=await promisify(execFile)(process.execPath,[cli,'gc','--workspace',directory]);
+  expect(JSON.parse(stdout).removedRuns).toEqual([seeds[1].id]);
+},20000);

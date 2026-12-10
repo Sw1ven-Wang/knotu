@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import type { Cli } from '@weave/core';
+import type { Cli, WeaveEvent } from '@weave/core';
 import { AgentTools, encodeToolArguments, fallbackCommand, submitTool } from './agent-tools.js';
 import { cliCapabilities, parseFinal } from './runner.js';
 import type { CliAdapter, TurnOptions } from './runner.js';
@@ -35,6 +35,7 @@ function errorSummary(error:unknown) {
 export async function deepTurn(options:{
   cli:Cli;adapter:CliAdapter;tools:AgentTools;turns:TurnFiles;denyRead:string[];secrets:string[];signal:AbortSignal;
   update:(result:DeepResult)=>void;onProcess:NonNullable<TurnOptions['onProcess']>;onCleanup:NonNullable<TurnOptions['onCleanup']>;
+  observe?:(event:WeaveEvent)=>void;
 }){
   const {cli,adapter,tools,turns}=options, result=pendingDeep(cli), started=performance.now();
   const challenge='weave-'+randomUUID().slice(0,8);
@@ -79,6 +80,7 @@ export async function deepTurn(options:{
       },
       onCleanup:options.onCleanup,
     })){
+      options.observe?.(event);
       if(event.kind==='session'&&!launch){launch=true;set('start','ok','CLI 已报告会话。');}
       if(event.kind==='message'||event.kind==='tool_call'||event.kind==='usage'||(event.kind==='result'&&event.output.message)){
         if(!model){model=true;set('model','ok','模型已响应。');}

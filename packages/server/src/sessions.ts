@@ -1,8 +1,9 @@
 import { existsSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
-import type { AgentNode, Cli, WeaveEvent } from '@weave/core';
+import type { AgentNode, Cli } from '@weave/core';
+import type { EventLogStore } from './event-log.js';
 import { HttpError, Store } from './store.js';
-import type { DispatchRow, RunRow } from './store.js';
+import type { RunRow } from './store.js';
 import { savedMember } from './supervisor.js';
 
 type Policy = NonNullable<AgentNode['sessionPolicy']>;
@@ -24,7 +25,7 @@ export function terminalCommand(workspace: string, cli: Cli, id: string | null, 
 }
 
 export class Sessions {
-  constructor(private store: Store, private workspace: string) {}
+  constructor(private store: Store, private workspace: string,private eventLog:EventLogStore) {}
   private scope(node: AgentNode): string {
     const profile=node.providerProfile && this.store.db.prepare('SELECT kind, base_url, model FROM provider_profiles WHERE id=?').get(node.providerProfile);
     return createHash('sha256').update(JSON.stringify([
@@ -72,10 +73,6 @@ export class Sessions {
   idle(id: string | null) {
     if (id && !this.busy(id)) this.store.db.prepare("UPDATE agent_sessions SET status='idle' WHERE id=?").run(id);
   }
-  record(dispatch: DispatchRow, seq: number, event: WeaveEvent) {
-    this.store.db.prepare('INSERT INTO events(session_id,dispatch_id,seq,kind,payload_json,ts) VALUES(?,?,?,?,?,?)')
-      .run(dispatch.session_id, dispatch.id, seq, event.kind, JSON.stringify(event), this.store.timestamp());
-  }
   sequence(id: string) {
     return Number(this.store.db.prepare('SELECT coalesce(MAX(seq),0) AS seq FROM events WHERE dispatch_id=?').get(id)?.seq);
   }
@@ -96,10 +93,11 @@ export class Sessions {
     return Boolean(session.cli_session_id && sessionIdPattern.test(session.cli_session_id) && !this.busy(session.id) && run.status !== 'running' &&
       !this.store.db.prepare("SELECT 1 FROM dispatches WHERE run_id=? AND (status IN ('running','waiting') OR process_clean=0) LIMIT 1").get(session.run_id));
   }
-  list(workflowId: string, nodeId: string) {
+  list(workflowId:string,nodeId:string,before?:string) {
     this.store.workflow(workflowId);
-    const rows = this.store.db.prepare('SELECT * FROM agent_sessions WHERE workflow_id=? AND node_key=? ORDER BY rowid DESC LIMIT 50')
-      .all(workflowId, nodeId) as SessionRow[];
+    const rows=this.store.db.prepare(`SELECT * FROM agent_sessions WHERE workflow_id=? AND node_key=? AND
+      (? IS NULL OR rowid<(SELECT rowid FROM agent_sessions WHERE id=? AND workflow_id=? AND node_key=?))
+      ORDER BY rowid DESC LIMIT 50`).all(workflowId,nodeId,before??null,before??null,workflowId,nodeId) as SessionRow[];
     return rows.map(row => {
       const busy = this.busy(row.id), canTakeOver = this.canTakeOver(row);
       const node=this.node(row);
@@ -107,13 +105,13 @@ export class Sessions {
       return { ...row, busy, canTakeOver, providerConfigured, terminal: canTakeOver ? this.terminal(row) : null };
     });
   }
-  turns(session: SessionRow) {
-    const rows = this.store.db.prepare('SELECT id,run_id,attempt,status,turn_kind,started_at,ended_at FROM dispatches WHERE session_id=? ORDER BY rowid DESC LIMIT 100')
-      .all(session.id).reverse();
+  turns(session:SessionRow,before?:string) {
+    const rows=this.store.db.prepare(`SELECT id,run_id,attempt,status,turn_kind,started_at,ended_at FROM dispatches
+      WHERE session_id=? AND (? IS NULL OR rowid<(SELECT rowid FROM dispatches WHERE id=? AND session_id=?))
+      ORDER BY rowid DESC LIMIT 100`).all(session.id,before??null,before??null,session.id).reverse();
     return rows;
   }
-  events(id: string, after: number) {
-    return this.store.db.prepare('SELECT seq,payload_json AS payload FROM events WHERE dispatch_id=? AND seq>? ORDER BY seq LIMIT 500')
-      .all(id, after).map(row => ({ seq: row.seq, event: JSON.parse(String(row.payload)) as WeaveEvent }));
+  events(id:string,after:number) {
+    return this.eventLog.page(id,{after,tail:500}).events;
   }
 }

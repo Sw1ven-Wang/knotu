@@ -24,7 +24,8 @@ async function main() {
     if(!values.workspace)throw Error('请通过 --workspace 指定项目目录。');
     const workspace=await realpath(values.workspace);
     const {databasePath,lockWorkspace,Store}=await import('./store.js');
-    const {collectHistory}=await import('./git-history.js');
+    const {collectHistory,deleteStoredRun,maintainStorage}=await import('./git-history.js');
+    const {Worktrees}=await import('./worktrees.js');
     const db=databasePath(workspace), unlock=lockWorkspace(db);
     try {
       const store=new Store(db);
@@ -34,8 +35,12 @@ async function main() {
         const retentionDays=Math.max(effective,persisted??effective);
         if(configured!==undefined&&persisted!==undefined&&configured!==persisted)
           console.warn('离线保留期与工作区设置不同，使用较长的 '+retentionDays+' 天。');
-        console.log(JSON.stringify(await collectHistory(store,workspace,values.workflow,values['include-results'],
-          {blobsRoot:db+'.work/blobs',retentionDays}),null,2));
+        const worktrees=new Worktrees(store,workspace,db+'.work',retentionDays,true);
+        await worktrees.recover();
+        if(values.workflow)store.workflow(values.workflow);
+        const refs=values['include-results']?await collectHistory(store,workspace,values.workflow,true):{removed:[],skipped:[]};
+        const result=await maintainStorage(store,worktrees,db+'.work/blobs',id=>deleteStoredRun(store,workspace,id),values.workflow);
+        console.log(JSON.stringify({...refs,...result},null,2));
       }
       finally{store.db.close();}
     }finally{unlock();}

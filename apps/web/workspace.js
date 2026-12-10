@@ -219,19 +219,48 @@ function templates(title='新建工作流'){
  };
 }
 async function presentLogs(){
- openDialog('运行记录','<label>历史运行<select id="runHistory"><option value="">当前运行</option></select></label><div id="entries"></div>');drawLogs();
+ openDialog('运行记录','<label>历史运行<select id="runHistory"><option value="">当前运行</option></select></label>'+
+  '<div class="flex"><button type="button" id="workflowUsage">工作流用量</button><button type="button" id="historyDelete" hidden>删除运行</button></div>'+
+  '<div id="historyUsage"></div><div id="entries"></div>');drawLogs();
  const select=$('#runHistory');
+ const usage=$('#historyUsage'), remove=$('#historyDelete');
+ remove.hidden=currentRun?.status!=='done';
+ if(currentRun?.usage)usage.append(usageCard(currentRun.usage));
+ $('#workflowUsage').onclick=async()=>{
+  try{const stats=await cliApi('workflows/'+graph.uid+'/usage');if(usage.isConnected)usage.replaceChildren(usageCard(stats));}
+  catch(error){usage.textContent=error.message}
+ };
  try{
   const runs=await cliApi('workflows/'+graph.uid+'/runs');
   if(!select.isConnected)return;
   for(const run of runs)if(run.id!==currentRun?.id)select.add(new Option(new Date(run.started_at).toLocaleString()+' · '+({running:'运行中',paused:'已暂停',done:'已结束'})[run.status],run.id));
   select.onchange=async()=>{
    const id=select.value;
-   if(!id){drawLogs();return}
+   remove.hidden=true;usage.replaceChildren();
+   if(!id){
+    remove.hidden=currentRun?.status!=='done';
+    if(currentRun?.usage)usage.append(usageCard(currentRun.usage));
+    drawLogs();return;
+   }
    try{
-    const logs=await cliApi('runs/'+id+'/logs');
-    if(select.isConnected&&select.value===id)renderLogEntries(logs.map(displayRecord),'历史运行');
+    const [logs,run]=await Promise.all([cliApi('runs/'+id+'/logs'),cliApi('runs/'+id)]);
+    if(select.isConnected&&select.value===id){
+     renderLogEntries(logs.map(displayRecord),'历史运行');
+     if(run.usage)usage.append(usageCard(run.usage));
+     remove.hidden=run.status!=='done';
+    }
    }catch(error){if(select.isConnected&&select.value===id)$('#entries').textContent=error.message}
+  };
+  remove.onclick=async()=>{
+   const id=select.value||currentRun?.id;
+   if(!id||!confirm('删除这次运行的记录与会话事件？结果分支将继续保留。'))return;
+   remove.disabled=true;
+   try{
+    await cliApi('runs/'+id,'DELETE');
+    if(select.isConnected){if(currentRun?.id===id)location.reload();else await presentLogs();}
+   }
+   catch(error){usage.textContent=error.message;}
+   finally{remove.disabled=false;}
   };
  }catch(error){if(select.isConnected)$('#entries').textContent=error.message}
 }

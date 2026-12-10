@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { Graph, RunLog, RunState } from '@weave/core';
+import { redactObservability } from './cli-environment.js';
 
 export type RunStatus = 'running' | 'paused' | 'done';
 export type RunRow = { id: string; workflow_id: string; workflow_version_id: string; status: RunStatus; state_json: string; reason: string | null; revision: number; base_sha?:string|null; workspace_defaults?:number };
@@ -48,6 +49,7 @@ export function removeLegacyWorkspaceToken(database:string) {
 }
 
 export class Store {
+  observationSecrets:()=>string[]=()=>[];
   retentionDays(configured?:number) {
     if(configured!==undefined&&(!Number.isSafeInteger(configured)||configured<0||configured>365))
       throw Error('隔离工作区保留天数必须是 0–365 的整数。');
@@ -68,7 +70,8 @@ export class Store {
     try {
       this.db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
       const version = Number(this.db.prepare('PRAGMA user_version').get()?.user_version);
-      if (version > 22) throw Error('此工作区数据库需要更新版本的 Weave。');
+      if (version > 23) throw Error('此工作区数据库需要更新版本的 Weave。');
+      if (version === 0) this.db.exec('PRAGMA auto_vacuum=INCREMENTAL');
       if (version === 0) this.transaction(() => this.db.exec(
         'CREATE TABLE workflows (id TEXT PRIMARY KEY, name TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);' +
         'CREATE TABLE workflow_versions (id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE, graph_json TEXT NOT NULL, created_at TEXT NOT NULL);' +
@@ -251,6 +254,30 @@ export class Store {
         );
         PRAGMA user_version=22;
       `));
+      if(version<23)this.transaction(()=>this.db.exec(`
+        ALTER TABLE dispatches ADD COLUMN event_bytes INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE dispatches ADD COLUMN event_discarded INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE dispatches ADD COLUMN last_summary TEXT;
+        ALTER TABLE dispatches ADD COLUMN last_summary_seq INTEGER;
+        UPDATE dispatches SET event_bytes=coalesce((
+          SELECT sum(length(CAST(events.payload_json AS BLOB))) FROM events WHERE dispatch_id=dispatches.id
+        ),0);
+        ALTER TABLE worktrees ADD COLUMN purpose TEXT;
+        ALTER TABLE orchestration_log ADD COLUMN payload_bytes INTEGER NOT NULL DEFAULT 0;
+        UPDATE orchestration_log SET payload_bytes=length(CAST(payload_json AS BLOB));
+        CREATE TABLE turn_prompts(dispatch_id TEXT NOT NULL REFERENCES dispatches(id) ON DELETE CASCADE,
+          seq INTEGER NOT NULL, isolated INTEGER NOT NULL, payload_json TEXT NOT NULL,payload_bytes INTEGER NOT NULL,
+          PRIMARY KEY(dispatch_id,seq));
+        CREATE TABLE usage_watermarks(scope TEXT PRIMARY KEY, counters TEXT NOT NULL);
+        CREATE TABLE turn_usage(id TEXT PRIMARY KEY, workflow_id TEXT REFERENCES workflows(id) ON DELETE CASCADE,
+          run_id TEXT REFERENCES runs(id) ON DELETE CASCADE, node TEXT, source TEXT NOT NULL,
+          cli TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL,
+          uncached INTEGER, cache_read INTEGER, cache_write INTEGER, output INTEGER, thinking INTEGER,
+          observed_at TEXT NOT NULL);
+        CREATE INDEX turn_usage_run ON turn_usage(run_id);
+        CREATE INDEX turn_usage_workflow ON turn_usage(workflow_id);
+        PRAGMA user_version=23;
+      `));
     } catch (error) { this.db.close(); throw error; }
   }
   transaction<T>(fn: () => T): T {
@@ -331,6 +358,22 @@ export class Store {
     this.workflow(id);
     return this.db.prepare('SELECT id,workflow_version_id,status,reason,started_at FROM runs WHERE workflow_id=? ORDER BY rowid DESC').all(id);
   }
+  assertRunRemovable(id:string){
+    const run=this.run(id);
+    if(run.status!=='done'||this.db.prepare("SELECT 1 FROM dispatches WHERE run_id=? AND "+
+        "(status IN ('running','waiting') OR process_clean=0 OR cleanup_error IS NOT NULL)").get(id))
+      throw new HttpError(409,'只可删除已结束且完成进程清理的运行。');
+    return run;
+  }
+  removeRun(id:string){
+    this.transaction(()=>{
+      this.assertRunRemovable(id);
+      this.db.prepare(`UPDATE agent_sessions SET run_id=(
+        SELECT d.run_id FROM dispatches d WHERE d.session_id=agent_sessions.id AND d.run_id<>? ORDER BY d.rowid DESC LIMIT 1
+      ) WHERE run_id=? AND EXISTS(SELECT 1 FROM dispatches d WHERE d.session_id=agent_sessions.id AND d.run_id<>?)`).run(id,id,id);
+      this.db.prepare('DELETE FROM runs WHERE id=?').run(id);
+    });
+  }
   writeRun(id: string, state: RunState, status: RunStatus, reason: string | null = null) {
     this.db.prepare('UPDATE runs SET state_json=?,status=?,reason=?,revision=revision+1 WHERE id=?').run(JSON.stringify(state), status, reason, id);
   }
@@ -349,8 +392,11 @@ export class Store {
       .all(id).reverse().map(row => JSON.parse(String(row.payload_json)) as RunLog);
   }
   log(id: string, entries: RunLog[]) {
-    const insert = this.db.prepare("INSERT INTO orchestration_log (run_id,kind,payload_json,ts) VALUES (?,'record',?,?)");
-    for (const entry of entries) insert.run(id, JSON.stringify(entry), this.timestamp());
+    const insert = this.db.prepare("INSERT INTO orchestration_log (run_id,kind,payload_json,ts,payload_bytes) VALUES (?,'record',?,?,?)");
+    for (const entry of entries){
+      const payload=JSON.stringify(redactObservability(entry,this.observationSecrets()));
+      insert.run(id,payload,this.timestamp(),Buffer.byteLength(payload));
+    }
   }
   securityEvent(source:string,event:string){
     this.transaction(()=>{

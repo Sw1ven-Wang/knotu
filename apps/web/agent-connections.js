@@ -197,6 +197,38 @@ async function showRepairBatch(scope,back){
  }catch(error){progress.textContent=error.message;}
 }
 
+async function editUsagePricing(){
+ openDialog('用量单价','<p>单位为 USD／百万 token。规则按提供方与模型、仅提供方、仅模型、CLI 默认的顺序匹配。</p>'+
+  '<form id="usagePricing"><div data-rules></div><footer><button type="button" data-rule-add>添加规则</button>'+
+  '<button type="submit">保存单价</button><button type="button" data-rule-back>返回维护</button></footer><p role="status"></p></form>');
+ const form=$('#usagePricing'),list=form.querySelector('[data-rules]'),note=form.querySelector('[role=status]');
+ const keys={uncached:'未缓存输入',cache_read:'缓存读取',cache_write:'缓存创建',output:'输出'};
+ function add(rule={}){
+  const row=document.createElement('fieldset');
+  row.innerHTML='<label>CLI<select name="cli">'+planOptions(cliChoices,rule.cli??'codex')+'</select></label>'+
+   '<label>提供方<select name="provider">'+planOptions({'':'任意提供方',...Object.fromEntries(providerProfiles.map(item=>[item.id,item.name]))},rule.provider??'')+'</select></label>'+
+   '<label>模型<input name="model" value="'+esc(rule.model??'')+'" placeholder="任意模型"></label>'+
+   Object.entries(keys).map(([key,label])=>'<label>'+label+'<input type="number" step="any" min="0" required name="'+key+'" value="'+esc(rule.rates?.[key]??'')+'"></label>').join('')+
+   '<button type="button">移除</button>';
+  row.querySelector('button').onclick=()=>row.remove();
+  list.append(row);
+ }
+ form.querySelector('[data-rule-back]').onclick=()=>openEnvironment();
+ form.querySelector('[data-rule-add]').onclick=()=>add();
+ form.onsubmit=async event=>{
+  event.preventDefault();
+  const rules=[...list.querySelectorAll('fieldset')].map(row=>{
+   const read=key=>row.querySelector('[name="'+key+'"]').value;
+   return {cli:read('cli'),provider:read('provider')||undefined,model:read('model').trim()||undefined,
+    rates:Object.fromEntries(Object.keys(keys).map(key=>[key,Number(read(key))]))};
+  });
+  try{await cliApi('settings/pricing','PUT',{rules});note.textContent='已保存单价';}
+  catch(error){note.textContent=error.message;}
+ };
+ try{const rules=await cliApi('settings/pricing');if(form.isConnected)rules.forEach(add);}
+ catch(error){note.textContent=error.message;}
+}
+
 function openEnvironment({fresh=false,notice,focusCheck}={}){
  const identities=Object.entries(cliTools).map(([id,tool])=>
   '<section class="envCard" data-env-group="'+id+'"><div class="envCardHead">'+roleBadge(cliBadge(id))+
@@ -209,19 +241,54 @@ function openEnvironment({fresh=false,notice,focusCheck}={}){
   '<small id="envTime" role="status">正在读取检测项…</small></div><button type="button" id="envRefresh">重新检测</button><button type="button" id="envHistoryOpen">修复记录</button><button type="button" id="envRepairAll" disabled>修复全部</button><button type="button" id="envShowAll" aria-pressed="false">显示全部</button></div>'+
   '<div id="envAuto"></div>'+envRepairNotice(notice)+'<div id="envOverview" class="envOverview" role="status"></div><nav class="envJumpList" aria-label="跳到 CLI 检测卡片"></nav>'+identities+
   '<section class="envCard" data-env-group="host"><h3>主机与工作区</h3><div data-env-items></div>'+
-  '<details data-worktree-maintenance><summary>隔离工作区维护</summary><div data-worktree-usage role="status"></div></details></section>'+
+  '<details data-worktree-maintenance><summary>存储维护</summary><div data-storage-usage></div><div data-worktree-usage role="status"></div></details></section>'+
   '<section class="envCard" data-env-group="provider"><h3>提供方</h3><div data-env-items></div></section>'+
   '<details id="envDisabled" class="envDisabled" hidden><summary></summary><div></div></details></section>');
  const root=$('#environment'),back=result=>openEnvironment({fresh:false,notice:result,focusCheck}),current=()=>root.isConnected&&dlg.open, checklist=new Map(), groups=Object.keys(cliTools);
  const shortcuts=root.querySelector('.envJumpList'),disabledGroup=root.querySelector('#envDisabled');
  const maintenance=root.querySelector('[data-worktree-maintenance]');
  const usage=maintenance.querySelector('[data-worktree-usage]');
+ const storage=maintenance.querySelector('[data-storage-usage]');
+ const mib=bytes=>(bytes/1048576).toLocaleString('zh-CN',{maximumFractionDigits:2})+' MiB';
+ async function loadStorage(){
+  try{
+   const data=await cliApi('environment/storage');
+   if(!current())return;
+   const labels={database:'SQLite（含事件）',events:'事件、提示词与运行日志（逻辑大小）',worktrees:'隔离工作树',blobs:'文件产物'};
+   storage.innerHTML='<dl>'+Object.entries(labels).map(([key,label])=>'<dt>'+label+'</dt><dd>'+mib(data[key])+'</dd>').join('')+'</dl>'+
+    '<form class="settingsDetails">'+Object.entries({worktreeDays:'工作树保留天数',runDays:'运行保留天数',maxRuns:'已结束运行保留条数',eventMiB:'事件与日志上限（MiB）'}).map(([key,label])=>
+     '<label>'+label+'<input name="'+key+'" type="number" min="0" required value="'+esc(data.retention[key])+'"></label>').join('')+
+    '<div class="flex"><button type="submit">保存保留策略</button><button type="button" data-storage-gc>按策略清理</button>'+
+    '<button type="button" data-storage-pricing>设置单价</button><button type="button" data-storage-usage-summary>工作区用量</button></div>'+
+    '<p role="status"></p></form>';
+   const form=storage.querySelector('form'),note=form.querySelector('[role=status]');
+   form.onsubmit=async event=>{
+    event.preventDefault();
+    const input=Object.fromEntries([...new FormData(form)].map(([key,value])=>[key,Number(value)]));
+    try{await cliApi('settings/retention','PUT',input);note.textContent='已保存保留策略';}
+    catch(error){note.textContent=error.message;}
+   };
+   form.querySelector('[data-storage-gc]').onclick=async event=>{
+    if(!confirm('按当前策略清理已结束运行和过期产物？'))return;
+    const button=event.currentTarget;button.disabled=true;
+    try{
+     const result=await cliApi('environment/gc','POST',{});await Promise.all([loadStorage(),loadWorktrees()]);
+     storage.querySelector('[role=status]').textContent='已清理 '+result.removedRuns.length+' 个运行。';
+    }catch(error){note.textContent=error.message;}
+    finally{button.disabled=false;}
+   };
+   form.querySelector('[data-storage-pricing]').onclick=()=>editUsagePricing();
+   form.querySelector('[data-storage-usage-summary]').onclick=async()=>{
+    try{const stats=await cliApi('usage');if(current()){openDialog('工作区用量','');dlg.append(usageCard(stats));}}
+    catch(error){note.textContent=error.message;}
+   };
+  }catch(error){if(current())storage.textContent=error.message;}
+ }
  async function loadWorktrees(){
   usage.textContent='正在读取隔离工作区…';
   try{
    const data=await cliApi('environment/worktrees');
    if(!current())return;
-   const mib=bytes=>(bytes/1048576).toLocaleString('zh-CN',{maximumFractionDigits:2})+' MiB';
    usage.replaceChildren();
    const summary=document.createElement('p');
    summary.textContent=data.count+' 个隔离工作区 · '+mib(data.bytes)+(data.partial?'（部分目录无法统计）':'')+' · 保留 '+data.retentionDays+' 天';
@@ -244,7 +311,7 @@ function openEnvironment({fresh=false,notice,focusCheck}={}){
    }
   }catch(error){if(current())usage.textContent=error.message;}
  }
- maintenance.ontoggle=()=>{if(maintenance.open)void loadWorktrees();};
+ maintenance.ontoggle=()=>{if(maintenance.open){void loadStorage();void loadWorktrees();}};
  let enabled=new Set(enabledCliIds());
  function paintEnabled(){
   const disabled=groups.filter(cli=>!enabled.has(cli));

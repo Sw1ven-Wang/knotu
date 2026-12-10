@@ -64,7 +64,9 @@ export class Worktrees {
   private readonly locks=new Map<string,Promise<unknown>>();
 
   private readonly removing=new Set<string>();
-  constructor(private store: Store, readonly workspace: string, readonly root: string, readonly retentionDays=7) {}
+  constructor(private store: Store, readonly workspace: string, readonly root: string,
+    private readonly defaultRetentionDays=7,private readonly fixedRetention=false) {}
+  get retentionDays(){return this.fixedRetention?this.defaultRetentionDays:this.store.retentionDays().persisted??this.defaultRetentionDays;}
 
   isRemoving(cwd:string){
     return [...this.removing].some(path=>inside(path,cwd));
@@ -204,9 +206,13 @@ export class Worktrees {
     try{await git(this.workspace,['update-ref',name,base,'0'.repeat(base.length)]);}
     catch{throw new HttpError(409,'无法新建隔离引用（同名引用可能已存在）：'+name);}
   }
-  use(row: RunRow, node: Pick<AgentNode,'id'|'name'|'sessionPolicy'>, base?: string|null, exact=false) {
+  use(row: RunRow, node: Pick<AgentNode,'id'|'name'|'sessionPolicy'>, base?: string|null, exact=false,purpose?:'review'|'join') {
     const path=this.pathFor(row,node);
-    return this.withPath(path,()=>this.prepare(row,node,base,path,exact));
+    return this.withPath(path,async()=>{
+      const cwd=await this.prepare(row,node,base,path,exact);
+      this.store.db.prepare('UPDATE worktrees SET purpose=? WHERE path=?').run(purpose??null,path);
+      return cwd;
+    });
   }
   private async prepare(row:RunRow,node:Pick<AgentNode,'id'|'name'|'sessionPolicy'>,requested:string|null|undefined,path:string,exact:boolean){
     this.assertPersistentAvailable(row,node);
@@ -255,7 +261,7 @@ export class Worktrees {
       "WHERE (r.id IS NULL OR (r.status='done' AND w.persistent=0)) "+
       "AND NOT EXISTS (SELECT 1 FROM dispatches d WHERE d.run_id=w.run_id AND "+
       "(d.process_clean=0 OR d.cleanup_error IS NOT NULL OR d.status IN ('running','waiting'))) "+
-      "AND (? OR NOT EXISTS (SELECT 1 FROM agent_sessions s JOIN dispatches d ON d.session_id=s.id "+
+      "AND (? OR w.purpose IN ('review','join') OR NOT EXISTS (SELECT 1 FROM agent_sessions s JOIN dispatches d ON d.session_id=s.id "+
       "WHERE r.id IS NOT NULL AND d.run_id=r.id AND s.cli_session_id IS NOT NULL "+
       "AND (s.cwd=w.path OR instr(s.cwd,w.path||?)=1) AND d.ended_at>=?))"
     ).all(Number(includeRetained||this.retentionDays===0),sep,cutoff) as Tree[];

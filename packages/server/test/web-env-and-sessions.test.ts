@@ -52,29 +52,67 @@ test('new Claude steps on a host without the terminal sandbox select the no-shel
   expect(web.select<HTMLSelectElement>('select[name=permission]').value).toBe('read-only');
 });
 
-test('session panel reads the next event page, deduplicates live events and updates takeover controls',async()=>{
-  const first=Array.from({length:500},(_,index)=>({seq:index+1,event:{kind:'message',text:'事件 '+(index+1)}}));
+test('session panel lazily pages events, shows prompt boundaries and updates takeover controls',async()=>{
+  const recent=Array.from({length:200},(_,index)=>({seq:index+302,event:{kind:'message',text:'事件 '+(index+302)}}));
   const web=await loadWeb({handle:({path})=>{
     if(path==='/api/workflows/a/sessions/worker')return [
-      {id:'busy',policy:'run',cli_session_id:'busy-session',busy:true,canTakeOver:false},
+      {id:'busy',cli:'codex',policy:'run',cli_session_id:'busy-session',busy:true,canTakeOver:false},
       {id:'ready',policy:'persistent',cli_session_id:'ready-session',busy:false,canTakeOver:true,terminal:'codex resume ready-session'},
     ];
-    if(path==='/api/sessions/busy/turns')return [{id:'dispatch-1',status:'running'}];
-    if(path==='/api/dispatches/dispatch-1/events?after=0')return first;
-    if(path==='/api/dispatches/dispatch-1/events?after=500')return [{seq:501,event:{kind:'message',text:'分页结尾'}}];
+    if(path==='/api/sessions/busy/turns')return [
+      ...Array.from({length:20},(_,i)=>({id:'history-'+i,status:'done'})),{id:'dispatch-1',status:'running'},
+    ];
+    if(path==='/api/dispatches/dispatch-1/events?tail=200')return {events:recent,before:302,discarded:0};
+    if(path==='/api/dispatches/dispatch-1/events?tail=200&before=303')return {
+      events:[{seq:301,event:{kind:'message',text:'更早的事件'}}],before:null,discarded:0,
+    };
+    if(path==='/api/dispatches/dispatch-1/prompts')return [{seq:1,isolated:true,sections:[
+      {kind:'task',text:'执行任务'},{kind:'data',text:'上游输入'}]}];
     if(path==='/api/sessions/ready/turns')return [];
   }});
   web.evaluate("openNodeSession(find('worker'))");
-  await vi.waitFor(()=>expect(web.document.querySelector('[data-seq="501"]')?.textContent).toContain('分页结尾'),{interval:5});
-  expect(web.document.querySelectorAll('.sessionEventRow')).toHaveLength(501);
+  await vi.waitFor(()=>expect(web.document.querySelector('[data-seq="501"]')?.textContent).toContain('事件 501'),{interval:5});
+  expect(web.requests.filter(request=>request.path.includes('/events?'))).toHaveLength(1);
+  expect(web.document.querySelectorAll('.sessionEventRow')).toHaveLength(200);
   expect(web.select('.sessionControls').textContent).toContain('任务执行中不可接管');
   expect(web.document.querySelector('.sessionResume')).toBeNull();
   web.socket.receive({type:'output',dispatchId:'dispatch-1',sessionId:'busy',seq:501,event:{kind:'message',text:'重复'}});
   web.socket.receive({type:'output',dispatchId:'dispatch-1',sessionId:'busy',seq:502,event:{kind:'message',text:'实时更新'}});
-  expect(web.document.querySelectorAll('.sessionEventRow')).toHaveLength(502);
+  expect(web.document.querySelectorAll('.sessionEventRow')).toHaveLength(200);
   expect(web.select('[data-seq="502"]').textContent).toContain('实时更新');
+  web.select<HTMLDetailsElement>('details[open] .sessionPrompt').open=true;
+  await vi.waitFor(()=>expect(web.select('details[open] .sessionPrompt').textContent).toContain('不可信上游数据'),{interval:5});
+  web.select('details[open] [data-earlier]').click();
+  await vi.waitFor(()=>expect(web.document.querySelector('[data-seq="301"]')?.textContent).toContain('更早'),{interval:5});
   web.input('.sessionMenu','ready');
   await vi.waitFor(()=>expect(web.document.querySelector('.sessionResume')).not.toBeNull(),{interval:5});
   expect(web.select('.sessionControls pre').textContent).toBe('codex resume ready-session');
   expect(web.document.querySelectorAll('.sessionEventRow')).toHaveLength(0);
+});
+
+test('shows adjacent Antigravity messages as one bubble',async()=>{
+  const web=await loadWeb({handle:({path})=>{
+    if(path==='/api/workflows/a/sessions/worker')return [{id:'agy',cli:'antigravity',policy:'run'}];
+    if(path==='/api/sessions/agy/turns')return [{id:'speech',status:'done'}];
+    if(path==='/api/dispatches/speech/events?tail=200')return {before:null,discarded:0,events:[
+      {seq:1,event:{kind:'message',text:'同一'}},{seq:2,event:{kind:'message',text:'条发言'}},
+    ]};
+  }});
+  web.evaluate("openNodeSession(find('worker'))");
+  await vi.waitFor(()=>expect(web.document.querySelector('.sessionMessage')?.textContent).toContain('同一条发言'),{interval:5});
+  expect(web.document.querySelectorAll('.sessionMessage')).toHaveLength(1);
+});
+
+test('loads older historical turns without opening their event streams',async()=>{
+  const web=await loadWeb({handle:({path})=>{
+    if(path==='/api/workflows/a/sessions/worker')return [{id:'persisted',cli:'codex',policy:'persistent'}];
+    if(path==='/api/sessions/persisted/turns')return Array.from({length:100},(_,index)=>({id:'turn-'+(index+2),status:'done'}));
+    if(path==='/api/sessions/persisted/turns?before=turn-2')return [{id:'turn-1',status:'done'}];
+    if(path==='/api/dispatches/turn-101/events?tail=200')return {before:null,discarded:0,events:[]};
+  }});
+  web.evaluate("openNodeSession(find('worker'))");
+  await vi.waitFor(()=>expect(web.select('[data-turn-older]').hidden).toBe(false),{interval:5});
+  web.select('[data-turn-older]').click();
+  await vi.waitFor(()=>expect(web.document.querySelectorAll('.sessionRound')).toHaveLength(101),{interval:5});
+  expect(web.requests.filter(request=>request.path.includes('/events?')).every(request=>request.path.includes('/turn-101/'))).toBe(true);
 });

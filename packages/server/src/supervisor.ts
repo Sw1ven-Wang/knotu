@@ -215,8 +215,9 @@ export class Supervisor {
 
   usage(attempt:TeamAttempt,event:Extract<WeaveEvent,{kind:'usage'}>) {
     const units=(value?:number)=>Number.isSafeInteger(value)&&value!>=0?value!:null;
-    this.store.db.prepare(`UPDATE team_attempts SET input_tokens=coalesce(?,input_tokens),output_tokens=coalesce(?,output_tokens),
-      cached_tokens=coalesce(?,cached_tokens) WHERE id=?`).run(units(event.input),units(event.output),units(event.cached),attempt.id);
+    this.store.db.prepare(`UPDATE team_attempts SET input_tokens=coalesce(coalesce(input_tokens,0)+?,input_tokens),
+      output_tokens=coalesce(coalesce(output_tokens,0)+?,output_tokens),
+      cached_tokens=coalesce(coalesce(cached_tokens,0)+?,cached_tokens) WHERE id=?`).run(units(event.input),units(event.output),units(event.cached),attempt.id);
   }
 
   spawn(graph:Graph,dispatch:DispatchRow,owner:AgentNode,args:Args,enqueue:(memberId:string)=>Reply):Reply {

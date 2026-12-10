@@ -62,6 +62,7 @@ test('persists clarification, both confirmations and a hand-edited version befor
   expect(proposed.stage).toBe('awaiting_structure');
   expect(proposed.diff?.nodes.added).toEqual(['worker']);
   expect(proposed.draft?.nodes.find(node => node.id === 'worker')).toMatchObject({permission:'read-only'});
+  expect(await api(workflow+'/usage')).toMatchObject({bySource:{planning:{calls:3,tokens:{uncached:15,output:9}}}});
   expect((await api(workflow)).versionId).toBe(versionId);
   await api(workflow+'/runs?draft='+proposed.id,'POST',undefined,409);
   expect((await api(workflow+'/preflight','POST')).versionId).toBe(versionId);

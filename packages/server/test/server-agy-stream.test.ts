@@ -55,6 +55,16 @@ test('joins many small chunks of a step before counting events',()=>{
   expect(stream.flush()).toEqual([]);
 });
 
+test('keeps native Antigravity step indices and ignores empty lifecycle frames inside a thought',()=>{
+  const stream=streamEvents('antigravity');
+  const frame=(step_index:number,step_type:string,text_delta:string)=>({event:'step_update',step_update:{step_index,step_type,text_delta}});
+  expect(stream.accept(frame(4,'assistant_thought','先查')).events).toEqual([]);
+  expect(stream.accept(frame(99,'system_message','')).events).toEqual([]);
+  expect(stream.accept(frame(4,'assistant_thought','资料')).events).toEqual([]);
+  expect(stream.accept(frame(5,'assistant_thought','再核对')).events).toEqual([{kind:'reasoning',text:'先查资料'}]);
+  expect(stream.flush()).toEqual([{kind:'reasoning',text:'再核对'}]);
+});
+
 test.skipIf(!hasPosixToolLauncher)('uses the fallback for real Weave submit, delegate and message calls carrying exact Unicode data',async()=>{
   const text="don't\n中文";
   const design=linear('Antigravity tools',agent('lead','antigravity',{prompt:'[node=lead] [fallback-submit] '+

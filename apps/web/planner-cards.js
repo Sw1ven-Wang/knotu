@@ -139,6 +139,7 @@ function runCard(run){
   }).join('')+'</ul>'+
   (run.release?'<p class="planSha">已审核产物 <code>'+esc(run.release.sha.slice(0,12))+'</code></p>':''),'planRunCard');
  const scheduled=autoResumeCard(run);
+ if(run.usage)card.append(usageCard(run.usage));
  if(scheduled)card.append(scheduled);
  for(const meeting of run.meetings??[])card.append(teamMeetingCard(run,meeting));
  for(const team of run.teams??[])card.append(teamBudgetPanel(run,team));
@@ -148,6 +149,23 @@ function runCard(run){
  if(run.status==='done'&&run.members?.length)actions.push(planButton('提取团队模板',()=>extractTeamTemplate(run)));
  actions.push(planButton(run.release?'查看 diff / 合并':'查看运行详情',()=>{sideTab='result';openPanel('run')}));
  planActions(card,...actions);return card;
+}
+function usageLine(usage){
+ const n=value=>Number(value??0).toLocaleString('zh-CN');
+ const {tokens={},costUsd,costStatus}=usage;
+ return '未缓存输入 '+n(tokens.uncached)+' · 缓存读取 '+n(tokens.cache_read)+' · 缓存创建 '+n(tokens.cache_write)+
+  ' · 输出 '+n(tokens.output)+' · 成本 '+(costUsd==null?'未知':(costStatus==='partial'?'部分报价，':'估算 ')+
+    'USD '+Number(costUsd).toLocaleString('zh-CN',{maximumFractionDigits:6}));
+}
+function usageCard(usage){
+ const entries=(groups,names)=>Object.entries(groups??{}).map(([id,item])=>
+  '<dt>'+esc(names[id]??id)+'</dt><dd>'+esc(usageLine(item))+'</dd>').join('');
+ const names=Object.fromEntries(graph.nodes.map(node=>[node.id,node.name]));
+ const html=entries(usage.byCli,Object.fromEntries(Object.entries(cliTools).map(([id,tool])=>[id,tool.title])))+
+  entries(usage.byNode,names)+entries(Object.fromEntries(Object.entries(usage.bySource??{}).filter(([id])=>id!=='dispatch')),
+   {planning:'规划',deep:'深度检测'});
+ return planCard('用量与成本','activity','<p>'+esc(usage.measured?usageLine(usage):'暂无已测用量 · 成本未知')+'</p>'+
+  (html?'<details><summary>查看用量分组</summary><dl>'+html+'</dl></details>':''),'runUsageCard');
 }
 function teamMeetingCard(run,meeting){
  const label={queued:'等待讨论',running:'讨论进行中',done:'讨论结论',abstained:'讨论结束 · 全部弃权',

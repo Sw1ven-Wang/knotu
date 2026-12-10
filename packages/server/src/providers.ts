@@ -17,7 +17,12 @@ export const providerForCli = (cli: Cli) => cli === 'codex' ? 'openai' : cli ===
 const visible = (row: ProviderRow) => ({ id: row.id, name: row.name, kind: row.kind, baseUrl: row.base_url, model: row.model, hasSecret: Boolean(row.secret_ref) });
 
 export class Providers {
+  private observedSecrets?:string[];
   constructor(private store: Store, readonly directory: string) {}
+  allSecrets(){
+    return this.observedSecrets??=this.store.db.prepare('SELECT secret_ref FROM provider_profiles WHERE secret_ref IS NOT NULL').all()
+      .flatMap(row=>{try{return [readFileSync(join(this.directory,String(row.secret_ref)),'utf8')];}catch{return [];}});
+  }
   list() { return (this.store.db.prepare('SELECT * FROM provider_profiles ORDER BY name,id').all() as ProviderRow[]).map(visible); }
   private row(id: string): ProviderRow {
     const row = this.store.db.prepare('SELECT * FROM provider_profiles WHERE id=?').get(id) as ProviderRow | undefined;
@@ -69,12 +74,14 @@ export class Providers {
         'ON CONFLICT(id) DO UPDATE SET name=excluded.name,kind=excluded.kind,base_url=excluded.base_url,model=excluded.model,secret_ref=excluded.secret_ref')
         .run(profileId, name.trim(), kind, url.href.replace(/\/$/, ''), model.trim(), reference);
     } catch (error) { this.removeSecret(replacement); throw error; }
+    this.observedSecrets=undefined;
     if (old !== reference) this.removeSecret(old);
     return visible(this.row(profileId));
   }
   remove(id: string) {
     const row = this.row(id);
     this.store.db.prepare('DELETE FROM provider_profiles WHERE id=?').run(id);
+    this.observedSecrets=undefined;
     this.removeSecret(row.secret_ref);
   }
 }

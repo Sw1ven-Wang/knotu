@@ -1,6 +1,6 @@
 import { Environment } from './environment.js';
 import { Remedies } from './remedies.js';
-import { collectHistory } from './git-history.js';
+import { collectHistory,saveStoragePolicy,storagePolicy,storageUsage } from './git-history.js';
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { mkdir, realpath, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -259,19 +259,35 @@ export async function startServer(options: ServerOptions) {
       if (id && !action && method === 'PUT') {const value=providers.save(await body(request),id);environment.invalidate();return send(response,200,value);}
       if (id && !action && method === 'DELETE') {providers.remove(id);environment.invalidate();return send(response,200,{id});}
     }
+    if(resource==='settings'&&!action){
+      if(id==='retention'&&method==='GET')return send(response,200,storagePolicy(store));
+      if(id==='retention'&&method==='PUT')return send(response,200,saveStoragePolicy(store,await body(request)));
+      if(id==='pricing'&&method==='GET')return send(response,200,engine.usage.pricing());
+      if(id==='pricing'&&method==='PUT')return send(response,200,engine.usage.setPricing((await body(request)).rules));
+    }
+    if(resource==='environment'&&id==='storage'&&!action&&method==='GET')
+      return send(response,200,await storageUsage(store,engine.worktrees,engine.artifacts.blobsRoot));
+    if(resource==='environment'&&id==='gc'&&!action&&method==='POST')
+      return send(response,200,await engine.collectStorage());
+    if(resource==='usage'&&!id&&method==='GET')return send(response,200,engine.usage.view());
     if (resource === 'sessions' && id) {
-      if (action === 'turns' && !child && method === 'GET') return send(response,200,engine.sessions.turns(engine.sessions.get(id)));
+      if (action === 'turns' && !child && method === 'GET') return send(response,200,engine.sessions.turns(engine.sessions.get(id),query.get('before')??undefined));
       if (action === 'takeover' && !child && method === 'POST') {
         const data=await body(request);
         if(typeof data.prompt!=='string')throw new HttpError(400,'对话内容无效。');
         return send(response,202,await engine.takeover(id,data.prompt));
       }
     }
-    if (resource === 'dispatches' && id && action === 'events' && !child && method === 'GET') {
+    if (resource === 'dispatches' && id && !child && method === 'GET' && ['events','prompts'].includes(action??'')) {
       if (!store.dispatch(id)) throw new HttpError(404,'找不到派发。');
-      const after=Number(new URL(request.url!,'http://127.0.0.1').searchParams.get('after')||0);
-      if(!Number.isSafeInteger(after)||after<0)throw new HttpError(400,'事件游标无效。');
-      return send(response,200,engine.sessions.events(id,after));
+      if(action==='prompts')return send(response,200,engine.eventLog.prompts(id));
+      const after=query.has('after')?Number(query.get('after')):undefined;
+      const before=query.has('before')?Number(query.get('before')):undefined;
+      const tail=query.has('tail')?Number(query.get('tail')):undefined;
+      if([before,after,tail].some(value=>value!==undefined&&(!Number.isSafeInteger(value)||value<0))||
+        before!==undefined&&after!==undefined||tail!==undefined&&(tail<1||tail>200))throw new HttpError(400,'事件游标无效。');
+      if(tail===undefined&&before===undefined)return send(response,200,engine.sessions.events(id,after??0));
+      return send(response,200,engine.eventLog.page(id,{after,before,tail}));
     }
     if (resource === 'workflows') {
       if (id && action === 'planning' && !extra) {
@@ -285,7 +301,11 @@ export async function startServer(options: ServerOptions) {
         if (child === 'confirm-structure' && method === 'POST') return send(response,200,await engine.planning.confirmStructure(id,await body(request)));
         if (child === 'active-turn' && method === 'DELETE') return send(response,200,engine.planning.cancel(id,await body(request)));
       }
-      if (id && action === 'sessions' && child && method === 'GET') return send(response,200,engine.sessions.list(id,child));
+      if (id && action === 'sessions' && child && method === 'GET') return send(response,200,engine.sessions.list(id,child,query.get('before')??undefined));
+      if(id&&action==='usage'&&!child&&method==='GET'){
+        store.workflow(id);
+        return send(response,200,engine.usage.view({workflowId:id}));
+      }
       if (!id && method === 'GET') return send(response, 200, store.listWorkflows());
       if (!id && method === 'POST') {
         const data = await body(request), graph = graphFrom(data.graph);
@@ -338,6 +358,7 @@ export async function startServer(options: ServerOptions) {
       }
     }
     if (resource === 'runs' && id) {
+      if(!action&&method==='DELETE'){await engine.removeRun(id);return send(response,200,{id});}
       if (!action && method === 'GET') {await engine.refreshConflict(id);return send(response,200,engine.view(id));}
       if(action==='team-template'&&!child&&method==='POST')return send(response,201,engine.planning.extractTeam(id));
       if(action==='resolve-conflict'&&!child&&method==='POST')return send(response,200,await engine.resolveConflict(id,(await body(request)).node));

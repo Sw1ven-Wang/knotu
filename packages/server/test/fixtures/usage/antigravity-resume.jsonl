@@ -1,0 +1,2 @@
+{"event":"step_update","step_update":{"step_index":4,"step_type":"agent_response","state":"DONE","usage":{"input_tokens":10725,"output_tokens":47,"thinking_tokens":41,"cache_read_tokens":0,"total_tokens":10772}}}
+{"event":"result","result":{"status":"SUCCESS","num_turns":2,"usage":{"input_tokens":21296,"output_tokens":88,"thinking_tokens":76,"cache_read_tokens":0,"total_tokens":21384}}}

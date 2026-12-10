@@ -38,7 +38,7 @@ test('snapshots parallel writes, reviews exact merge, and publishes without touc
   expect(artifacts.map(item=>item.node)).toEqual(['a','b','join']);
   for(const item of artifacts)expect(git(directory,['rev-parse',String(item.sha)+'^{tree}']).trim()).toBe(item.tree);
   const registered=()=>app.store.db.prepare('SELECT path FROM worktrees WHERE run_id=?').all(run.id);
-  await vi.waitFor(()=>expect(registered()).toHaveLength(3));
+  await vi.waitFor(()=>expect(registered()).toHaveLength(2));
   app.store.db.prepare('UPDATE dispatches SET ended_at=? WHERE run_id=?')
     .run(new Date(Date.now()-8*86400000).toISOString(),run.id);
   await app.engine.worktrees.cleanup();

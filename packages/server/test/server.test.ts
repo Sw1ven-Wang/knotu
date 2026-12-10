@@ -58,14 +58,14 @@ function direct(fixture: Graph) {
 }
 
 test('creates and reopens the versioned SQLite schema with all architecture tables', () => {
-  expect(app.store.db.prepare('PRAGMA user_version').get()?.user_version).toBe(22);
+  expect(app.store.db.prepare('PRAGMA user_version').get()?.user_version).toBe(23);
   expect(app.store.db.prepare('PRAGMA foreign_keys').get()?.foreign_keys).toBe(1);
   expect(app.store.db.prepare('PRAGMA journal_mode').get()?.journal_mode).toBe('wal');
   const tables = app.store.db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(row => row.name);
   expect(tables).toEqual(expect.arrayContaining(['workflows','workflow_versions','provider_profiles','agent_sessions','runs','dispatches',
-    'events','submissions','delegations','mailbox','discussions','orchestration_log','planning_sessions','planning_turns']));
+    'events','submissions','delegations','mailbox','discussions','orchestration_log','planning_sessions','planning_turns','turn_prompts','turn_usage','usage_watermarks']));
   const second = new Store(join(directory, 'weave.sqlite'));
-  expect(second.db.prepare('PRAGMA user_version').get()?.user_version).toBe(22);
+  expect(second.db.prepare('PRAGMA user_version').get()?.user_version).toBe(23);
   second.db.close();
 });
 
@@ -74,6 +74,10 @@ test('upgrades a v15 store while preserving its saved graph', () => {
   const previous = new Store(database);
   const saved = previous.saveWorkflow(linear('已有工作流',agent('old','codex')),'old-workflow',true);
   previous.db.exec(`DROP TABLE run_auto_resume; DROP TABLE workspace_settings; DROP TABLE planning_turns; DROP TABLE planning_sessions;
+    DROP TABLE turn_prompts; DROP TABLE turn_usage; DROP TABLE usage_watermarks;
+    ALTER TABLE dispatches DROP COLUMN event_bytes; ALTER TABLE dispatches DROP COLUMN event_discarded;
+    ALTER TABLE dispatches DROP COLUMN last_summary; ALTER TABLE dispatches DROP COLUMN last_summary_seq;
+    ALTER TABLE worktrees DROP COLUMN purpose; ALTER TABLE orchestration_log DROP COLUMN payload_bytes;
     DROP INDEX dispatches_unclean; DROP TABLE team_ledgers; DROP TABLE team_meetings;
     DROP TABLE run_members; DROP TABLE team_attempts; DROP TABLE team_activations;
     ALTER TABLE dispatches DROP COLUMN team_id; ALTER TABLE dispatches DROP COLUMN team_mail_id;
@@ -83,7 +87,7 @@ test('upgrades a v15 store while preserving its saved graph', () => {
   previous.db.close();
   const upgraded = new Store(database);
   try {
-    expect(upgraded.db.prepare('PRAGMA user_version').get()?.user_version).toBe(22);
+    expect(upgraded.db.prepare('PRAGMA user_version').get()?.user_version).toBe(23);
     expect(upgraded.workflow(saved.id).version_id).toBe(saved.versionId);
     expect(upgraded.version(saved.versionId).nodes.find(node => node.id === 'old')).toMatchObject({ cli:'codex' });
     expect(upgraded.db.prepare('SELECT count(*) AS n FROM planning_turns').get()?.n).toBe(0);

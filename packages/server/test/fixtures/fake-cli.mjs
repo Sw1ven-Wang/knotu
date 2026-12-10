@@ -223,10 +223,14 @@ if(prompt.includes('[read-file-input]')){
 }
 const isolationFixture=prompt.match(/\[fixture-isolation=([^\]]+)\]/)?.[1];
 if(isolationFixture){
- const {paths,repository}=JSON.parse(Buffer.from(isolationFixture,'base64url'));
+ const {paths,repository,masked=[]}=JSON.parse(Buffer.from(isolationFixture,'base64url'));
  for(const path of paths)await access(path).then(()=>{throw Error('Synthetic sibling unexpectedly visible.')},error=>{
   if(error.code!=='ENOENT')throw error;
  });
+ for(const path of masked){
+  const bytes=await readFile(path).catch(error=>{if(!['ENOENT','EACCES','EPERM'].includes(error.code))throw error;return Buffer.alloc(0);});
+  if(bytes.length)throw Error('Observation state unexpectedly readable.');
+ }
  const mounts=(await readFile('/proc/self/mountinfo','utf8')).split('\n');
  if(!mounts.some(line=>{const fields=line.split(' ');return fields[4]===repository&&fields[5].split(',').includes('ro')}))
   throw Error('Repository did not have a read-only mount.');
@@ -335,6 +339,13 @@ if(prompt.includes('[leak]')){
  data.result=key;
 }
 if(prompt.includes('[large]'))for(let i=0;i<610;i++)console.log(JSON.stringify({type:'unknown',line:'a'.repeat(3000)}));
+if(prompt.includes('[long-history]')){
+ for(let i=1;i<=1750;i++)console.log(JSON.stringify({type:'item.completed',
+   item:{type:'agent_message',text:'检查记录 '+i+' · 本次验证保留历史事件与最新结果。'}}));
+}
+if(prompt.includes('[long-tool]'))console.log(JSON.stringify({type:'item.completed',item:{
+ type:'command_execution',command:'fixture',aggregated_output:'x'.repeat(2600000)+'\n长工具输出结尾',exit_code:0
+}}));
 const output = prompt.includes('本次序号和上次标记') ?
   { item: data, done: sequence >= 3, cursor: 'cursor-' + sequence } : data;
 const codexSetting = key => {
@@ -532,6 +543,7 @@ if (format === 'codex') {
  if(planning){
   await writeFile(value('--output-last-message'),answer);
   console.log('fake codex stdout');
+  console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:5,output_tokens:3}}));
  }else{
   console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:answer}}));
   console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:5,output_tokens:3}}));

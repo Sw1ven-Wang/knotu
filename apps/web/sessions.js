@@ -8,7 +8,7 @@ function eventMarkup(event){
  if(event.kind==='message'||event.kind==='error')return '<div class="sessionMessage '+(event.kind==='error'?'sessionError':'')+'"><small>'+label+'</small><p>'+esc(event.text)+'</p></div>';
  if(event.kind==='session')return '<small>CLI 会话 '+esc(event.cliSessionId)+'</small>';
  if(event.kind==='turn_end')return '<small>'+(event.ok?'回合完成':'回合失败')+'</small>';
- if(event.kind==='usage')return '<small>输入 '+esc(event.input??'—')+' · 输出 '+esc(event.output??'—')+' token'+(event.cached?' · 缓存 '+esc(event.cached):'')+'</small>';
+ if(event.kind==='usage')return '<small>输入 '+esc(event.input??'—')+' · 输出 '+esc(event.output??'—')+' token'+(event.cached!==undefined?' · 缓存读取 '+esc(event.cached):'')+(event.cacheWrite!==undefined?' · 缓存创建 '+esc(event.cacheWrite):'')+'</small>';
  const value=event.text??event.value??event.output??event.input??event.changes??event;
  const detail=event.name??event.command??(event.kind==='tool_result'&&event.id?.startsWith('weave_')?event.id:'');
  const content=event.kind==='command'?event.command+(event.output?'\n'+event.output:'')+(event.exitCode!==undefined?'\n退出码 '+event.exitCode:''):
@@ -61,18 +61,86 @@ function renderSessionControls(panel,session){
  if(session.terminal)controls.append(terminal);
 }
 
-function appendSessionEvent(panel,dispatchId,seq,event){
- const rows=panel.rows.get(dispatchId);
- if(!rows||rows.seen.has(seq))return;
- rows.seen.add(seq);
- rows.events.set(seq,event);
- const last=rows.container.lastElementChild;
- if(!last||Number(last.dataset.seq)<seq){
-  rows.container.insertAdjacentHTML('beforeend','<div class="sessionEventRow" data-seq="'+seq+'">'+eventMarkup(event)+'</div>');
- }else{
-  rows.container.innerHTML=[...rows.events].sort((a,b)=>a[0]-b[0]).map(([n,event])=>
-   '<div class="sessionEventRow" data-seq="'+n+'">'+eventMarkup(event)+'</div>').join('');
+function paintEvents(row){
+ const items=[...row.events].sort((a,b)=>a[0]-b[0]);
+ const groups=[];
+ for(const [seq,event] of items){
+  const last=groups.at(-1);
+  if(row.cli==='antigravity'&&event.kind==='message'&&last?.event.kind==='message'&&last.event.text.length+event.text.length<=12000){
+   last.event={...last.event,text:last.event.text+event.text};
+   last.lastSeq=seq;
+  }else groups.push({seq,lastSeq:seq,event});
  }
+ row.container.innerHTML=groups.map(({seq,lastSeq,event})=>
+  '<div class="sessionEventRow" data-seq="'+seq+'" data-last-seq="'+lastSeq+'">'+eventMarkup(event)+'</div>').join('');
+}
+function appendSessionEvent(panel,id,seq,event){
+ const row=panel.rows.get(id);
+ if(!row?.card.open||row.cursor!==null||row.events.has(seq))return;
+ row.events.set(seq,event);
+ if(row.events.size>200){
+  const first=Math.min(...row.events.keys());
+  row.events.delete(first);
+  row.before=Math.min(...row.events.keys());
+  row.older.hidden=false;
+ }
+ paintEvents(row);
+}
+async function loadSessionEvents(panel,id,row,cursor=null){
+ const request=++row.request;
+ row.cursor=cursor;
+ const current=()=>panel===sessionPanel&&row.card.isConnected&&row.card.open&&request===row.request;
+ try{
+  const page=await cliApi('dispatches/'+id+'/events?tail=200'+(cursor===null?'':'&before='+cursor));
+  if(!current())return;
+  const live=cursor===null?[...row.events].filter(([seq])=>seq>(page.events.at(-1)?.seq??0)):[];
+  const events=[...page.events.map(item=>[item.seq,item.event]),...live].slice(-200);
+  row.events=new Map(events);
+  row.before=events.length===200&&live.length?events[0][0]:page.before;
+  row.older.hidden=row.before==null;
+  row.latest.hidden=cursor===null;
+  row.newer.hidden=row.history.length<2;
+  row.note.textContent=page.discarded?'较早的 '+page.discarded+' 条事件已超出单回合容量。':'';
+  paintEvents(row);
+ }catch(error){if(current())row.note.textContent=error.message}
+}
+function sessionRound(panel,id){
+ const card=document.createElement('details');card.className='sessionRound';
+ card.innerHTML='<summary></summary><details class="sessionPrompt"><summary>实际提示词</summary><div></div></details>'+
+  '<div class="flex"><button type="button" data-earlier hidden>加载更早</button><button type="button" data-newer hidden>较新一页</button>'+
+  '<button type="button" data-latest hidden>回到最新</button></div>'+
+  '<small class="sessionPageNote" role="status"></small><div class="sessionEvents"></div>';
+ const prompt=card.querySelector('.sessionPrompt'),body=prompt.querySelector('div');
+ const row={card,container:card.querySelector('.sessionEvents'),older:card.querySelector('[data-earlier]'),
+  latest:card.querySelector('[data-latest]'),newer:card.querySelector('[data-newer]'),
+  note:card.querySelector('.sessionPageNote'),events:new Map(),history:[],cursor:null,request:0};
+ row.older.onclick=()=>{
+  if(row.before==null||row.before===row.cursor)return;
+  row.history.push(row.cursor);void loadSessionEvents(panel,id,row,row.before);
+ };
+ row.newer.onclick=()=>loadSessionEvents(panel,id,row,row.history.pop()??null);
+ row.latest.onclick=()=>{row.history=[];void loadSessionEvents(panel,id,row);};
+ prompt.ontoggle=async()=>{
+  if(!prompt.open||body.childElementCount)return;
+  try{
+   const records=await cliApi('dispatches/'+id+'/prompts');
+   body.innerHTML=records.length?records.map(({seq,isolated,sections})=>'<details open><summary>发送 '+esc(seq)+' · '+(isolated?'外层隔离':'原生 CLI 权限')+'</summary>'+
+    sections.map(section=>'<div><b>'+({system:'系统协议',task:'节点任务',data:'不可信上游数据'}[section.kind]||'提示词')+'</b><pre>'+esc(section.text)+'</pre></div>').join('')+'</details>').join(''):
+    '<p>此历史回合没有提示词记录。</p>';
+  }catch(error){body.textContent=error.message}
+ };
+ card.ontoggle=()=>{
+  if(card.open){
+   for(const other of panel.rows.values())if(other!==row)other.card.open=false;
+   panel.expanded=id;
+   row.history=[];
+   void loadSessionEvents(panel,id,row);
+  }else{
+   row.request++;row.events.clear();row.container.replaceChildren();
+   prompt.open=false;body.replaceChildren();
+  }
+ };
+ return row;
 }
 
 async function refreshSessionPanel(){
@@ -82,8 +150,10 @@ async function refreshSessionPanel(){
  const current=()=>panel===sessionPanel&&panel.root.isConnected&&request===panel.request;
  const errorLine=panel.root.querySelector('.sessionFeedback');
  try{
-  const sessions=await cliApi('workflows/'+graph.uid+'/sessions/'+panel.node.id);
+  const path='workflows/'+panel.workflowId+'/sessions/'+panel.node.id;
+  const latestSessions=await cliApi(path);
   if(!current())return;
+  const sessions=[...new Map([...latestSessions,...panel.olderSessions].map(item=>[item.id,item])).values()];
   const menu=panel.root.querySelector('.sessionMenu');
   const session=sessions.find(item=>item.id===panel.selected)||sessions.find(item=>item.busy)||sessions[0];
   const selected=session?.id;
@@ -91,41 +161,65 @@ async function refreshSessionPanel(){
    (policyLabels[item.policy]||item.policy)+' · '+(item.cli_session_id?.slice(0,8)||'等待 ID')+(item.busy?' · 执行中':''),item.id)));
   menu.hidden=sessions.length<2;
   if(selected)menu.value=selected;
+  const sessionButton=panel.root.querySelector('[data-session-older]');
+  sessionButton.hidden=panel.doneSessions||latestSessions.length<50;
+  sessionButton.onclick=async()=>{
+   sessionButton.disabled=true;
+   try{
+    const page=await cliApi(path+'?before='+encodeURIComponent(sessions.at(-1).id));
+    if(!current())return;
+    panel.olderSessions.push(...page);panel.doneSessions=page.length<50;
+    await refreshSessionPanel();
+   }catch(error){if(current())errorLine.textContent=error.message;}
+   finally{sessionButton.disabled=false;}
+  };
   renderSessionControls(panel,session);
   const list=panel.root.querySelector('.sessionRounds');
-  if(panel.showing!==selected){list.replaceChildren();panel.rows.clear();panel.showing=selected}
+  if(panel.showing!==selected){
+   list.replaceChildren();panel.rows.clear();panel.expanded=undefined;panel.showing=selected;
+   panel.olderTurns=[];panel.doneTurns=false;
+  }
+  const turnButton=panel.root.querySelector('[data-turn-older]');
+  turnButton.hidden=true;
   if(!selected)return;
-  const turns=await cliApi('sessions/'+selected+'/turns');
+  const latest=await cliApi('sessions/'+selected+'/turns');
   if(!current())return;
+  const turns=[...new Map([...panel.olderTurns,...latest].map(turn=>[turn.id,turn])).values()];
+  turnButton.hidden=panel.doneTurns||latest.length<100;
+  turnButton.onclick=async()=>{
+   turnButton.disabled=true;
+   try{
+    const page=await cliApi('sessions/'+selected+'/turns?before='+encodeURIComponent(turns[0].id));
+    if(!current())return;
+    panel.olderTurns.unshift(...page);panel.doneTurns=page.length<100;
+    await refreshSessionPanel();
+   }catch(error){if(current())errorLine.textContent=error.message;}
+   finally{turnButton.disabled=false;}
+  };
+  const auto=turns.findLast(turn=>turn.status==='running')?.id??turns.at(-1)?.id;
   for(const [index,turn] of turns.entries()){
    let row=panel.rows.get(turn.id);
    if(!row){
-    const card=document.createElement('details');card.className='sessionRound';
-    card.open=turn.status==='running'||index===turns.length-1;
-    card.innerHTML='<summary></summary><div class="sessionEvents"></div>';
-    list.append(card);
-    row={card,container:card.querySelector('.sessionEvents'),seen:new Set(),events:new Map()};
+    row=sessionRound(panel,turn.id);
+    row.cli=session.cli;
+    const following=turns.slice(index+1).find(item=>panel.rows.has(item.id));
+    list.insertBefore(row.card,following?panel.rows.get(following.id).card:null);
     panel.rows.set(turn.id,row);
+    row.card.open=(panel.expanded??auto)===turn.id;
    }
    row.card.querySelector('summary').textContent=(({takeover:'继续对话',delegate:'委托回合',message:'消息回合'})[turn.turn_kind]||'回合 '+(index+1))+' · '+
     ({running:'执行中',waiting:'等待委托结果',done:'已完成',failed:'失败',cancelled:'已取消',interrupted:'已中断',retrying:'待重试',retried:'已重试'})[turn.status];
-   let after=0;
-   while(row.seen.has(after+1))after++;
-   const events=await cliApi('dispatches/'+turn.id+'/events?after='+after);
-   if(!current())return;
-   events.forEach(item=>appendSessionEvent(panel,turn.id,item.seq,item.event));
-   if(events.length===500){
-    const more=await cliApi('dispatches/'+turn.id+'/events?after='+events.at(-1).seq);
-    if(current())more.forEach(item=>appendSessionEvent(panel,turn.id,item.seq,item.event));
-   }
+
   }
  }catch(error){if(current())errorLine.textContent=error.message}
 }
 
 function openNodeSession(node){
- openDialog(node.name+' · 会话','<section class="sessionPanel"><div class="sessionMeta"><small class="sessionIdentity">正在读取会话…</small><select class="sessionMenu" aria-label="选择会话" hidden></select></div><p class="sessionFeedback" role="status"></p><div class="sessionRounds"></div><div class="sessionControls"></div></section>');
+ openDialog(node.name+' · 会话','<section class="sessionPanel"><div class="sessionMeta"><small class="sessionIdentity">正在读取会话…</small><select class="sessionMenu" aria-label="选择会话" hidden></select></div>'+
+  '<button type="button" data-session-older hidden>加载更早的会话</button><p class="sessionFeedback" role="status"></p>'+
+  '<button type="button" data-turn-older hidden>加载更早的回合</button><div class="sessionRounds"></div><div class="sessionControls"></div></section>');
  const root=dlg.querySelector('.sessionPanel');
- const panel={root,node,rows:new Map(),drafts:new Map(),request:0};
+ const panel={root,node,workflowId:graph.uid,rows:new Map(),drafts:new Map(),request:0,olderSessions:[],olderTurns:[]};
  sessionPanel=panel;
  root.querySelector('.sessionMenu').onchange=event=>{panel.selected=event.target.value;void refreshSessionPanel()};
  void refreshSessionPanel();

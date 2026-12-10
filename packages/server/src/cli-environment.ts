@@ -45,3 +45,14 @@ export function planningExcerpt(value: string, maxBytes: number) {
   const bytes = Buffer.from(safe);
   return { text:new TextDecoder().decode(bytes.subarray(0,maxBytes),{stream:true}),truncated:bytes.length>maxBytes };
 }
+
+export function redactObservability<T>(value:T,secrets:string[]):T {
+  const escaped=secrets.flatMap(secret=>secret?[secret,JSON.stringify(secret).slice(1,-1)]:[]).filter(Boolean).sort((a,b)=>b.length-a.length);
+  const visit=(value:unknown):unknown=>{
+    if(typeof value==='string')return planningExcerpt(redactSecrets(value,escaped),Infinity).text;
+    if(Array.isArray(value))return value.map(visit);
+    if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).map(([key,item])=>[visit(key),visit(item)]));
+    return value;
+  };
+  return visit(value) as T;
+}

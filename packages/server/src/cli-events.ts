@@ -6,18 +6,23 @@ const text = (value: unknown) => typeof value === 'string' ? value : '';
 const blocks = (value: unknown) => Array.isArray(value) ? value.map(packet) : [];
 const raw = (value: unknown): WeaveEvent => ({ kind: 'raw', value: value as Json });
 const message = (value: unknown): WeaveEvent => ({ kind: 'message', text: text(value) });
-function usage(value: unknown): WeaveEvent {
+function usage(cli:Cli,value: unknown,model?:string): Extract<WeaveEvent,{kind:'usage'}> {
   const v = packet(value);
-  const number = (value: unknown) => typeof value === 'number' && Number.isFinite(value) ? value : undefined;
-  return { kind: 'usage', input: number(v.input_tokens ?? v.input), output: number(v.output_tokens ?? v.output),
-    cached: number(v.cached_input_tokens ?? v.cache_read_input_tokens ?? v.cache_read_tokens) };
+  const number = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value)&&value>=0 ? value : undefined;
+  const input=number(v.input_tokens??v.input??v.inputTokens);
+  const cached=number(v.cached_input_tokens??v.cache_read_input_tokens??v.cache_read_tokens??v.cacheReadInputTokens);
+  const cacheWrite=number(v.cache_creation_input_tokens??v.cache_write_input_tokens??v.cache_write_tokens??v.cacheCreationInputTokens);
+  return {kind:'usage',input,output:number(v.output_tokens??v.output??v.outputTokens),cached,
+    uncached:input===undefined?undefined:cli==='claude'?input:Math.max(0,input-(cached??0)-(cacheWrite??0)),
+    cacheWrite,thinking:number(v.reasoning_output_tokens??v.thinking_tokens??v.thinkingTokens??packet(v.output_tokens_details).thinking_tokens),
+    cumulative:cli!=='claude',model};
 }
 
 export function normalizeEvent(cli: Cli, value: unknown): { events: WeaveEvent[]; answer?: unknown; failure?: string } {
   const event = packet(value);
   if (cli === 'codex') {
     if (event.type === 'thread.started' && text(event.thread_id)) return { events: [{ kind: 'session', cliSessionId: text(event.thread_id) }] };
-    if (event.type === 'turn.completed') return { events: [usage(event.usage), { kind: 'turn_end', ok: true }] };
+    if (event.type === 'turn.completed') return { events: [usage(cli,event.usage,text(event.model)||undefined), { kind: 'turn_end', ok: true }] };
     if (event.type === 'turn.failed' || event.type === 'error') {
       const failure = text(packet(event.error).message ?? event.message) || 'Codex 回合失败。';
       return { events: [{ kind: 'error', text: failure }, ...(event.type === 'turn.failed' ? [{ kind: 'turn_end' as const, ok: false }] : [])],
@@ -59,7 +64,9 @@ export function normalizeEvent(cli: Cli, value: unknown): { events: WeaveEvent[]
     }
     if (event.type === 'result') {
       const failure = event.is_error ? text(event.result) || 'Claude Code 回合失败。' : undefined;
-      return { events: [...(failure ? [{ kind: 'error' as const, text: failure }] : []), usage(event.usage), { kind: 'turn_end', ok: !failure }],
+      const byModel=Object.entries(packet(event.model_usage_since_last_result));
+      const usages=byModel.length?byModel.map(([model,counters])=>usage(cli,counters,model)):[usage(cli,event.usage)];
+      return { events: [...(failure ? [{ kind: 'error' as const, text: failure }] : []), ...usages, { kind: 'turn_end', ok: !failure }],
         answer: event.structured_output ?? event.result, failure };
     }
   } else {
@@ -74,14 +81,15 @@ export function normalizeEvent(cli: Cli, value: unknown): { events: WeaveEvent[]
       return {events:[{kind:'tool_call',name:text(action.name??action.tool_name),input:(action.input??action.arguments??null) as Json}]};
     if (event.event === 'step_update') {
       const step = packet(event.step_update), delta = text(step.text_delta);
-      if (delta && /think|reason/i.test(text(step.step_type))) return { events: [{ kind: 'reasoning', text: delta }] };
+      if (delta && /think|reason|thought/i.test(text(step.step_type))) return { events: [{ kind: 'reasoning', text: delta }] };
       if (delta && /response|assistant/i.test(text(step.step_type))) return { events: [message(delta)] };
+      if(!delta&&/thought|think|reason|response|assistant|user_input|system_message/i.test(text(step.step_type)))return {events:[]};
     }
     if (event.event === 'result') {
       const result = packet(event.result), failure = result.status === 'SUCCESS' ? undefined : text(result.error) || 'Antigravity 回合失败。';
       const id = text(result.conversation_id ?? result.conversationId ?? event.conversation_id);
       return { events: [...(id ? [{ kind: 'session' as const, cliSessionId: id }] : []),
-        ...(failure ? [{ kind: 'error' as const, text: failure }] : []), usage(result.usage), { kind: 'turn_end', ok: !failure }],
+        ...(failure ? [{ kind: 'error' as const, text: failure }] : []), usage(cli,result.usage,text(result.model)||undefined), { kind: 'turn_end', ok: !failure }],
         answer: result.structured_output ?? result.response, failure };
     }
     if (event.event === 'message' && text(packet(event.message).content)) return { events: [message(packet(event.message).content)] };
@@ -106,13 +114,14 @@ export function streamEvents(cli:Cli){
       const event=packet(value), step=packet(event.step_update), fragment=normalized.events[0];
       if(cli==='antigravity'&&event.event==='step_update'&&normalized.events.length===1&&
         (fragment.kind==='message'||fragment.kind==='reasoning')){
-        const id=String(step.step_id??step.id??event.step_id??'');
+        const id=String(step.step_index??step.step_id??step.id??event.step_id??'');
         const events=pending&&(pending.id!==id||pending.kind!==fragment.kind||
           pending.text.length+fragment.text.length>12000)?flush():[];
         if(pending)pending.text+=fragment.text;
         else pending={id,kind:fragment.kind,text:fragment.text};
         return {events};
       }
+      if(!normalized.events.length)return normalized;
       return {...normalized,events:[...flush(),...normalized.events]};
     },
   };

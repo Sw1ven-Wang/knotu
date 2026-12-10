@@ -336,6 +336,7 @@ export class Planning {
           output = await this.engine.executePlanningTurn(turn.cli,{
             task, inputs: parse<Data>(JSON.stringify({ ...context, repair })), fields: [], round: 1, planning: true,
           },signal,{
+            workflowId:session.workflow_id,
             onProcess: identity => {
               if (!this.active(turn) || signal.aborted) throw Error('规划回合已失效。');
               this.store.db.prepare('UPDATE planning_turns SET process_json=? WHERE id=?').run(JSON.stringify(identity),turn.id);

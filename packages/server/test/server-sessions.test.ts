@@ -100,14 +100,16 @@ test.each([['codex','openai'],['claude','anthropic']] as const)('injects %s cred
   } finally { await new Promise<void>(done=>endpoint.close(()=>done())); }
 });
 
-test('bounds normalized event history and emits an explicit truncation event', async ()=>{
+test('retains the end of a large event stream and keeps the newest page bounded', async ()=>{
   await connect();
   const {id}=await api('workflows','POST',{graph:linear('截断',agent('a','codex',{prompt:'[node=a] [large]'}))},201);
   const run=await api('workflows/'+id+'/runs','POST',undefined,201);
   await event(update=>update.type==='run'&&update.run.id===run.id&&update.run.status==='done');
   const [dispatch]=await api('runs/'+run.id+'/dispatches');
-  const events=await api('dispatches/'+dispatch.id+'/events');
-  expect(events.some(({event}:{event:{kind:string}})=>event.kind==='truncated')).toBe(true);
+  const {events,before,discarded}=await api('dispatches/'+dispatch.id+'/events?tail=200');
+  expect(before).toBeGreaterThan(300);
+  expect(discarded).toBe(0);
+  expect(events.at(-1).event.kind).toBe('turn_end');
   expect(events.some(({event}:{event:{kind:string}})=>event.kind==='raw')).toBe(true);
   expect(Buffer.byteLength(JSON.stringify(events))).toBeLessThan(600*1024);
 });

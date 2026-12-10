@@ -75,7 +75,8 @@ export type WeaveEvent =
   | { kind: 'tool_result'; id: string; output: Json }
   | { kind: 'command'; command: string; output?: string; exitCode?: number }
   | { kind: 'file_change'; changes: Json }
-  | { kind: 'usage'; input?: number; output?: number; cached?: number }
+  | { kind: 'usage'; input?: number; output?: number; cached?: number; uncached?:number; cacheWrite?:number; thinking?:number;
+      cumulative?:boolean; model?:string }
   | { kind: 'turn_end'; ok: boolean }
   | { kind: 'raw'; value: Json }
   | { kind: 'result'; output: Data };
