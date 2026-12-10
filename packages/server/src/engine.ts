@@ -254,7 +254,7 @@ export class Engine {
   view(id: string) {
     const row = this.store.run(id), state = this.store.state(row);
     const dispatches = this.store.dispatches(id), cleanup = this.blockedProcesses(row.workflow_id);
-    return { id, workflowId: row.workflow_id, versionId: row.workflow_version_id, versionNumber:this.store.versionNumber(row.workflow_id,row.workflow_version_id), status: row.status,
+    return { id, reworkExhausted:this.reworkExhausted(row), reviewRejected:row.status==='done'&&Boolean(row.reason?.startsWith('返工已达到上限')), workflowId: row.workflow_id, versionId: row.workflow_version_id, versionNumber:this.store.versionNumber(row.workflow_id,row.workflow_version_id), status: row.status,
       autoResumeAt:row.status==='paused'?this.quota.view(id):null, quotaPaused:row.status==='paused'&&classifyFailure(row.reason??'')==='quota_exhausted',
       nodeProgress:this.runNodeProgress(row,dispatches),
       teams:this.supervisors.view(id),
@@ -414,6 +414,7 @@ export class Engine {
       const row = this.store.run(id);
       this.assertWorkflowAvailable(row.workflow_id);
       if (row.status !== 'paused') throw new HttpError(409, '只有暂停的运行可以继续。');
+      if(this.reworkExhausted(row))throw new HttpError(409,'返工已达到上限。可以结束运行并保留候选提交。');
       const graph=this.runGraph(row);
       if(limit!==undefined)graph.limit=limit;
       const issues=validateGraph(graph);
@@ -439,6 +440,32 @@ export class Engine {
     this.quota.disarm(id);
     this.changed(id);
     this.schedule();
+    return this.view(id);
+  }
+
+  private reworkExhausted(row:RunRow){
+    if(row.status!=='paused')return false;
+    const state=this.store.state(row);
+    if(!state.failedNode||!state.failure?.includes('次仍未通过'))return false;
+    const loop=this.runGraph(row).nodes.find(node=>node.id===state.failedNode);
+    return loop?.type==='loop'&&Boolean(loop.maxReworks)&&state.queue.some(token=>token.id===loop.id&&
+      (token.loopCounts?.[loop.id]??0)>=loop.maxReworks!);
+  }
+
+  finishRejected(id:string){
+    const row=this.store.run(id);
+    this.assertWorkflowAvailable(row.workflow_id);
+    this.assertProcessSafety(row.workflow_id);
+    if(!this.reworkExhausted(row)||this.artifacts.releaseView(id))
+      throw new HttpError(409,'此运行不能以审核未通过结束。');
+    this.store.transaction(()=>{
+      this.cancelChannels(id);
+      this.quota.cancel(id);
+      this.store.writeRun(id,this.store.state(row),'done','返工已达到上限，审核未通过，候选提交仍可检查。');
+      this.store.log(id,[{title:'审核未通过',output:'用户结束已达到返工上限的运行。'}]);
+    });
+    this.changed(id);
+    this.cleanWorktrees();
     return this.view(id);
   }
 
@@ -586,7 +613,8 @@ export class Engine {
     }
     if (state.running.length || candidates.length || this.store.dispatches(id).some(item=>item.status==='running'||item.status==='waiting')) return false;
     const summary = summarize(graph, state);
-    const reason = state.failure ?? (blocked.size ? '请重试被中断的派发。' : summary.pending ? '已到执行上限，请调整上限' : null);
+    const failure=state.failure?.replace('可调整此节点的返工上限后继续。','可以结束运行并保留候选提交。');
+    const reason = failure ?? (blocked.size ? '请重试被中断的派发。' : summary.pending ? '已到执行上限，请调整上限' : null);
     this.store.transaction(() => {
       this.store.writeRun(id, state, reason ? 'paused' : 'done', reason);
       if (!reason) this.logFinished(id, state, graph);

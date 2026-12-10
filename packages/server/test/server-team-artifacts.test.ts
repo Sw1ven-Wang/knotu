@@ -152,6 +152,12 @@ test.skipIf(!memberIsolationCommand())('a confirmed result-branch plan rejects s
   expect(finished.members.every((member:{workspace:string})=>member.workspace==='worktree')).toBe(true);
   expect(app.store.db.prepare('SELECT approved FROM artifact_reviews WHERE run_id=?').all(run.id)).toEqual([{approved:0},{approved:0},{approved:0}]);
   expect(finished.release).toBeUndefined();
+  expect(finished.reworkExhausted).toBe(true);
+  await api('runs/'+run.id+'/continue','POST',{},409);
+  const rejected=await api('runs/'+run.id+'/finish-rejected','POST');
+  expect(rejected).toMatchObject({status:'done',reviewRejected:true});
+  expect(rejected.release).toBeUndefined();
+  expect(git(directory,['for-each-ref','refs/heads/weave/result/']).trim()).toBe('');
   expect(await readFile(join(directory,'common.txt'),'utf8')).toBe('base\n');
   expect(git(directory,['rev-parse','HEAD']).trim()).toBe(base);
   expect(git(directory,['ls-files','--stage'])).toBe(index);
