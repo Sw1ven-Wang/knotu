@@ -1,7 +1,7 @@
 import { runInNewContext } from 'node:vm';
 import * as core from '@weave/core';
 import { once } from 'node:events';
-import { readFile, stat } from 'node:fs/promises';
+import { readFile, stat, writeFile } from 'node:fs/promises';
 import { request } from 'node:http';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -207,6 +207,38 @@ test('honors moderator stop and records abstention without failing the Run',asyn
   expect(finished.outputs).toEqual(['主持结论']);
   expect(finished.discussions[0].state).toMatchObject({round:1,consensus:false,transcript:[{node:'one',abstained:true},{node:'two',agree:true}]});
 },14000);
+
+test.each([
+  ['a failed CLI','',/fake failure/],
+  ['a 429 response',' [rate-limit]',/429/],
+])('pauses a discussion on %s and retries the same speaker on continue',async(_name,flag,reason)=>{
+  const gate=join(directory,'recover-discussion');
+  const run=await launch(debate([
+    agent('one','codex'),
+    agent('two','claude',{prompt:'[node=two] [fail-until='+gate+']'+flag}),
+  ]));
+  const paused=await runStatus(run.id,'paused');
+  expect(paused.reason).toMatch(reason);
+  expect(paused.outputs).toEqual([]);
+  expect(paused.discussions[0]).toMatchObject({status:'failed',state:{step:1,transcript:[{node:'one'}]}});
+  expect(app.store.dispatches(run.id).filter(row=>row.turn_kind==='discussion').map(row=>row.status)).toEqual(['done','failed']);
+  await writeFile(gate,'ready');
+  await api('runs/'+run.id+'/continue','POST',{});
+  const finished=await runStatus(run.id,'done');
+  expect(finished.discussions[0].state.transcript.map((item:{node:string})=>item.node)).toEqual(['one','two']);
+  expect(finished.outputs).toEqual(['总结结论']);
+},18000);
+
+test('does not deliver a discussion when all participants abstain',async()=>{
+  const run=await launch(debate([
+    agent('one','codex',{prompt:'[node=one] [abstain]'}),
+    agent('two','claude',{prompt:'[node=two] [abstain]'}),
+  ],{maxRounds:1}));
+  const paused=await runStatus(run.id,'paused');
+  expect(paused.reason).toContain('所有参与者均弃权');
+  expect(paused.outputs).toEqual([]);
+  expect(paused.discussions[0].state.transcript).toMatchObject([{node:'one',abstained:true},{node:'two',abstained:true}]);
+},18000);
 
 test("discussion completes with partial output when the budget is exhausted",async()=>{
   const hasBudget=app.engine.channels.hasBudget.bind(app.engine.channels);

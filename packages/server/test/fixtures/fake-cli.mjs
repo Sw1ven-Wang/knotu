@@ -63,6 +63,14 @@ if(waitFor){
 const delay = Number(prompt.match(/\[delay=(\d+)\]/)?.[1] ?? 0);
 if (delay) await new Promise(resolve => setTimeout(resolve, delay));
 if (prompt.includes('[linger]')) spawn(process.execPath, ['-e', 'setTimeout(()=>{},5000)'], {stdio:['ignore','inherit','inherit']}).unref();
+const failUntil=prompt.match(/\[fail-until=([^\]]+)\]/)?.[1];
+if (failUntil) {
+  try { await access(failUntil); }
+  catch {
+    console.error(prompt.includes('[rate-limit]')?'HTTP 429: too many requests':'fake failure');
+    process.exit(7);
+  }
+}
 if (prompt.includes('[failure]')) {
   console.error('fake failure');
   process.exit(7);
