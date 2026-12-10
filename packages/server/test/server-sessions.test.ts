@@ -217,3 +217,14 @@ test('requires the configured Anthropic credential again before reserving a take
   await api('sessions/'+session.id+'/takeover','POST',{prompt:'missing credentials'},422);
   expect(await api('sessions/'+session.id+'/turns')).toHaveLength(1);
 });
+
+test('truncates an oversized stdout line and still accepts the next protocol result',async()=>{
+  const run=await launch(linear('长流输出',agent('long','codex',{prompt:'[node=long] [long-line]'})));
+  const done=await runStatus(run.id,'done');
+  expect(done.outputs).toHaveLength(1);
+  const dispatch=app.store.dispatches(run.id)[0];
+  const events=await api('dispatches/'+dispatch.id+'/events');
+  expect(events).toEqual(expect.arrayContaining([expect.objectContaining({event:expect.objectContaining({
+    kind:'stdout',text:'单条 CLI 输出过长，已截断。',
+  })})]));
+},12000);

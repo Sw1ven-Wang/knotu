@@ -109,6 +109,13 @@ function clientInodes(clientPort:number,serverPort:number){
   return inodes;
 }
 
+type SocketObservation={at:number;pid?:number;fd?:string;birth?:string};
+const socketObservations=new Map<string,SocketObservation>();
+const rememberSocket=(key:string,observation:SocketObservation)=>{
+  if(socketObservations.size>=1024)socketObservations.delete(socketObservations.keys().next().value!);
+  socketObservations.set(key,observation);
+};
+
 export function connectionOwner<T>(entries:{identity:ProcessIdentity;owner:T}[],clientPort:number,serverPort:number,requireLeader=false):T|undefined{
   if(process.platform!=='linux'||!entries.length||!clientPort||!serverPort)return;
   try{
@@ -126,22 +133,40 @@ export function connectionOwner<T>(entries:{identity:ProcessIdentity;owner:T}[],
     if(!candidates.length)return;
     const inodes=clientInodes(clientPort,serverPort);
     if(!inodes.size)return;
+    const key=JSON.stringify([[...inodes].sort(),requireLeader,candidates.map(({identity})=>[identity.pid,identity.birth])]);
+    const now=Date.now(), previous=socketObservations.get(key);
+    const ownerAt=(pid:number,birth?:string)=>candidates.find(({identity,start,valid})=>{
+      const actual=belongsToDispatch(pid,identity,start);
+      return actual&&(!birth||birth===actual)&&BigInt(actual)>=BigInt(start)&&valid();
+    });
+    if(previous&&now-previous.at<250){
+      if(previous.pid===undefined)return;
+      try{
+        if(inodes.has(readlinkSync(previous.fd!))){
+          const candidate=ownerAt(previous.pid,previous.birth);
+          if(candidate)return candidate.owner;
+        }
+      }catch{ /* Re-resolve the socket after its observed descriptor changes. */ }
+    }
     for(const pid of readdirSync('/proc')){
       if(!/^\d+$/.test(pid))continue;
-      const candidate=Number(pid);
-      for(const {identity,owner,start,valid} of candidates){
-        const birth=belongsToDispatch(candidate,identity,start);
-        if(!birth||BigInt(birth)<BigInt(start))continue;
-        const directory='/proc/'+pid+'/fd';
-        try{
-          for(const fd of readdirSync(directory)){
-            try{
-              if(inodes.has(readlinkSync(join(directory,fd)))&&valid()&&belongsToDispatch(candidate,identity,start)===birth)return owner;
-            }catch{ /* The descriptor can close during inspection. */ }
-          }
-        }catch{ /* Processes can exit or be inaccessible during inspection. */ }
-      }
+      const directory='/proc/'+pid+'/fd';
+      try{
+        for(const fd of readdirSync(directory)){
+          try{
+            const path=join(directory,fd);
+            if(!inodes.has(readlinkSync(path)))continue;
+            const holder=Number(pid), candidate=ownerAt(holder);
+            if(!candidate)continue;
+            const birth=belongsToDispatch(holder,candidate.identity,candidate.start);
+            if(!birth||!inodes.has(readlinkSync(path)))continue;
+            rememberSocket(key,{at:now,pid:holder,fd:path,birth});
+            return candidate.owner;
+          }catch{ /* The descriptor can close during inspection. */ }
+        }
+      }catch{ /* Processes can exit or be inaccessible during inspection. */ }
     }
+    rememberSocket(key,{at:now});
   }catch{ /* The kernel did not provide a verified identity. */ }
 }
 

@@ -356,7 +356,8 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
           if (!cleanup && identity) cleanup = stopRecordedProcess(identity, true);
           return cleanup;
         };
-        const events: WeaveEvent[] = [], stdout: Buffer[] = [];
+        const events: WeaveEvent[]=[];
+        let lastStdoutLine='', planningResult='';
         let answer: unknown, turnFailure: string | undefined;
         let closed = false, failure: Error | undefined, stderr = '', wake: (() => void) | undefined;
         let forceSettle = () => {};
@@ -384,13 +385,29 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
         if (signal.aborted) abort();
         const decoderState=streamEvents(id);
         for (const [kind, stream] of [['stdout', outputStream], ['stderr', errorStream]] as const) {
-          let bytes = 0, pending = '';
+          let bytes = 0, pending = '', discarding=false;
           const decoder = new StringDecoder('utf8');
           function lines(text: string, end = false) {
             const fragments = (pending + text).split(/\r?\n/);
             pending = end ? '' : (fragments.pop() ?? '');
             for (const line of fragments) {
+              if(discarding){discarding=false;continue;}
               if (!line) continue;
+              if(line.length>2*resultLimit){
+                events.push({kind,text:'单条 CLI 输出过长，已截断。'});
+                continue;
+              }
+              if(kind==='stdout'){
+                lastStdoutLine=line.slice(-8192);
+                if(planning&&id!=='codex'){
+                  // Claude emits one JSON envelope. Antigravity emits a final result frame.
+                  if(id==='claude')planningResult=line;
+                  else if(line.includes('"result"')){
+                    try{if(object(json(line))?.event==='result')planningResult=line;}
+                    catch{ /* Ignore invalid non-result frames. */ }
+                  }
+                }
+              }
               if (kind === 'stdout' && (!planning||id==='codex')) {
                 try {
                   const normalized = decoderState.accept(json(line));
@@ -402,13 +419,18 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
               }
               events.push({ kind, text: redact(line).slice(0, 8192) });
             }
+            if(pending.length>2*resultLimit){
+              discarding=true;
+              pending='';
+              events.push({kind,text:'单条 CLI 输出过长，已截断。'});
+            }
+            if(events.length>=128){outputStream?.pause();errorStream?.pause();}
             notify();
           }
           stream.on('data', (chunk: Buffer) => {
             if(!failure&&!closed)idle?.refresh();
             bytes += chunk.length;
             if (bytes > outputLimit) { stop(Error('CLI 超出日志大小上限。')); return; }
-            if (kind === 'stdout' && (planning || id !== 'codex')) stdout.push(chunk);
             const text = decoder.write(chunk);
             if (kind === 'stderr') stderr = (stderr + text).slice(-1500);
             lines(text);
@@ -447,7 +469,7 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
               let detail = stderr.trim();
               if (!detail && id !== 'codex') {
                 try {
-                  const line = Buffer.concat(stdout).toString('utf8').trim().split(/\r?\n/).at(-1) ?? '';
+                  const line=lastStdoutLine;
                   const packet = object(json(line)), result = packet?.result;
                   detail = String(object(result)?.error ?? (typeof result === 'string' ? result : '')).slice(-1500);
                 } catch { /* The exit code remains available. */ }
@@ -469,7 +491,10 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
           if (gated && !signal.aborted && child.connected) child.send('start', error => { if (error) stop(error); });
           stdin.end(input);
           while (!closed || events.length) {
-            if (events.length) yield events.shift()!;
+            if(events.length){
+              yield events.shift()!;
+              if(events.length<64){outputStream.resume();errorStream.resume();}
+            }
             else await new Promise<void>(resolveWake => { wake = resolveWake; });
           }
           if (identity && !(await cleanTree())) throw Error('无法确认 CLI 进程树已停止。');
@@ -481,7 +506,7 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
             throw new TurnFailure(detail);
           }
           try {
-            const result = planning ? await parseAnswer(id, Buffer.concat(stdout).toString('utf8'), output, answer=>{
+            const result = planning ? await parseAnswer(id, planningResult||lastStdoutLine, output, answer=>{
               options.onPlanningAnswer?.(typeof answer==='string'?redact(answer):JSON.stringify(redact(answer)));
             })
               : options.structured === false ? { message: answer === undefined ? '' : typeof answer === 'string' ? answer : JSON.stringify(answer) }

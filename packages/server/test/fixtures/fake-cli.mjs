@@ -129,6 +129,7 @@ if (failUntil) {
     process.exit(7);
   }
 }
+if(prompt.includes('[long-line]'))console.log('x'.repeat(4*1024*1024+64));
 if (prompt.includes('[failure]')) {
   console.error('fake failure');
   process.exit(7);
