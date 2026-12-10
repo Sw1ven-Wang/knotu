@@ -10,7 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { expect, test, vi } from 'vitest';
 import { prepare } from '@weave/core';
 import { startServer } from '../src/server.js';
-import { app, directory, api, event, end, agent, graph, linear, launch, runStatus, initArtifactRepo, replaceApp } from './server-fixture.js';
+import { app, directory, api, browserCookie, event, end, agent, graph, linear, launch, runStatus, initArtifactRepo, replaceApp } from './server-fixture.js';
 
 function checkMap(result:{checks:{id:string;status:string;summary:string;detail?:string}[]}){
   return Object.fromEntries(result.checks.map(check=>[check.id,check]));
@@ -88,7 +88,7 @@ test('streams completed checks before an independent probe times out',async()=>{
   vi.stubEnv('FAKE_PROBE_SLOW','1');
   replaceApp(await startServer({workspace:directory,database:join(directory,'weave.sqlite'),port:0,environmentTimeout:800}));
   const res=await fetch(app.url+'api/environment?stream=1',{headers:{
-    Authorization:'Bearer '+app.token,Origin:new URL(app.url).origin,
+    Cookie:await browserCookie(),'X-Weave-Request':'1',Origin:new URL(app.url).origin,
   }});
   const reader=res.body!.getReader(), decoder=new TextDecoder();
   let accumulated='';

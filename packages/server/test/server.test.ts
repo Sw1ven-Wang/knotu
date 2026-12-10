@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { identifyProcess } from '../src/process-tree.js';
 import { once } from 'node:events';
-import { realpath, stat } from 'node:fs/promises';
+import { realpath, stat, writeFile } from 'node:fs/promises';
 import { request } from 'node:http';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -11,7 +11,7 @@ import { commit, createRun, prepare, reserveDispatches, schema } from '@weave/co
 import type { Data, Graph, Node } from '@weave/core';
 import { startServer } from '../src/server.js';
 import { Store } from '../src/store.js';
-import { app, directory, messages, api, connect, event, rawStatus, start, end, link, agent, graph, linear, replaceApp } from './server-fixture.js';
+import { app, directory, messages, api, connect, event, rawStatus, browserCookie, exchangeBootstrap, start, end, link, agent, graph, linear, replaceApp } from './server-fixture.js';
 
 const loop: Node = { id: 'loop', name: '返工', type: 'loop', maxReworks: 2 };
 const review = agent('review', 'claude', { fields: [{ name: 'approved', type: 'boolean' }, { name: 'feedback', type: 'string' }] });
@@ -69,15 +69,18 @@ test('creates and reopens the versioned SQLite schema with all architecture tabl
 });
 
 test('validates API and WebSocket credentials, origin and loopback host', async () => {
-  const origin = new URL(app.url).origin, auth = 'Bearer ' + app.token;
+  const origin = new URL(app.url).origin, cookie = await browserCookie();
   expect(await rawStatus({ Origin: origin })).toBe(401);
-  expect(await rawStatus({ Origin: origin, Authorization: 'Bearer wrong' })).toBe(401);
-  expect(await rawStatus({ Origin: 'http://other.test', Authorization: auth })).toBe(403);
-  expect(await rawStatus({ Host: 'other.test', Origin: origin, Authorization: auth })).toBe(403);
-  expect(await rawStatus({ Authorization: auth })).toBe(403);
-  expect(await rawStatus({ Authorization: auth, 'Sec-Fetch-Site': 'same-origin' })).toBe(200);
-  for (const [providedOrigin, token] of [[origin, 'wrong'], ['http://other.test', app.token]]) {
-    const rejected = new WebSocket(app.url.replace('http', 'ws') + 'api/events', ['weave', 'token.' + token], { origin: providedOrigin });
+  expect(await rawStatus({ Origin: origin, Cookie: 'invalid=x' })).toBe(401);
+  expect(await rawStatus({ Origin: 'http://other.test', Cookie: cookie })).toBe(403);
+  expect(await rawStatus({ Host: 'other.test', Origin: origin, Cookie: cookie })).toBe(403);
+  expect(await rawStatus({ Cookie: cookie })).toBe(403);
+  expect(await rawStatus({ Cookie: cookie, 'Sec-Fetch-Site': 'same-origin' })).toBe(200);
+  const write=await fetch(app.url+'api/settings/clis',{method:'PUT',
+    headers:{Origin:origin,Cookie:cookie,'Content-Type':'application/json'},body:'{}'});
+  expect(write.status).toBe(403);
+  for (const [providedOrigin, credentials] of ([[origin, {}], ['http://other.test', {Cookie:cookie}]] as [string,Record<string,string>][] )) {
+    const rejected = new WebSocket(app.url.replace('http', 'ws') + 'api/events', ['weave'], { origin: providedOrigin,headers:credentials });
     await expect(once(rejected, 'open')).rejects.toThrow(/401|403/);
   }
   await connect();
@@ -273,16 +276,28 @@ test('prohibits retry if the previous process identity cannot be verified', asyn
 });
 
 
-test('retains authentication across a workspace restart for existing HTTP and WebSocket clients', async () => {
-  const token = app.token;
-  await connect();
+test('uses one-time browser bootstrap and replaces legacy disk credentials on restart', async () => {
+  const cookie=await browserCookie(), port=app.port;
+  expect((await exchangeBootstrap(app)).status).toBe(401);
   await app.close();
-  const database = join(directory, 'weave.sqlite');
-  replaceApp(await startServer({workspace:directory,database,port:0}));
-  expect(app.token).toBe(token);
-  if(process.platform!=='win32')expect((await stat(database+'.token')).mode & 0o777).toBe(0o600);
-  await connect();
-  expect(await api('status')).toMatchObject({workspace:await realpath(directory)});
+  const database=join(directory,'weave.sqlite');
+  await writeFile(database+'.token','obsolete-fixture');
+  replaceApp(await startServer({workspace:directory,database,port}));
+  await expect(stat(database+'.token')).rejects.toMatchObject({code:'ENOENT'});
+  const origin=new URL(app.url).origin;
+  expect(await rawStatus({Origin:origin,Cookie:cookie})).toBe(401);
+  const bootstrap=await exchangeBootstrap(app);
+  expect(bootstrap.status).toBe(200);
+  const setCookie=bootstrap.headers.get('set-cookie')!;
+  expect(setCookie).toMatch(/; HttpOnly; SameSite=Strict; Path=\/$/);
+  expect(await rawStatus({Origin:origin,Cookie:setCookie.split(';',1)[0]})).toBe(200);
+  expect((await exchangeBootstrap(app)).status).toBe(401);
+});
+
+test('expires the unused bootstrap nonce',async()=>{
+  await app.close();
+  replaceApp(await startServer({workspace:directory,database:join(directory,'weave.sqlite'),port:0,bootstrapTtlMs:0}));
+  expect((await exchangeBootstrap(app)).status).toBe(401);
 });
 
 test('admits queued planning before the tail of a long workflow', async () => {

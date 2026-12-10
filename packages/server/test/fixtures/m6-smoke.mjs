@@ -33,8 +33,13 @@ for(const [cli,adapter] of app.engine.adapters){
   };
 }
 const origin=new URL(app.url).origin;
+const nonce=new URLSearchParams(new URL(app.bootstrapUrl).hash.slice(1)).get('bootstrap');
+const session=await fetch(origin+'/bootstrap',{method:'POST',headers:{Origin:origin,'X-Weave-Request':'1',
+  'Content-Type':'application/json'},body:JSON.stringify({nonce})});
+if(!session.ok)throw Error('Cannot bootstrap Weave smoke session.');
+const cookie=session.headers.get('set-cookie').split(';',1)[0];
 async function api(path,method='GET',data){
-  const res=await fetch(origin+'/api/'+path,{method,headers:{Origin:origin,Authorization:'Bearer '+app.token,'Content-Type':'application/json'},
+  const res=await fetch(origin+'/api/'+path,{method,headers:{Origin:origin,Cookie:cookie,'X-Weave-Request':'1','Content-Type':'application/json'},
     body:data===undefined?undefined:JSON.stringify(data)});
   const result=await res.json();
   if(!res.ok)throw Error(JSON.stringify(result));
@@ -90,7 +95,7 @@ try{
   if(fake){
     const paused=await run(simple(true),'paused');
     const browserFile=process.env.WEAVE_M6_BROWSER_FILE;
-    if(browserFile)await writeFile(browserFile,JSON.stringify({url:app.url+'#token='+app.token,workflow:flow.id,conflictWorkflow:paused.flow.id}),{mode:0o600,flag:'wx'});
+    if(browserFile)await writeFile(browserFile,JSON.stringify({url:app.issueBootstrapUrl(),workflow:flow.id,conflictWorkflow:paused.flow.id}),{mode:0o600,flag:'wx'});
     console.log(JSON.stringify({url:app.url,workflow:flow.id,conflictWorkflow:paused.flow.id}));
     await new Promise(resolve=>process.once('SIGTERM',resolve));
   }else{

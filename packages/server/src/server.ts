@@ -1,7 +1,7 @@
 import { Environment } from './environment.js';
 import { Remedies } from './remedies.js';
 import { collectHistory } from './git-history.js';
-import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { mkdir, realpath, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -15,7 +15,7 @@ import { TurnFiles } from './turn-files.js';
 import { Engine } from './engine.js';
 import { asObject, fields, graphFrom } from './graph.js';
 import { cliIds } from './runner.js';
-import { databasePath, HttpError, lockWorkspace, prepareDatabase, Store, workspaceToken } from './store.js';
+import { databasePath, HttpError, lockWorkspace, prepareDatabase, removeLegacyWorkspaceToken, Store } from './store.js';
 
 const defaultWeb = fileURLToPath(new URL('../../../apps/web/', import.meta.url));
 const maxBody = 2 * 1024 * 1024;
@@ -23,7 +23,7 @@ const contentTypes: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml', '.png': 'image/png', '.txt': 'text/plain; charset=utf-8', '.ico': 'image/x-icon',
 };
-export type ServerOptions = { workspace: string; port?: number; maxCli?: number; database?: string; webRoot?: string; timeoutOverride?: number; environmentTimeout?: number; turnTimeoutSeconds?:number; idleTimeoutSeconds?:number; rateRetries?:number; retryDelayMs?:number };
+export type ServerOptions = { workspace: string; port?: number; maxCli?: number; database?: string; webRoot?: string; timeoutOverride?: number; environmentTimeout?: number; turnTimeoutSeconds?:number; idleTimeoutSeconds?:number; rateRetries?:number; retryDelayMs?:number; bootstrapTtlMs?:number };
 
 function secured(response: ServerResponse) {
   response.setHeader('Cache-Control', 'no-store');
@@ -57,21 +57,30 @@ function matchesToken(actual: string, token: string): boolean {
   const a = Buffer.from(actual), b = Buffer.from(token);
   return a.length === b.length && timingSafeEqual(a, b);
 }
-export function checkRequest(request: IncomingMessage, port: number, token: string, websocket = false) {
-  const host = request.headers.host;
-  const allowed = port === 80 ? ['127.0.0.1', 'localhost', '127.0.0.1:80', 'localhost:80']
-    : ['127.0.0.1:' + port, 'localhost:' + port];
-  if (!host || !allowed.includes(host)) throw new HttpError(403, 'Host 无效。');
-  if (!websocket && !request.url?.startsWith('/api/')) return;
-  const origin = new URL('http://' + host).origin;
-  // Same-origin browser GET/HEAD commonly omits Origin and sends Fetch Metadata instead.
-  const sameOriginRead = !websocket && !request.headers.origin && ['GET', 'HEAD'].includes(request.method ?? '') &&
-    request.headers['sec-fetch-site'] === 'same-origin';
-  if (request.headers.origin !== origin && !sameOriginRead) throw new HttpError(403, 'Origin 无效。');
-  const actual = websocket
-    ? request.headers['sec-websocket-protocol']?.split(',').map(value => value.trim()).find(value => value.startsWith('token.'))?.slice(6)
-    : request.headers.authorization?.match(/^Bearer (.+)$/)?.[1];
-  if (!actual || !matchesToken(actual, token)) throw new HttpError(401, '请打开终端提供的 Weave 地址。');
+function checkHost(request:IncomingMessage,port:number):string {
+  const host=request.headers.host;
+  const allowed=port===80?['127.0.0.1','localhost','127.0.0.1:80','localhost:80']:
+    ['127.0.0.1:'+port,'localhost:'+port];
+  if(!host||!allowed.includes(host))throw new HttpError(403,'Host 无效。');
+  return new URL('http://'+host).origin;
+}
+
+const cookieName=(port:number)=>'weave_session_'+port;
+const loginRequired='请重新打开终端提供的 Weave 引导地址。';
+
+function checkBrowser(request:IncomingMessage,origin:string,websocket=false){
+  if(request.socket.remoteAddress!=='127.0.0.1')throw new HttpError(403,'管理连接必须来自 127.0.0.1。');
+  const read=['GET','HEAD'].includes(request.method??'');
+  const sameOriginRead=!websocket&&read&&!request.headers.origin&&request.headers['sec-fetch-site']==='same-origin';
+  if(request.headers.origin!==origin&&!sameOriginRead)throw new HttpError(403,'Origin 无效。');
+  if(!websocket&&!read&&request.headers['x-weave-request']!=='1')
+    throw new HttpError(403,'缺少 Weave 请求头。');
+}
+
+function authorize(request:IncomingMessage,port:number,session:string){
+  const name=cookieName(port)+'=';
+  const cookies=(request.headers.cookie??'').split(';').map(value=>value.trim()).filter(value=>value.startsWith(name));
+  if(cookies.length!==1||!matchesToken(cookies[0].slice(name.length),session))throw new HttpError(401,loginRequired);
 }
 
 export async function startServer(options: ServerOptions) {
@@ -88,9 +97,11 @@ export async function startServer(options: ServerOptions) {
   if(database===':memory:')await mkdir(dirname(defaultDatabase),{recursive:true,mode:0o700});
   else prepareDatabase(database);
   const release = lockWorkspace(database);
-  let store: Store, token: string;
-  try { token = workspaceToken(database); store = new Store(database); }
+  let store: Store;
+  try { removeLegacyWorkspaceToken(database); store = new Store(database); }
   catch (error) { release(); throw error; }
+  const session=randomBytes(32).toString('base64url');
+  let nonce=randomBytes(32).toString('base64url'), expires=0;
   const sockets = new WebSocketServer({ noServer: true, maxPayload: 1024,
     handleProtocols: protocols => protocols.has('weave') ? 'weave' : false });
   const providers = new Providers(store, database === ':memory:' ? join(workspace,'.weave-secrets') : database+'.secrets');
@@ -106,7 +117,7 @@ export async function startServer(options: ServerOptions) {
       if (socket.bufferedAmount > 8 * 1024 * 1024) socket.terminate();
       else socket.send(payload);
     }
-  }, providers, turnFiles, options.timeoutOverride,defaultDatabase+'.work',protectedPaths,token,{turnTimeoutMs:turnTimeoutSeconds*1000,idleTimeoutMs:idleTimeoutSeconds*1000,rateRetries,retryDelayMs});
+  }, providers, turnFiles, options.timeoutOverride,defaultDatabase+'.work',protectedPaths,session,{turnTimeoutMs:turnTimeoutSeconds*1000,idleTimeoutMs:idleTimeoutSeconds*1000,rateRetries,retryDelayMs});
   const environment=new Environment(workspace,dirname(database===':memory:'?defaultDatabase:resolve(database)),providers,maxCli,
     options.environmentTimeout,()=>engine.clis.enabled);
   const remedies=new Remedies(environment,engine,database,options.database===undefined?dirname(database):undefined);
@@ -276,7 +287,7 @@ export async function startServer(options: ServerOptions) {
     secured(response);
     try {
       if (closing || !ready) throw new HttpError(503, '服务正在关闭。');
-      checkRequest(request, port, token);
+      const origin=checkHost(request,port);
       if(request.url==='/turn-tools'&&request.method==='POST'){
         if(request.headers.origin||request.headers['sec-fetch-site'])throw new HttpError(403,'浏览器不可调用回合工具。');
         return send(response,200,await engine.tools.request(request.headers.authorization,()=>body(request),request.socket.remotePort,port));
@@ -285,7 +296,23 @@ export async function startServer(options: ServerOptions) {
       if (!target.startsWith('/') || target.startsWith('//')) throw new HttpError(400, '请求路径无效。');
       const pathname = new URL(target, 'http://127.0.0.1').pathname;
       if (pathname.startsWith('/api/') && !target.startsWith('/api/')) throw new HttpError(403, 'API 路径无效。');
-      if (pathname.startsWith('/api/')) {rejectAgentPeer(request);return await api(request,response,pathname);}
+      if(pathname==='/bootstrap'){
+        if(request.method!=='POST')throw new HttpError(405,'方法不支持。');
+        checkBrowser(request,origin);
+        rejectAgentPeer(request);
+        const {nonce:provided}=await body(request);
+        if(!nonce||Date.now()>=expires||typeof provided!=='string'||!matchesToken(provided,nonce))
+          throw new HttpError(401,loginRequired);
+        nonce='';
+        response.setHeader('Set-Cookie',cookieName(port)+'='+session+'; HttpOnly; SameSite=Strict; Path=/');
+        return send(response,200,{ok:true});
+      }
+      if(pathname==='/api'||pathname.startsWith('/api/')){
+        checkBrowser(request,origin);
+        authorize(request,port,session);
+        rejectAgentPeer(request);
+        return await api(request,response,pathname);
+      }
       if (!['GET', 'HEAD'].includes(request.method ?? '')) throw new HttpError(405, '方法不支持。');
       let decoded: string;
       try { decoded = pathname === '/' ? '/index.html' : decodeURIComponent(pathname); }
@@ -312,7 +339,8 @@ export async function startServer(options: ServerOptions) {
   server.on('upgrade', (request, socket, head) => {
     try {
       if (closing || !ready || request.url !== '/api/events') throw new HttpError(404, 'WebSocket 不存在。');
-      checkRequest(request, port, token, true);
+      checkBrowser(request,checkHost(request,port),true);
+      authorize(request,port,session);
       rejectAgentPeer(request);
       sockets.handleUpgrade(request, socket, head, connection => {
         connection.on('error', () => {});
@@ -333,6 +361,7 @@ export async function startServer(options: ServerOptions) {
     engine.tools.origin='http://127.0.0.1:'+port;
     await engine.recover();
     if(database!==':memory:'&&store.claimWriter())remedies.recoveredWriter();
+    expires=Date.now()+(options.bootstrapTtlMs??5*60_000);
     ready = true;
   } catch (error) {
     server.close();
@@ -342,7 +371,13 @@ export async function startServer(options: ServerOptions) {
     release();
     throw error;
   }
-  return { port, token, store, engine, url: 'http://127.0.0.1:' + port + '/', async close({ crash = false } = {}) {
+  const url='http://127.0.0.1:'+port+'/';
+  return { port, store, engine, url, bootstrapUrl:url+'#bootstrap='+nonce,
+    issueBootstrapUrl(){
+      nonce=randomBytes(32).toString('base64url');
+      expires=Date.now()+(options.bootstrapTtlMs??5*60_000);
+      return url+'#bootstrap='+nonce;
+    }, async close({ crash = false } = {}) {
     if (closing) return;
     closing = true;
     for (const socket of sockets.clients) socket.terminate();

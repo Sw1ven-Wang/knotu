@@ -57,7 +57,7 @@ export class Remedies {
     const providers=this.engine.providers.directory, turns=this.engine.turnFiles.root;
     const modes:ModeItem[]=[{path:providers,mode:0o700,directory:true},{path:turns,mode:0o700,directory:true}];
     if(this.managedDirectory)modes.push({path:this.managedDirectory,mode:0o700,directory:true});
-    if(this.database!==':memory:')for(const ext of ['','.token','.owner','-wal','-shm'])
+    if(this.database!==':memory:')for(const ext of ['','.owner','-wal','-shm'])
       modes.push({path:resolve(this.database+ext),mode:0o600});
     try{
       if(lstatSync(providers).isDirectory()){

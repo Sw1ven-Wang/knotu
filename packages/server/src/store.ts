@@ -1,6 +1,6 @@
 import { worktreeDefaults } from '@weave/core';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { closeSync, constants, fchmodSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { closeSync, mkdirSync, openSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -42,23 +42,8 @@ export function lockWorkspace(database: string): () => void {
   return () => lock.close();
 }
 
-export function workspaceToken(database: string): string {
-  const token = randomBytes(32).toString('base64url');
-  if (database === ':memory:') return token;
-  const path = database + '.token';
-  try {
-    writeFileSync(path, token, { mode: 0o600, flag: 'wx' });
-    return token;
-  } catch (error) {
-    if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw error;
-  }
-  const fd = openSync(path, constants.O_RDONLY | (process.platform === 'win32' ? 0 : constants.O_NOFOLLOW));
-  try {
-    if (process.platform !== 'win32') fchmodSync(fd, 0o600);
-    const existing = readFileSync(fd, 'utf8').trim();
-    if (!/^[A-Za-z0-9_-]{43}$/.test(existing)) throw Error('工作区令牌文件格式无效。');
-    return existing;
-  } finally { closeSync(fd); }
+export function removeLegacyWorkspaceToken(database:string) {
+  if(database!==':memory:')rmSync(database+'.token',{force:true});
 }
 
 export class Store {

@@ -28,7 +28,7 @@ test('repairs only owned state permissions and expired unreferenced turn directo
   await mkdir(outside);
   if(process.platform!=='win32'){
     await symlink(outside,join(app.engine.turnFiles.root,randomUUID()));
-    await chmod(join(directory,'weave.sqlite.token'),0o644);
+    await chmod(join(directory,'weave.sqlite'),0o644);
     await chmod(outside,0o755);
   }
   const snapshot=await api('environment');
@@ -38,7 +38,7 @@ test('repairs only owned state permissions and expired unreferenced turn directo
   await expect(stat(stale)).rejects.toThrow();
   if(process.platform!=='win32'){
     expect(snapshot.repairs).toContainEqual(expect.objectContaining({id:'fix-state-permissions',status:'done'}));
-    expect((await stat(join(directory,'weave.sqlite.token'))).mode&0o777).toBe(0o600);
+    expect((await stat(join(directory,'weave.sqlite'))).mode&0o777).toBe(0o600);
     expect((await stat(outside)).mode&0o777).toBe(0o755);
   }
   expect(await api('environment/repairs')).toContainEqual(expect.objectContaining({action:'clear-expired-turns',trigger:'auto',result:'done'}));

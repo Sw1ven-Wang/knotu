@@ -3,7 +3,7 @@ import { writeFile, stat, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, test, vi } from 'vitest';
 import { startServer } from '../src/server.js';
-import { api, app, directory, replaceApp, linear, agent } from './server-fixture.js';
+import { api, app, browserCookie, directory, replaceApp, linear, agent } from './server-fixture.js';
 
 test.skipIf(process.platform==='win32')('defaults by installation until the workspace saves an explicit choice',async()=>{
   const fake=process.env.WEAVE_TEST_CLI_CLAUDE!;
@@ -22,7 +22,7 @@ test.skipIf(process.platform==='win32')('defaults by installation until the work
   expect(await api('settings/clis')).toEqual({enabledClis:['codex','antigravity']});
   await api('settings/clis','PUT',{cli:'unknown',enabled:true},400);
   const crossOrigin=await fetch(app.url+'api/settings/clis',{method:'PUT',headers:{Origin:'https://example.invalid',
-    Authorization:'Bearer '+app.token,'Content-Type':'application/json'},body:JSON.stringify({cli:'codex',enabled:false})});
+    Cookie:await browserCookie(),'X-Weave-Request':'1','Content-Type':'application/json'},body:JSON.stringify({cli:'codex',enabled:false})});
   expect(crossOrigin.status).toBe(403);
 });
 

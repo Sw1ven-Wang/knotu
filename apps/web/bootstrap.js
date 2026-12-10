@@ -1,19 +1,16 @@
-const hashToken=new URLSearchParams(location.hash.slice(1)).get('token');
-if(hashToken){
- sessionStorage.setItem('weave.serverToken',hashToken);
- history.replaceState(null,'',location.pathname+location.search);
-}
-const serverToken=sessionStorage.getItem('weave.serverToken');
+sessionStorage.removeItem('weave.serverToken');
+const authFragment=new URLSearchParams(location.hash.slice(1));
+const bootstrapNonce=authFragment.get('bootstrap');
+if(bootstrapNonce||authFragment.has('token'))history.replaceState(null,'',location.pathname+location.search);
 const selectedWorkflowKey='weave.selectedWorkflow';
 const webState={designs:[],workflow:null,run:null,status:null};
 
 async function cliApi(path,method='GET',body){
- if(!serverToken)throw Error('请打开终端提供的 Weave 地址。');
  let response;
  try{
   response=await fetch('/api/'+path,{
-   method,credentials:'omit',cache:'no-store',signal:AbortSignal.timeout(15000),
-   headers:{Authorization:'Bearer '+serverToken,...(body==null?{}:{'Content-Type':'application/json'})},
+   method,credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(15000),
+   headers:{'X-Weave-Request':'1',...(body==null?{}:{'Content-Type':'application/json'})},
    body:body==null?undefined:JSON.stringify(body)
   });
  }catch{
@@ -35,6 +32,12 @@ function loadScript(src){
  });
 }
 async function boot(){
+ if(bootstrapNonce){
+  const response=await fetch('/bootstrap',{method:'POST',credentials:'same-origin',
+   headers:{'X-Weave-Request':'1','Content-Type':'application/json'},body:JSON.stringify({nonce:bootstrapNonce})});
+  // A second tab can already have the cookie from the first tab's exchange.
+  if(!response.ok&&response.status!==401)throw Error('无法完成 Weave 引导，请重新打开终端给出的地址。');
+ }
  [webState.status,webState.designs,webState.providers]=await Promise.all([cliApi('status'),cliApi('workflows'),cliApi('providers')]);
  const previous=sessionStorage.getItem(selectedWorkflowKey);
  const selected=webState.designs.find(entry=>entry.id===previous)||webState.designs[0];

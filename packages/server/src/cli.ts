@@ -43,7 +43,7 @@ async function main() {
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw Error('端口必须是 1 到 65535。');
   const server = await startServer({ workspace: values.workspace, port, maxCli,turnTimeoutSeconds:Number(values['turn-timeout']),
     idleTimeoutSeconds:Number(values['idle-timeout']),rateRetries:Number(values['rate-retries']) });
-  console.log(server.url + '#token=' + server.token);
+  console.log(server.bootstrapUrl);
   let shuttingDown = false;
   const stop = () => {
     if (shuttingDown) return;

@@ -105,7 +105,7 @@ function renderPublishedArtifact(body,run){
 }
 function listenRuns(){
  if(runSocket)return;
- const socket=new WebSocket(location.origin.replace(/^http/,'ws')+'/api/events',['weave','token.'+serverToken]);
+ const socket=new WebSocket(location.origin.replace(/^http/,'ws')+'/api/events',['weave']);
  runSocket=socket;
  socket.onmessage=event=>{
   const update=JSON.parse(event.data);

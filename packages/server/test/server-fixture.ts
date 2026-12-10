@@ -37,9 +37,27 @@ afterEach(async () => {
   await rm(directory, { recursive: true, force: true });
 });
 
+type TestServer=Awaited<ReturnType<typeof startServer>>;
+const browserSessions=new WeakMap<TestServer,Promise<string>>();
+export function exchangeBootstrap(server:TestServer,nonce=new URLSearchParams(new URL(server.bootstrapUrl).hash.slice(1)).get('bootstrap')){
+  return fetch(server.url+'bootstrap',{method:'POST',headers:{Origin:new URL(server.url).origin,
+    'X-Weave-Request':'1','Content-Type':'application/json'},body:JSON.stringify({nonce})});
+}
+export function browserCookie(server=app){
+  let cookie=browserSessions.get(server);
+  if(!cookie){
+    cookie=exchangeBootstrap(server).then(response=>{
+      expect(response.status).toBe(200);
+      return response.headers.get('set-cookie')!.split(';',1)[0];
+    });
+    browserSessions.set(server,cookie);
+  }
+  return cookie;
+}
+
 export async function api(path: string, method = 'GET', data?: unknown, expected = 200) {
   const response = await fetch(app.url + 'api/' + path, {
-    method, headers: { Origin: new URL(app.url).origin, Authorization: 'Bearer ' + app.token,
+    method, headers: { Origin: new URL(app.url).origin, Cookie: await browserCookie(), 'X-Weave-Request':'1',
       ...(data === undefined ? {} : { 'Content-Type': 'application/json' }) },
     body: data === undefined ? undefined : JSON.stringify(data),
   });
@@ -48,7 +66,7 @@ export async function api(path: string, method = 'GET', data?: unknown, expected
   return result;
 }
 export async function connect() {
-  socket = new WebSocket(app.url.replace('http', 'ws') + 'api/events', ['weave', 'token.' + app.token], { origin: new URL(app.url).origin });
+  socket = new WebSocket(app.url.replace('http', 'ws') + 'api/events', ['weave'], { origin: new URL(app.url).origin, headers:{Cookie:await browserCookie()} });
   socket.on('message', packet => messages.push(JSON.parse(packet.toString())));
   await once(socket, 'open');
 }

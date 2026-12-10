@@ -96,13 +96,14 @@ function clientInodes(clientPort:number,serverPort:number){
   const inodes=new Set<string>();
   // The IPv4 listener also accepts connections from IPv4-mapped client sockets.
   for(const [table,address] of [['tcp','0100007F'],['tcp6','0000000000000000FFFF00000100007F']]){
-    const local=address+':'+port(clientPort),remote=address+':'+port(serverPort);
+    const remote=address+':'+port(serverPort);
     let listing:string;
     try{listing=readFileSync('/proc/net/'+table,'utf8');}
     catch(error){if(table==='tcp6'&&(error as NodeJS.ErrnoException).code==='ENOENT')continue;throw error;}
     for(const line of listing.split('\n').slice(1)){
       const [,source,destination,state, , , , , ,inode]=line.trim().split(/\s+/);
-      if(source===local&&destination===remote&&state==='01'&&inode!=='0')inodes.add('socket:['+inode+']');
+      const [ip,sourcePort]=source?.split(':')??[];
+      if(sourcePort===port(clientPort)&&/^(?:[0-9A-F]{6}7F|0000000000000000FFFF0000[0-9A-F]{6}7F)$/.test(ip)&&destination===remote&&state==='01'&&inode!=='0')inodes.add('socket:['+inode+']');
     }
   }
   return inodes;
