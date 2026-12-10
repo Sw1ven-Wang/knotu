@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 import { writeFile } from 'node:fs/promises';
 import { expect,test,vi } from 'vitest';
+import { dynamicTeamGraph } from '@weave/core';
 import { startServer } from '../src/server.js';
 import { agent,api,app,directory,fixtureRoot,initArtifactRepo,linear,replaceApp,runStatus,tool } from './server-fixture.js';
 
@@ -157,6 +158,14 @@ test('keeps a meeting open when speech dispatches run out and continues after an
   expect(done.meetings[0].state.transcript).toHaveLength(2);
   expect(done.records.some((row:{title:string})=>row.title==='追加团队预算')).toBe(true);
 },20000);
+
+test('a read-only team passes custom deliverable and acceptance to the supervisor',()=>{
+  const graph=dynamicTeamGraph({goal:'检查目录',deliverable:'模块清单',acceptance:'每项附上路径',
+    supervisor:'codex',allowedClis:['codex'],limit:12});
+  expect(graph.nodes.find(node=>node.id==='supervisor')).toMatchObject({
+    permission:'read-only',prompt:expect.stringContaining('交付物：模块清单。验收标准：每项附上路径。'),
+  });
+});
 
 test('a suggested writable team needs affirmative approval and generates an independent reviewer',async()=>{
   await initArtifactRepo();

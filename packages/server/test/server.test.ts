@@ -1,3 +1,4 @@
+import { hasLinuxProcSocket, isWindows } from './platform-skips.js';
 import { spawn } from 'node:child_process';
 import { identifyProcess } from '../src/process-tree.js';
 import { once } from 'node:events';
@@ -244,18 +245,18 @@ test('rejects a second server for the same database while the first is open', as
   expect((await api('status')).workspace).toBe(await realpath(directory));
 });
 
-test.skipIf(process.platform === 'win32')('finishes after the CLI exits even if a descendant inherited stdout', async () => {
+test('finishes after the CLI exits even if a descendant inherited stdout', async () => {
   await connect();
   const fixture = linear('退出排空', agent('linger', 'codex', { prompt: '[node=linger] [linger]' }));
   const workflow = await api('workflows', 'POST', { graph: fixture }, 201);
   const before = Date.now();
   const run = await api('workflows/' + workflow.id + '/runs', 'POST', undefined, 201);
   await event(item => item.type === 'run' && item.run.id === run.id && item.run.status === 'done');
-  expect(Date.now()-before).toBeLessThan(2500);
+  expect(Date.now()-before).toBeLessThan(isWindows?6500:2500);
 });
 
 
-test.skipIf(process.platform !== 'linux')('stops a recorded orphan before allowing an interrupted dispatch to retry', async () => {
+test.skipIf(!hasLinuxProcSocket)('stops a recorded orphan before allowing an interrupted dispatch to retry', async () => {
   const fixture = linear('残留进程', agent('slow', 'codex'));
   const workflow = await api('workflows', 'POST', { graph: fixture }, 201);
   const run = await api('workflows/' + workflow.id + '/runs', 'POST', undefined, 201);

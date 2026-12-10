@@ -18,7 +18,7 @@ beforeEach(async () => {
   await Promise.all([mkdir(workspace), mkdir(webRoot)]);
 });
 
-afterEach(() => rm(root, {recursive:true, force:true}));
+afterEach(() => rm(root, {recursive:true, force:true, maxRetries:5, retryDelay:100}));
 
 it('rejects the configured workspace or a descendant as the Web root', async () => {
   const nested = join(workspace, 'app');
@@ -28,11 +28,9 @@ it('rejects the configured workspace or a descendant as the Web root', async () 
   }
 });
 
-it.skipIf(process.platform === 'win32')('rejects build artifacts resolved into the configured workspace', async () => {
-  const bundle = join(workspace, 'bundle.js');
-  await writeFile(bundle, '');
-  await mkdir(join(webRoot, 'vendor'));
-  await symlink(bundle, join(webRoot, 'vendor', 'weave-core.js'));
+it('rejects build artifacts resolved into the configured workspace', async () => {
+  await writeFile(join(workspace, 'weave-core.js'), '');
+  await symlink(workspace, join(webRoot, 'vendor'), 'junction');
   await expect(startServer({workspace, webRoot, port:0})).rejects.toThrow('必须位于工作区与隔离 worktree 之外');
 });
 

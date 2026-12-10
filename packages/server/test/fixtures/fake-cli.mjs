@@ -2,7 +2,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { once } from 'node:events';
 import { execFileSync, execSync, spawn } from 'node:child_process';
-import { appendFileSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
 
 import { join, dirname, matchesGlob } from 'node:path';
@@ -29,7 +29,7 @@ if(args.join(' ')==='login status'||args.join(' ')==='auth status'){
 for await (const chunk of process.stdin) chunks.push(chunk);
 let prompt = Buffer.concat(chunks).toString('utf8');
 const format = args[0]==='exec'?'codex':args[0]==='-p'?'claude':'antigravity';
-const settingsValue=()=>{const valueArg=value('--settings');return JSON.parse(valueArg?.startsWith('/')?readFileSync(valueArg,'utf8'):valueArg)};
+const settingsValue=()=>{const valueArg=value('--settings');return JSON.parse(valueArg&&existsSync(valueArg)?readFileSync(valueArg,'utf8'):valueArg)};
 if(format==="claude"&&prompt.includes("[sandbox-deny]")){
  const settings=settingsValue();
  const roots=settings.sandbox.filesystem.denyRead;
@@ -120,7 +120,7 @@ if(waitFor){
 }
 const delay = Number(prompt.match(/\[delay=(\d+)\]/)?.[1] ?? 0);
 if (delay) await new Promise(resolve => setTimeout(resolve, delay));
-if (prompt.includes('[linger]')) spawn(process.execPath, ['-e', 'setTimeout(()=>{},5000)'], {stdio:['ignore','inherit','inherit']}).unref();
+if (prompt.includes('[linger]')) spawn(process.execPath, ['-e', 'setTimeout(()=>{},8000)'], {stdio:['ignore','inherit','inherit']}).unref();
 const failUntil=prompt.match(/\[fail-until=([^\]]+)\]/)?.[1];
 if (failUntil) {
   try { await access(failUntil); }
@@ -151,7 +151,7 @@ const data = Object.fromEntries(Object.entries(fields).map(([name, field]) => [n
 if(fields.summary&&prompt.includes('[team-data]'))data.data={from:task};
 const verifyInputs=[...prompt.matchAll(/\[check-base=([^:]+):([^\]]+)\]/g)];
 const verifyInput=verifyInputs.at(-1);
-if(verifyInput&&await readFile(verifyInput[1],'utf8')!==verifyInput[2]+'\n')throw Error('Expected base contents were not preserved');
+if(verifyInput&&(await readFile(verifyInput[1],'utf8')).replace(/\r\n/g,'\n')!==verifyInput[2]+'\n')throw Error('Expected base contents were not preserved');
 const artifactWrites=[...prompt.matchAll(/\[write=([a-z0-9_.-]+):([^\]]+)\]/g)];
 const artifactWrite=artifactWrites.at(-1);
 if(artifactWrite)await writeFile(artifactWrite[1],artifactWrite[2]+'\n');

@@ -1,0 +1,99 @@
+import { expect, test, vi } from 'vitest';
+import { loadWeb, webGraph, webRun } from './web-harness.js';
+
+const button=(root:ParentNode,text:string)=>[...root.querySelectorAll('button')].find(item=>item.textContent===text)!;
+
+test('clarification accepts a choice and free text and offers recommended defaults',async()=>{
+  const web=await loadWeb();
+  web.evaluate(`document.body.append(clarifyCard({id:'clarify',output:{questions:[
+    {text:'检查范围？',options:['全项目','当前目录']}
+  ]}},true))`);
+  const card=web.select('.clarifyCard'),send=button(card,'发送回答');
+  expect(send.disabled).toBe(true);
+  expect(button(card,'按推荐默认直接给出方案').disabled).toBe(false);
+  web.input('.planFree textarea','仅看测试','input');
+  expect(send.disabled).toBe(false);
+  web.input('.planFree textarea','  ','input');
+  expect(send.disabled).toBe(true);
+  web.select<HTMLInputElement>('.clarifyCard input[value="1"]').click();
+  web.input('.planFree textarea','排除依赖','input');
+  expect(send.disabled).toBe(false);
+  expect(web.evaluate('questionForm')).toMatchObject({answers:{0:1},free:'排除依赖'});
+});
+
+test('restatement invalidates write authorization when scope or role CLI changes',async()=>{
+  const web=await loadWeb();
+  web.evaluate(`document.body.append(restateCard({
+    goal:'修正单元测试',deliverable:'Git 提交',acceptance:'测试通过',
+    scope:'worktree',assumptions:[],bounds:{limit:12},
+    roles:[{id:'writer',name:'实现',cli:'codex',permission:'workspace-write',responsibility:'改代码'}]
+  },true,1))`);
+  const card=web.select('.restateCard'),submit=button(card,'确认需求，生成草稿');
+  const grant=web.select<HTMLInputElement>('.planGrant input');
+  expect(submit.disabled).toBe(true);
+  grant.click();
+  expect(submit.disabled).toBe(false);
+  web.input('[data-plan-scope]','result-branch');
+  expect(grant.checked).toBe(false);
+  expect(submit.disabled).toBe(true);
+  grant.click();
+  web.input('[data-role-cli]','claude');
+  expect(grant.checked).toBe(false);
+  expect(submit.disabled).toBe(true);
+  web.input('[data-plan-scope]','read-only');
+  expect(web.select('.planGrant').hidden).toBe(true);
+  expect(submit.disabled).toBe(false);
+});
+
+test('outline opens a canvas highlighting additions, changes and removals',async()=>{
+  const web=await loadWeb();
+  const draft=webGraph();
+  draft.nodes.push({...draft.nodes[1],id:'new',name:'新增审核',x:240,y:280});
+  const session={id:'plan',stage:'awaiting_structure',revision:4,draftRevision:2,draft,
+    diff:{nodes:{added:['new'],changed:['worker'],removed:['old']},
+      edges:{added:[],changed:[],removed:[]},channels:{added:[],changed:[],removed:[]}},
+    removed:{nodes:[{id:'old',type:'agent',name:'旧节点',x:218,y:430}]},
+    turns:[{id:'outline',status:'done',inputRevision:1,input:{text:''},output:{stage:'plan',notes:'新增审核'}}]};
+  web.evaluate('updatePlanningSession('+JSON.stringify(session)+')');
+  button(web.select('.outlineCard'),'查看草稿').click();
+  expect(web.select('#planningBanner').textContent).toContain('草稿预览');
+  expect(web.select('#nodes .node.planAdded[data-id=new]').textContent).toContain('新增审核');
+  expect(web.select('#nodes .node.planChanged[data-id=worker]').textContent).toContain('worker');
+  expect(web.select('#nodes .node.planRemoved').textContent).toContain('旧节点');
+});
+
+test('run card shows quota countdown and submits extra dispatches for a reserved budget',async()=>{
+  const run={...webRun('run-a','a'),revision:2,status:'paused',quotaPaused:true,autoResumeAt:Date.now()+125_000,
+    teams:[{ownerNode:'worker',activeElapsedSeconds:4,maxWallTimeSeconds:60,dispatches:2,reserved:1,maxDispatches:4,exhausted:'dispatches'}]};
+  const web=await loadWeb({handle:request=>request.path==='/api/runs/run-a/continue'?({...run,status:'running',revision:3}):undefined});
+  web.socket.receive({type:'run',run});
+  const card=web.select('.planRunCard');
+  expect(card.textContent).toContain('正式版本 v3');
+  expect(web.select('.autoResumeCard').textContent).toContain('提供方额度耗尽');
+  expect(web.select('[data-auto-resume-at]').textContent).toMatch(/2 分 \d 秒/);
+  expect(button(card,'取消自动继续').disabled).toBe(false);
+  button(card,'追加 10 次派发并继续').click();
+  await vi.waitFor(()=>expect(web.requests).toContainEqual({
+    path:'/api/runs/run-a/continue',method:'POST',body:{teamBudget:{ownerNode:'worker',addDispatches:10}},
+  }),{interval:5});
+});
+
+test('workflow switch flushes the pending save and ignores the previous workflow socket updates',async()=>{
+  const a=await loadWeb({handle:request=>request.method==='PUT'?{versionId:'v-a-edited'}:undefined});
+  a.evaluate("graph.goal='A 的未保存修改'; queueTaskSave();");
+  expect(a.requests.some(request=>request.method==='PUT')).toBe(false);
+  expect(await a.evaluate<Promise<boolean>>("openSavedDesign('b')")).toBe(true);
+  expect(a.window.sessionStorage.getItem('weave.selectedWorkflow')).toBe('b');
+  expect(a.requests.filter(request=>request.method==='PUT')).toEqual([
+    {path:'/api/workflows/a',method:'PUT',body:{versionId:'v-a',graph:{...webGraph('a'),goal:'A 的未保存修改'}}},
+  ]);
+  // A new page models the real full navigation without relying on jsdom navigation.
+  const b=await loadWeb({workflow:'b'});
+  b.socket.receive({type:'run',run:webRun()});
+  b.socket.receive({type:'run',run:{...webRun('run-a','a'),status:'running',revision:99}});
+  b.socket.receive({type:'output',runId:'run-a',nodeId:'worker',dispatchId:'old',seq:1,event:{kind:'message',text:'上一个工作流'}});
+  expect(b.evaluate('currentRun.id')).toBe('run-b');
+  expect(b.evaluate('runProgress.size')).toBe(0);
+  expect(b.evaluate('graph.goal')).toBe('初始目标');
+  expect(b.requests.some(request=>request.method==='PUT')).toBe(false);
+});

@@ -1,16 +1,17 @@
+import { hasBwrapIsolation, hasLinuxProbeShim } from './platform-skips.js';
 import { git, head } from './git-fixture.js';
 import { runInNewContext } from 'node:vm';
 import * as core from '@weave/core';
 import { writeFile, readFile, rm, stat, mkdir, access, symlink } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { expect, test, vi } from 'vitest';
 import { commit, prepare } from '@weave/core';
 import type { Cli } from '@weave/core';
 import { startServer } from '../src/server.js';
 import { Store } from '../src/store.js';
-import { memberIsolationCommand } from '../src/member-isolation.js';
 import { app, directory, fixtureRoot, api, browserAuth, start, end, link, agent, graph, linear, channel, launch, runStatus, initArtifactRepo, replaceApp } from './server-fixture.js';
 
 const artifactField={name:'artifact',type:'artifact'} as const;
@@ -76,6 +77,24 @@ test('pauses on a join conflict and lets a selected Agent resolve in the origina
   expect(head(directory)).toBe(diverged);
   expect(git(directory,['status','--porcelain'])).toBe('');
 },15000);
+
+test('snapshots autocrlf checkouts and publishes the exact reviewed Git SHA',async()=>{
+  const base=await initArtifactRepo(true);
+  const design=artifactGraph();
+  const writer=design.nodes.find(node=>node.id==='a')!;
+  if(writer.type!=='agent')throw Error('Fixture is incomplete.');
+  writer.prompt+=' [check-base=common.txt:base]';
+  const run=await launch(design);
+  const finished=await runStatus(run.id,'done');
+  const dispatch=app.store.dispatches(run.id).find(item=>item.node_key==='a')!;
+  const checkout=app.engine.sessions.get(dispatch.session_id!).cwd!;
+  expect(await readFile(join(checkout,'common.txt'),'utf8')).toBe('base\r\n');
+  expect(git(directory,['show',finished.release.sha+':a.txt'])).toBe('a\n');
+  expect(head(directory)).toBe(base);
+  expect(app.store.db.prepare('SELECT sha,approved FROM artifact_reviews WHERE run_id=?').all(run.id))
+    .toEqual([{sha:finished.release.sha,approved:1}]);
+  expect(git(directory,['rev-parse',finished.release.branch]).trim()).toBe(finished.release.sha);
+},18000);
 
 test('blocks a changed artifact selected after review and starts the writer at the reviewed commit',async()=>{
   const base=await initArtifactRepo();
@@ -320,7 +339,7 @@ test('runs a writable parallel node with omitted workspace in an isolated direct
 },18000);
 
 
-test.skipIf(process.platform!=='linux')('Claude denies private sibling worktrees while keeping its own cwd readable',async()=>{
+test.skipIf(!hasLinuxProbeShim)('Claude denies private sibling worktrees while keeping its own cwd readable',async()=>{
   await initArtifactRepo();
   const state=process.env.WEAVE_STATE_DIR!;
   await mkdir(join(state,'other.sqlite.work'));
@@ -363,7 +382,7 @@ test('honors zero retention on startup recovery',async()=>{
 },20000);
 
 
-test.skipIf(process.platform!=='linux')('schedules an independent Run while a Git join is blocked',async()=>{
+test.skipIf(!hasLinuxProbeShim)('schedules an independent Run while a Git join is blocked',async()=>{
   await initArtifactRepo();
   const gitPath=execFileSync('which',['git'],{encoding:'utf8'}).trim();
   const ready=join(directory,'merge-ready'), release=join(directory,'merge-release');
@@ -423,7 +442,7 @@ test('materializes a file read-only, serves authenticated content and collects o
   expect(git(directory,['for-each-ref','refs/weave/runs/'+second.id]).trim()).toBe('');
 },24000);
 
-test.skipIf(!memberIsolationCommand()).each(['codex','antigravity','claude'] as const)('isolates %s static turns from sibling state and mounts the repository read-only',async cli=>{
+test.skipIf(!hasBwrapIsolation).each(['codex','antigravity','claude'] as const)('isolates %s static turns from sibling state and mounts the repository read-only',async cli=>{
   await initArtifactRepo();
   const state=process.env.WEAVE_STATE_DIR!;
   const sibling=join(state,'other.sqlite.secrets');
@@ -472,7 +491,7 @@ test('offline GC honors the persisted retention window over a shorter CLI overri
   app.store.db.prepare('UPDATE dispatches SET ended_at=? WHERE run_id=?').run(when,run.id);
   const blob=join(app.engine.artifacts.blobsRoot,done.files[0].sha);
   await app.close();
-  const cli=new URL('../bin/weave.mjs',import.meta.url).pathname;
+  const cli=fileURLToPath(new URL('../bin/weave.mjs',import.meta.url));
   const collect=(options:string[])=>JSON.parse(execFileSync(process.execPath,[cli,'gc','--workspace',directory,...options],{encoding:'utf8',stdio:['ignore','pipe','pipe']}));
   expect(collect([]).removedBlobs).toEqual([]);
   expect(collect(['--worktree-retention-days','7']).removedBlobs).toEqual([]);
@@ -481,7 +500,7 @@ test('offline GC honors the persisted retention window over a shorter CLI overri
   expect(app.engine.worktrees.retentionDays).toBe(30);
 },12000);
 
-test.skipIf(process.platform!=='linux')('runs the static Git workflow and reports degraded isolation without Bubblewrap',async()=>{
+test.skipIf(!hasLinuxProbeShim)('runs the static Git workflow and reports degraded isolation without Bubblewrap',async()=>{
   await initArtifactRepo();
   for(const binary of ['git','sh','node']){
     const native=execFileSync('/bin/sh',['-c','command -v '+binary],{encoding:'utf8'}).trim();

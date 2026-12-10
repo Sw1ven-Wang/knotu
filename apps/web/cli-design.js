@@ -28,9 +28,15 @@ function cliBadge(id){
   const tool=cliTools[id];
   return tool?{...tool,modelLabel:tool.title}:{title:'选择 CLI',modelLabel:'待选择 CLI',color:'neutral',icon:'workflow'};
 }
+function defaultCliPermission(cli){
+  return cli==='claude'&&(typeof cliHost==='undefined'?webState.status:cliHost)?.capabilities?.claude?.sandbox?.available===false
+    ?'workspace-write-no-shell':'workspace-write';
+}
 function cliStep(cli,name,task){
+  const permission=defaultCliPermission(cli);
   return {id:key(),type:'agent',cli,name:name||cliTools[cli].title,prompt:task||'根据收到的输入完成本步任务。',x:0,y:0,
-    inputs:[goalInput(),input('handoff','object','var.incoming')],fields:[def('result','string','本步结果')],delivery:'single'};
+    inputs:[goalInput(),input('handoff','object','var.incoming')],fields:[def('result','string','本步结果')],delivery:'single',
+    ...(permission==='workspace-write-no-shell'?{permission}:{})};
 }
 function createCliDesign(){
   const start=control('start','start'),end=control('end','end');

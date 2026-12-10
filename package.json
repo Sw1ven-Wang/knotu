@@ -19,7 +19,9 @@
     "smoke:cli": "npm run build && node packages/server/test/fixtures/provider-header-smoke.mjs"
   },
   "devDependencies": {
+    "@types/jsdom": "^28.0.3",
     "@types/node": "^24.19.4",
+    "jsdom": "^28.1.0",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"
   }

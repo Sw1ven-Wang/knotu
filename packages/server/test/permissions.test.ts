@@ -1,5 +1,6 @@
 import { expect, test } from 'vitest';
 import { invocation } from '../src/runner.js';
+import { hasPosixFileModes } from './platform-skips.js';
 
 test('pins fresh and resumed Codex permissions via per-invocation overrides', () => {
   for (const session of [undefined, 'session-001']) {
@@ -50,7 +51,7 @@ test('Claude passes large settings as a private temporary file and removes it af
       permission:'workspace-write',denyRead,signal:new AbortController().signal})) { /* Drain the turn. */ }
     const proof=JSON.parse(await readFile(join(workspace,'proof.json'),'utf8'));
     expect(proof.path).toMatch(/claude-settings\.json$/);
-    if(process.platform!=='win32')expect(proof.mode).toBe(0o600);
+    if(hasPosixFileModes)expect(proof.mode).toBe(0o600);
     expect(proof.paths).toBe(1500);
     expect(proof.example).toBe('Read(//C:/work/retained/0)');
     await expect(access(proof.path)).rejects.toMatchObject({code:'ENOENT'});

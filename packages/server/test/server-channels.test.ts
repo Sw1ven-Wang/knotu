@@ -1,3 +1,4 @@
+import { hasPosixToolLauncher, hasLinuxProcSocket, hasLinuxProbeShim, hasBwrapIsolation } from './platform-skips.js';
 import { once } from 'node:events';
 import { readFile, stat, writeFile } from 'node:fs/promises';
 import { request } from 'node:http';
@@ -79,13 +80,13 @@ test('queues messages for a fresh node and wakes a previous session without cons
   expect(mail.at(-1)?.status).toBe('queued');
 },30000);
 
-test('uses a real scoped helper for Antigravity fallback submissions', {skip:process.platform==='win32',timeout:14000}, async()=>{
+test('uses a real scoped helper for Antigravity fallback submissions', {skip:!hasPosixToolLauncher,timeout:14000}, async()=>{
   const run=await launch(linear('Command fallback',agent('agy','antigravity',{prompt:'[node=agy] [fallback-submit]'})));
   await runStatus(run.id,'done');
   expect(app.store.db.prepare('SELECT valid FROM submissions').get()?.valid).toBe(1);
 });
 
-test.skipIf(process.platform!=='linux')('accepts a legitimate command helper descended from the dispatch in a new session',async()=>{
+test.skipIf(!hasLinuxProcSocket)('accepts a legitimate command helper descended from the dispatch in a new session',async()=>{
   const run=await launch(linear('Detached helper',agent('agy','antigravity',{prompt:'[node=agy] [fallback-submit] [detached-helper]'})));
   await runStatus(run.id,'done');
   expect(app.store.db.prepare('SELECT valid FROM submissions').get()?.valid).toBe(1);
@@ -118,7 +119,7 @@ test('returns subordinate failures to the parent and opens the fuse after three 
   expect(JSON.stringify(await api('runs/'+run.id+'/logs'))).toContain('已熔断');
 },14000);
 
-test.skipIf(process.platform!=='linux')('rejects a credential presented outside its assigned CLI process session',async()=>{
+test.skipIf(!hasLinuxProcSocket)('rejects a credential presented outside its assigned CLI process session',async()=>{
   const run=await launch(linear('Turn peer ownership',agent('mcp','codex',{
     prompt:'[node=mcp] [delay=800] [remind]',
   })));
@@ -134,18 +135,18 @@ test.skipIf(process.platform!=='linux')('rejects a credential presented outside 
   expect(JSON.stringify(await api('runs/'+run.id+'/logs'))).toContain('疑似冒用');
 },14000);
 
-test.skipIf(process.platform!=="linux")("Claude sandbox also denies file tool reads of private state",async()=>{
+test.skipIf(!hasLinuxProbeShim)("Claude sandbox also denies file tool reads of private state",async()=>{
   const run=await launch(linear("Sandbox deny",agent("write","claude",{prompt:"[node=write] [sandbox-deny] [sandbox-state="+process.env.WEAVE_STATE_DIR+"]"})));
   await runStatus(run.id,"done");
 });
 
-test.skipIf(process.platform!=='linux')('preflights unavailable Claude sandbox and offers explicit restricted modes',async()=>{
+test('preflights unavailable Claude sandbox and offers explicit restricted modes',async()=>{
   vi.stubEnv('PATH','/nonexistent-weave-test');
   const status=await api('status');
-  expect(status.capabilities.claude.sandbox).toMatchObject({available:false,reason:expect.stringContaining('apt install bubblewrap socat')});
-  const flow=await api('workflows','POST',{graph:linear('Sandbox missing',agent('write','claude'))},201);
+  expect(status.capabilities.claude.sandbox).toMatchObject({available:false,reason:expect.any(String)});
+  const flow=await api('workflows','POST',{graph:linear('Sandbox missing',agent('write','claude',{permission:'workspace-write'}))},201);
   const failure=await api('workflows/'+flow.id+'/runs','POST',undefined,422);
-  expect(failure.error).toContain('apt install bubblewrap socat');
+  expect(failure.error).toContain(status.capabilities.claude.sandbox.reason);
   for(const permission of ['read-only','workspace-write-no-shell'] as const){
     const run=await launch(linear('Explicit safe mode',agent('write','claude',{permission})));
     await runStatus(run.id,'done');
@@ -356,7 +357,7 @@ test('discussion waits for a persistent participant session used by another Run'
   expect(String(completed[1].started_at)>=String(completed[0].ended_at)).toBe(true);
 },16000);
 
-test.skipIf(process.platform!=='linux')('refreshes a failed Bubblewrap mount namespace probe',async()=>{
+test.skipIf(!hasBwrapIsolation)('refreshes a failed Bubblewrap mount namespace probe',async()=>{
   const wrapper=join(fixtureRoot,'bwrap');
   const socat=join(fixtureRoot,'socat');
   await writeFile(wrapper,'#!/bin/sh\nexit 1\n',{mode:0o700});

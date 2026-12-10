@@ -120,6 +120,20 @@ test('serializes concurrent requests for the last member and uses one submit-onl
   expect(outcomes.filter(outcome=>outcome.includes('累计招募上限'))).toHaveLength(1);
 });
 
+test('marks the team dispatch budget exhausted when a queued delegation holds the last reservation',async()=>{
+  await singleSlot();
+  const gate=receipt('allow-delegation');
+  const prompt=recruit('member')+' [after-tools='+gate+']';
+  const {run}=await launchTeam(linear('预算预留',supervisor('lead',prompt,{...policy,budget:{...policy.budget,maxDispatches:3}})));
+  await vi.waitFor(async()=>{
+    expect((await api('runs/'+run.id)).teams).toMatchObject([
+      {ownerNode:'lead',dispatches:1,reserved:1,maxDispatches:3,exhausted:'dispatches'},
+    ]);
+  },waitFor());
+  await writeFile(gate,'ready');
+  await runStatus(run.id,'done');
+},15000);
+
 test.each(['queued','result'])('recovers without repeating a completed or unstarted member after the %s boundary',async boundary=>{
   await singleSlot();
   const prompt=recruit('member',{resultFile:receipt('member')})+(boundary==='queued'?' [after-tools='+receipt('never')+']':'');

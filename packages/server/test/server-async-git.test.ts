@@ -1,10 +1,11 @@
+import { hasLinuxProbeShim } from './platform-skips.js';
 import { execFileSync } from 'node:child_process';
 import { access, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { expect, test, vi } from 'vitest';
 import { agent, api, connect, directory, event, initArtifactRepo, launch, linear, runStatus } from './server-fixture.js';
 
-test.skipIf(process.platform!=='linux')('HTTP and WebSocket continue while the worktree command is blocked',async()=>{
+test.skipIf(!hasLinuxProbeShim)('HTTP and WebSocket continue while the worktree command is blocked',async()=>{
   await initArtifactRepo();
   await connect();
   const actual=execFileSync('which',['git'],{encoding:'utf8'}).trim();

@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { expect, test, vi } from 'vitest';
 import { prepare } from '@weave/core';
 import type { AgentNode } from '@weave/core';
+import { hasPosixFileModes } from './platform-skips.js';
 import { app, directory, fixtureRoot, messages, api, connect, event, start, end, link, agent, graph, linear, launch, runStatus } from './server-fixture.js';
 
 test.each([['fresh',3],['run',1],['persistent',1]] as const)('streaming uses %s session policy', async (sessionPolicy,count) => {
@@ -84,7 +85,7 @@ test.each([['codex','openai'],['claude','anthropic']] as const)('injects %s cred
   expect(profile).toMatchObject({hasSecret:true});
   expect(JSON.stringify(await api('providers'))).not.toContain(secret);
   const row=app.store.db.prepare('SELECT secret_ref FROM provider_profiles WHERE id=?').get(profile.id);
-  if(process.platform!=='win32')expect((await stat(join(directory,'weave.sqlite.secrets',String(row?.secret_ref)))).mode&0o777).toBe(0o600);
+  if(hasPosixFileModes)expect((await stat(join(directory,'weave.sqlite.secrets',String(row?.secret_ref)))).mode&0o777).toBe(0o600);
   const fixture=linear('密钥',agent('a',cli,{prompt:'[node=a] [env] [leak]',providerProfile:profile.id}));
   const {id}=await api('workflows','POST',{graph:fixture},201);
   const run=await api('workflows/'+id+'/runs','POST',undefined,201);

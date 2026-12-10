@@ -23,7 +23,7 @@ function editCliStep(n){
   if(n.cli&&cliChoices[n.cli]&&!choices[n.cli])choices[n.cli]=cliChoices[n.cli]+' · 已停用';
   const body='<div class="cliToolSelect"><span id="cliMark">'+roleBadge(cliBadge(n.cli))+'</span>'+select('cli','执行工具',{'':'选择 CLI',...choices},n.cli)+'</div>'+
     field('name','步骤名称',n.name)+
-    select('permission','权限级别',{'read-only':'只读','workspace-write':'工作区内可写','workspace-write-no-shell':'可改工作区（无终端沙箱）',full:'完全访问'},n.permission||'workspace-write')+
+    select('permission','权限级别',{'read-only':'只读','workspace-write':'工作区内可写','workspace-write-no-shell':'可改工作区（无终端沙箱）',full:'完全访问'},n.permission||defaultCliPermission(n.cli))+
     select('workspace','执行工作区',{auto:'按流程默认',shared:'共享项目目录',worktree:'独立 Git worktree'},n.workspace||'auto')+
     '<small id="worktreeHint"></small>'+
     '<details class="settingsDetails" '+(n.team?'open':'')+'><summary>主管团队</summary>'+
@@ -84,7 +84,10 @@ function editCliStep(n){
   controls.permission.onchange=paintPermission;
   paintPermission();
   updateAgentCapabilities();
+  let previousCli=controls.cli.value;
   controls.cli.onchange=()=>{
+    if(controls.permission.value===defaultCliPermission(previousCli))controls.permission.value=defaultCliPermission(controls.cli.value);
+    previousCli=controls.cli.value;
     updateAgentCapabilities(controls.providerProfile.value);
     paintPermission();
     $('#cliMark').innerHTML=roleBadge(cliBadge(controls.cli.value));

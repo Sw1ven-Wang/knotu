@@ -1,3 +1,4 @@
+import { hasPosixToolLauncher } from './platform-skips.js';
 import { execFile } from 'node:child_process';
 import { createServer } from 'node:http';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -9,7 +10,7 @@ import { encodeToolArguments, fallbackCommand } from '../src/agent-tools.js';
 import { streamEvents } from '../src/cli-events.js';
 import { agent, app, channel, launch, linear, runStatus, tool } from './server-fixture.js';
 
-test.skipIf(process.platform==='win32')('round trips Unicode, apostrophes and newlines in all fallback tools from a spaced path',async()=>{
+test.skipIf(!hasPosixToolLauncher)('round trips Unicode, apostrophes and newlines in all fallback tools from a spaced path',async()=>{
   const dir=await mkdtemp(join(tmpdir(),'weave 工具 空格 '));
   const messages:unknown[]=[];
   const receiver=createServer(async(request,response)=>{
@@ -54,7 +55,7 @@ test('joins many small chunks of a step before counting events',()=>{
   expect(stream.flush()).toEqual([]);
 });
 
-test.skipIf(process.platform!=='linux')('uses the fallback for real Weave submit, delegate and message calls carrying exact Unicode data',async()=>{
+test.skipIf(!hasPosixToolLauncher)('uses the fallback for real Weave submit, delegate and message calls carrying exact Unicode data',async()=>{
   const text="don't\n中文";
   const design=linear('Antigravity tools',agent('lead','antigravity',{prompt:'[node=lead] [fallback-submit] '+
     tool('weave_send',{to:'child',body:text})+' '+tool('weave_delegate',{to:'child',task:text})+' '+

@@ -1,3 +1,4 @@
+import { isolateCliLookup } from './platform-skips.js';
 import { expect, test, vi } from 'vitest';
 import { api, app, directory, linear, agent } from './server-fixture.js';
 import * as host from '../src/remedy-host.js';
@@ -10,8 +11,7 @@ const execute=(batch:Preview,steps:Step[]=batch.steps,expected=200)=>
 const step=(batch:Preview,id:string)=>batch.steps.find(step=>step.checkId===id)!;
 
 async function missingCodex(){
-  vi.stubEnv('PATH','/missing-tools');
-  vi.stubEnv('HOME',directory);
+  isolateCliLookup(directory);
   vi.stubEnv('WEAVE_TEST_CLI_CODEX',undefined);
   await api('settings/clis','PUT',{cli:'codex',enabled:true});
 }
@@ -23,7 +23,7 @@ test('leaves independent deep checks in the environment, outside healthy CLI rep
   expect((await preview({scope:'all'})).steps.every(step=>step.remedy.id!=='deep-check')).toBe(true);
 });
 
-test.skipIf(process.platform==='win32')('binds a per-CLI batch and permits only a subset of its issued option keys',async()=>{
+test('binds a per-CLI batch and permits only a subset of its issued option keys',async()=>{
   await missingCodex();
   const batch=await preview({scope:'cli',cli:'codex'});
   const chosen=step(batch,'codex.install');
@@ -68,7 +68,7 @@ test('preflight batch rejects tampered or stale versions and enables its CLI on 
   expect((await api('workflows/'+created.id+'/preflight','POST')).blocked).toBe(false);
 },15000);
 
-test.skipIf(process.platform==='win32')('continues after a failed install but skips its dependent deep check',async()=>{
+test('continues after a failed install but skips its dependent deep check',async()=>{
   await missingCodex();
   await api('settings/clis','PUT',{cli:'claude',enabled:false});
   const flow=await api('workflows','POST',{graph:linear('Independent repairs',agent('a','codex'),agent('b','claude'))},201);
@@ -111,7 +111,7 @@ test('only advances a batch version for its own workflow edits',async()=>{
     .toEqual(['shared','shared']);
 },15000);
 
-test.skipIf(process.platform==='win32')('rechecks applicability if the CLI is disabled after preview',async()=>{
+test('rechecks applicability if the CLI is disabled after preview',async()=>{
   await missingCodex();
   const batch=await preview({scope:'cli',cli:'codex'});
   const deep=step(batch,'codex.install');

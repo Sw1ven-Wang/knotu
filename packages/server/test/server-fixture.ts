@@ -35,10 +35,11 @@ afterEach(async () => {
   socket?.terminate();socket=undefined;
   const worktreeRoot=app?.engine.worktrees.root;
   await app?.close();
-  if(worktreeRoot)await rm(worktreeRoot,{recursive:true,force:true});
-  await rm(fixtureRoot,{recursive:true,force:true});
+  const remove={recursive:true,force:true,maxRetries:5,retryDelay:100} as const;
+  if(worktreeRoot)await rm(worktreeRoot,remove);
+  await rm(fixtureRoot,remove);
   vi.unstubAllEnvs();
-  await rm(directory, { recursive: true, force: true });
+  await rm(directory,remove);
 });
 
 type TestServer=Awaited<ReturnType<typeof startServer>>;
@@ -97,7 +98,8 @@ export const start: Node = { id: 'start', name: '开始', type: 'start' };
 export const end: Node = { id: 'end', name: '交付', type: 'end' };
 export const link = (from: string, to: string, options: Partial<Edge> = {}): Edge => ({ id: from + '-' + to, from, to, op: 'always', ...options });
 export const agent = (id: string, cli: Cli, options: Partial<AgentNode> = {}): AgentNode =>
-  ({ id, name: id, type: 'agent', cli, prompt: '[node=' + id + ']', fields: [{ name: 'result', type: 'string' }], ...options });
+  ({ id, name: id, type: 'agent', cli, prompt: '[node=' + id + ']', fields: [{ name: 'result', type: 'string' }],
+    ...(process.platform==='win32'&&cli==='claude'?{permission:'workspace-write-no-shell'} as const:{}), ...options });
 export function graph(name: string, nodes: Node[], edges: Edge[]): Graph {
   return { name, goal: '完成目标', nodes, edges, material: '', limit: 40, dispatch: 'pipeline' };
 }
@@ -122,8 +124,9 @@ export async function runStatus(id:string,status:string,timeout=11000) {
   },{timeout,interval:40});
 }
 
-export async function initArtifactRepo() {
+export async function initArtifactRepo(autocrlf=false) {
   git(directory,['init','-b','main']);
+  if(autocrlf)git(directory,['config','core.autocrlf','true']);
   git(directory,['config','user.name','Test']);
   git(directory,['config','user.email','test@localhost']);
   await writeFile(join(directory,'.gitignore'),'weave.sqlite*\n.fake-sessions/\nbwrap\nsocat\n');

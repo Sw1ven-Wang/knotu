@@ -2,6 +2,19 @@
 
 在普通 Windows 用户会话中使用临时仓库与测试凭据执行。记录 Windows、Git、Node 和各 CLI 的版本，保留失败回合的脱敏日志。
 
+## CI 自动化覆盖
+
+`.github/workflows/ci.yml` 在 `ubuntu-latest` 和 `windows-latest` 上使用 Node 24，依次执行 `npm ci`、`npm run build`、`npm run typecheck`、`npm test`。测试使用假 CLI 或本机模拟服务，不消耗模型额度。
+
+| 方面 | 双平台自动化 | 平台专用覆盖 |
+| --- | --- | --- |
+| 前端 | jsdom 按 HTML 与引导脚本的实际顺序加载。覆盖规划、草稿高亮、运行卡、环境状态流、会话分页与接管。 | 无。 |
+| CLI 探测与权限 | 缺失或重新发现 CLI、启停与修复批次、Claude 无终端沙箱下的默认档位、临时设置文件。Windows 夹具覆盖 npm `.cmd` 垫片解析。 | Debian/Ubuntu 依赖与 POSIX 命令启动器用例按能力运行。 |
+| 进程恢复 | Windows 查询管道的请求关联、异常退出与超时重建使用替身跨平台验证。 | Windows 验证实际 CIM 创建时间及 `taskkill /T /F` 回收。Linux 验证 `/proc` 套接字归属和进程组回收。 |
+| Git 产物 | 静态工作树、LF/CRLF、同 SHA 审核发布、历史回收。 | Bubblewrap 挂载与动态可写成员在支持该隔离的 Linux runner 上验证。 |
+
+Windows hosted runner 的执行结果需推送后验证。下列实机项目继续覆盖真实 CLI 登录、会话续接、NTFS ACL 和主机配置差异。
+
 | 测试 | 操作 | 预期 |
 | --- | --- | --- |
 | 安装与启动 | 安装 Node 24、Git，从 PowerShell 运行 `npm ci`、`npm test`、`npm start -- --workspace "C:\path with spaces\project"`。 | 构建完成，本机页面打开，历史写入 `%LOCALAPPDATA%\Weave`。 |

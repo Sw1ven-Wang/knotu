@@ -3,6 +3,7 @@ import { promisify } from 'node:util';
 import { readFileSync, readdirSync, readlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
+import { windowsBirth } from './windows-process-inspector.js';
 
 export type ProcessIdentity = { pid: number; pgid: number | null; birth: string; platform: string; startedAt: string };
 const linuxBoot = () => readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
@@ -18,12 +19,6 @@ function proc(pid: number) {
 }
 const windowsExe = (relative: string) => join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', relative);
 const exec=promisify(execFile);
-async function windowsBirth(pid: number): Promise<string> {
-  const {stdout}=await exec(windowsExe('WindowsPowerShell/v1.0/powershell.exe'), ['-NoProfile', '-NonInteractive', '-Command',
-    '$p=Get-CimInstance Win32_Process -Filter "ProcessId=' + pid + '"; if($p){$p.CreationDate.ToUniversalTime().Ticks}'],
-  { encoding: 'utf8', windowsHide: true, timeout: 3500 });
-  return stdout.trim();
-}
 export async function identifyProcess(pid: number): Promise<ProcessIdentity> {
   const base = { pid, platform: process.platform, startedAt: new Date().toISOString() };
   if (process.platform === 'linux') {

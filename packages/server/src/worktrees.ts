@@ -219,7 +219,7 @@ export class Worktrees {
     const previous=this.tree(path);
     if(previous?.run_id===row.id&&existsSync(path)&&(!requested||previous.base===requested)){
       checkedWorktree(path);
-      if(!exact||await head(path)===requested)return path;
+      if(requested ? await head(path)===requested : !exact)return path;
     }
     const base=requested??row.base_sha;
     if(!base)throw new HttpError(422,'运行没有 Git 基准。');

@@ -1,10 +1,10 @@
+import { hasBwrapIsolation, hasLinuxProbeShim } from './platform-skips.js';
 import { access, readFile, symlink, writeFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { expect, test, vi } from 'vitest';
 import { dynamicTeamGraph } from '@weave/core';
 import type { AgentNode, Cli, Graph, TeamPolicy } from '@weave/core';
-import { memberIsolationCommand } from '../src/member-isolation.js';
 import { agent,api,app,connect,directory,fixtureRoot,event,initArtifactRepo,linear,link,runStatus,tool } from './server-fixture.js';
 import { git } from './git-fixture.js';
 
@@ -54,7 +54,7 @@ test('blocks writable teams without a Git baseline or independent reviewer consu
   expect((await api('workflows/'+unguarded.id+'/runs','POST',undefined,422)).error).toContain('审核驳回仍能到达 Git 交付');
 },16000);
 
-test.skipIf(!memberIsolationCommand()).each(['codex','claude','antigravity'] as const)('captures %s member Git commits and releases the exact independently reviewed SHA',async cli=>{
+test.skipIf(!hasBwrapIsolation).each(['codex','claude','antigravity'] as const)('captures %s member Git commits and releases the exact independently reviewed SHA',async cli=>{
   const base=await initArtifactRepo();
   await api('settings/isolation','PUT',{staticIsolation:false});
   await connect();
@@ -84,7 +84,7 @@ test.skipIf(!memberIsolationCommand()).each(['codex','claude','antigravity'] as 
   });
 },20000);
 
-test.skipIf(!memberIsolationCommand())('rejects sibling checkout reads even if that slot is created after launch',async()=>{
+test.skipIf(!hasBwrapIsolation)('rejects sibling checkout reads even if that slot is created after launch',async()=>{
   await initArtifactRepo();
   const hold=join(directory,'check-sibling');
   const state=process.env.WEAVE_STATE_DIR!;
@@ -109,7 +109,7 @@ test.skipIf(!memberIsolationCommand())('rejects sibling checkout reads even if t
   expect(calls).toEqual([{status:'done'},{status:'done'}]);
 },20000);
 
-test.skipIf(!memberIsolationCommand())('rejects shared writing even for a saved graph with no planning session',async()=>{
+test.skipIf(!hasBwrapIsolation)('rejects shared writing even for a saved graph with no planning session',async()=>{
   const base=await initArtifactRepo();
   const index=git(directory,['ls-files','--stage']);
   const run=await launch(design(
@@ -122,7 +122,7 @@ test.skipIf(!memberIsolationCommand())('rejects shared writing even for a saved 
   expect(git(directory,['ls-files','--stage'])).toBe(index);
 },15000);
 
-test.skipIf(!memberIsolationCommand())('a confirmed result-branch plan rejects shared writing and preserves checkout, index and HEAD on review rejection',async()=>{
+test.skipIf(!hasBwrapIsolation)('a confirmed result-branch plan rejects shared writing and preserves checkout, index and HEAD on review rejection',async()=>{
   const base=await initArtifactRepo(), index=git(directory,['ls-files','--stage']);
   const workflow=await save(linear('准备规划',agent('initial','codex',{permission:'read-only'})));
   const path='workflows/'+workflow.id+'/planning';
@@ -164,7 +164,7 @@ test.skipIf(!memberIsolationCommand())('a confirmed result-branch plan rejects s
   expect(git(directory,['ls-files','--stage'])).toBe(index);
 },19000);
 
-test.skipIf(!memberIsolationCommand())('rejects the wrong SHA even when a supervisor and dynamic member report approval',async()=>{
+test.skipIf(!hasBwrapIsolation)('rejects the wrong SHA even when a supervisor and dynamic member report approval',async()=>{
   await initArtifactRepo();
   const graph=design(recruit('codex','[node=new] [write=common.txt:reviewed] '+
     tool('weave_submit',{fields:{summary:'伪造审核',approved:true},expectError:'成员只可提交'}))+' [approve-self]');
@@ -207,7 +207,7 @@ function delegatedArtifacts(run:string){
     .all(run).map(row=>JSON.parse(String(row.result_json)).output.artifact);
 }
 
-test.skipIf(!memberIsolationCommand())('relays a Git base and retains a member HEAD on a delegation without inputs',async()=>{
+test.skipIf(!hasBwrapIsolation)('relays a Git base and retains a member HEAD on a delegation without inputs',async()=>{
   const base=await initArtifactRepo();
   const memberB=join(fixtureRoot,'member-b.json');
   const actions=recruit('codex','[node=a] [write=a.txt:first]')+' '+
@@ -223,7 +223,26 @@ test.skipIf(!memberIsolationCommand())('relays a Git base and retains a member H
   expect(finished.release.sha).toBe(c.sha);
 },22000);
 
-test.skipIf(!memberIsolationCommand()).each([false,true])('merges two artifacts and handles conflict=%s',async conflict=>{
+test.skipIf(!hasBwrapIsolation)('returns the same member to an explicitly requested base SHA after a later commit',async()=>{
+  await initArtifactRepo();
+  const memberB=join(fixtureRoot,'member-b.json');
+  const actions=[
+    recruit('codex','[node=a] [write=a.txt:first]'),
+    recruit('codex','[node=b] [check-base=a.txt:first] [write=b.txt:second]',{requestKey:'B'},
+      {resultFile:memberB,afterDelegation:true,resultCount:1,fromArtifactIndexes:[0]}),
+    tool('weave_delegate',{afterDelegation:true,resultCount:2,referenceFile:memberB,
+      task:'[check-base=a.txt:first] [write=c.txt:third]',fromArtifactIndexes:[0]}),
+  ];
+  const run=await launch(design('[relay-last] '+actions.join(' ')));
+  const finished=await runStatus(run.id,'done',16000);
+  const [a,b,c]=delegatedArtifacts(run.id);
+  expect(b.sha).not.toBe(a.sha);
+  expect([b.parent,c.parent]).toEqual([a.sha,a.sha]);
+  expect(git(directory,['ls-tree','--name-only',c.sha])).not.toContain('b.txt');
+  expect(finished.release.sha).toBe(c.sha);
+},22000);
+
+test.skipIf(!hasBwrapIsolation).each([false,true])('merges two artifacts and handles conflict=%s',async conflict=>{
   await initArtifactRepo();
   const actions=[
     recruit('codex','[node=a] [write='+(conflict?'common.txt':'a.txt')+':a]',{},{}),
@@ -238,7 +257,7 @@ test.skipIf(!memberIsolationCommand()).each([false,true])('merges two artifacts 
   const finished=await runStatus(run.id,'done',16000);
   const [a,b,c]=delegatedArtifacts(run.id);
   const sha=finished.release.sha;
-  expect(git(directory,['rev-parse',sha+'^1',sha+'^2']).trim().split('\n')).toEqual([a.sha,b.sha]);
+  expect(git(directory,['rev-parse',sha+'^1',sha+'^2']).trim().split(/\r?\n/)).toEqual([a.sha,b.sha]);
   if(conflict){
     expect(c.sha).toBe(sha);
     expect(JSON.parse(finished.teamMerge)).toEqual({status:'conflict',conflictFiles:['common.txt']});
@@ -253,7 +272,7 @@ test.skipIf(!memberIsolationCommand()).each([false,true])('merges two artifacts 
   }
 },22000);
 
-test.skipIf(!memberIsolationCommand())('reviews the exact SHA with acceptance, then recruits within a new activation to rework',async()=>{
+test.skipIf(!hasBwrapIsolation)('reviews the exact SHA with acceptance, then recruits within a new activation to rework',async()=>{
   await initArtifactRepo();
   const graph=dynamicTeamGraph({goal:'修正样例',acceptance:'必须包含边界检查',deliverable:'修复提交',
     supervisor:'codex',reviewer:'antigravity',allowedClis:['codex'],limit:30});
@@ -274,7 +293,7 @@ test.skipIf(!memberIsolationCommand())('reviews the exact SHA with acceptance, t
     .toEqual([{sha:first.sha,approved:0},{sha:second.sha,approved:1}]);
 },22000);
 
-test.skipIf(process.platform!=='linux')('blocks dynamic writers when a static workflow could use sandbox fallback',async()=>{
+test.skipIf(!hasLinuxProbeShim)('blocks dynamic writers when a static workflow could use sandbox fallback',async()=>{
   await initArtifactRepo();
   const native=execFileSync('/bin/sh',['-c','command -v git'],{encoding:'utf8'}).trim();
   await symlink(native,join(fixtureRoot,'git'));

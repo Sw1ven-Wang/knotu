@@ -1,14 +1,26 @@
+import { isolateCliLookup, writeFakeCliBinary } from './platform-skips.js';
 import { randomUUID } from 'node:crypto';
 import { writeFile, stat, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, test, vi } from 'vitest';
 import { startServer } from '../src/server.js';
+import { resolveCommand } from '../src/runner.js';
 import { api, app, browserAuth, directory, fixtureRoot, replaceApp, linear, agent } from './server-fixture.js';
 
-test.skipIf(process.platform==='win32')('defaults by installation until the workspace saves an explicit choice',async()=>{
+test('resolves a CLI from an absolute external bin directory',async()=>{
+  isolateCliLookup(directory);
+  vi.stubEnv('WEAVE_TEST_CLI_CODEX',undefined);
+  const bin=join(fixtureRoot,'fake bin');
+  const binary=await writeFakeCliBinary(bin,'codex','console.log("99.1.0");');
+  vi.stubEnv('PATH',bin);
+  const command=resolveCommand('codex',directory);
+  expect(command).toEqual(process.platform==='win32'?[process.execPath,join(bin,'node_modules','@openai','codex','bin','codex.js')]:[binary]);
+  expect((await api('settings/clis')).enabledClis).toContain('codex');
+});
+
+test('defaults by installation until the workspace saves an explicit choice',async()=>{
   const fake=process.env.WEAVE_TEST_CLI_CLAUDE!;
-  vi.stubEnv('HOME',directory);
-  vi.stubEnv('PATH','/missing-tools');
+  isolateCliLookup(directory);
   vi.stubEnv('WEAVE_TEST_CLI_CLAUDE',undefined);
   vi.stubEnv('WEAVE_TEST_CLI_ANTIGRAVITY',undefined);
   expect(await api('settings/clis')).toEqual({enabledClis:['codex']});
@@ -26,9 +38,8 @@ test.skipIf(process.platform==='win32')('defaults by installation until the work
   expect(crossOrigin.status).toBe(403);
 });
 
-test.skipIf(process.platform==='win32')('keeps a formerly detected CLI enabled across restarts if it disappears',async()=>{
-  vi.stubEnv('HOME',directory);
-  vi.stubEnv('PATH','/missing-tools');
+test('keeps a formerly detected CLI enabled across restarts if it disappears',async()=>{
+  isolateCliLookup(directory);
   expect((await api('settings/clis')).enabledClis).toContain('codex');
   vi.stubEnv('WEAVE_TEST_CLI_CODEX',undefined);
   await app.close();

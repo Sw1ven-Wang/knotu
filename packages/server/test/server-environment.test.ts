@@ -1,3 +1,4 @@
+import { hasLinuxProbeShim, hasDebianApt, isolateCliLookup } from './platform-skips.js';
 import { isLoopbackHost } from '../src/providers.js';
 import { runInNewContext } from 'node:vm';
 import { readFile, unlink } from 'node:fs/promises';
@@ -41,9 +42,8 @@ test('free environment probes report known versions, sanitized login, missing sa
   expect(fresh['claude.login'].status).toBe('fail');
 },15000);
 
-test.skipIf(process.platform==='win32')('reports missing CLI and skips dependent checks',async()=>{
-  vi.stubEnv('PATH','/nonexistent-weave-test');
-  vi.stubEnv('HOME',directory);
+test('reports missing CLI and skips dependent checks',async()=>{
+  isolateCliLookup(directory);
   vi.stubEnv('WEAVE_TEST_CLI_CODEX',undefined);
   await api('settings/clis','PUT',{cli:'codex',enabled:true});
   const checks=checkMap(await api('environment'));
@@ -182,7 +182,7 @@ test('free detection and checked starts proceed while another workflow owns the 
   await runStatus(b.id,'done');
 },15000);
 
-test.skipIf(process.platform==='win32')('cannot turn an unconfirmed HEAD or queued login timeout into a blocker',async()=>{
+test.skipIf(!hasLinuxProbeShim)('cannot turn an unconfirmed HEAD or queued login timeout into a blocker',async()=>{
   await initArtifactRepo();
   await writeFile(join(directory,'git'),'#!/bin/sh\nexec "'+process.execPath+'" -e "setTimeout(()=>{},2000)"\n',{mode:0o700});
   await app.close();
@@ -196,7 +196,7 @@ test.skipIf(process.platform==='win32')('cannot turn an unconfirmed HEAD or queu
   ]));
 },10000);
 
-test.skipIf(process.platform==='win32')('force stops timed-out probes that ignore SIGTERM and releases both slots',async()=>{
+test.skipIf(!hasLinuxProbeShim)('force stops timed-out probes that ignore SIGTERM and releases both slots',async()=>{
   const path=process.env.PATH;
   const fixture=join(directory,'stubborn-git.cjs'), marker=join(directory,'probe-starts');
   await writeFile(fixture,`
@@ -350,7 +350,7 @@ test.skipIf(proxyNodeMajor===24&&proxyNodeMinor<5)('still uses the configured pr
   }finally{await new Promise<void>(resolve=>proxy.close(()=>resolve()));}
 },15000);
 
-test.skipIf(process.platform!=='linux')('names just the missing Claude dependency in summary and suggested command',async()=>{
+test.skipIf(!hasDebianApt)('names just the missing Claude dependency in summary and suggested command',async()=>{
   // Use only the bwrap test shim and the fake CLI entry points.
   const path=join(directory,'sandbox-path');
   const {mkdir}=await import('node:fs/promises');
@@ -411,9 +411,8 @@ test('reports a non-repository even with working Git installed',async()=>{
   expect(checks['host.repository']).toMatchObject({status:'warn',summary:'项目不是可用的 Git 工作树。'});
 });
 
-test.skipIf(process.platform==='win32')('rejects a missing installed CLI when starting without checked preflight',async()=>{
-  vi.stubEnv('PATH','/nonexistent-weave-test');
-  vi.stubEnv('HOME',directory);
+test('rejects a missing installed CLI when starting without checked preflight',async()=>{
+  isolateCliLookup(directory);
   vi.stubEnv('WEAVE_TEST_CLI_CODEX',undefined);
   await api('settings/clis','PUT',{cli:'codex',enabled:true});
   const flow=await api('workflows','POST',{graph:linear('Uninstalled',agent('a','codex'))},201);

@@ -1,3 +1,4 @@
+import { hasPosixFileModes, hasDebianApt, isolateCliLookup } from './platform-skips.js';
 import { chmod, mkdir, readFile, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -26,7 +27,7 @@ test('repairs only owned state permissions and expired unreferenced turn directo
   await utimes(stale,0,0);
   const outside=join(directory,'foreign');
   await mkdir(outside);
-  if(process.platform!=='win32'){
+  if(hasPosixFileModes){
     await symlink(outside,join(app.engine.turnFiles.root,randomUUID()));
     await chmod(join(directory,'weave.sqlite'),0o644);
     await chmod(outside,0o755);
@@ -36,7 +37,7 @@ test('repairs only owned state permissions and expired unreferenced turn directo
   expect(await stat(recent)).toBeTruthy();
   expect(await stat(legacy)).toBeTruthy();
   await expect(stat(stale)).rejects.toThrow();
-  if(process.platform!=='win32'){
+  if(hasPosixFileModes){
     expect(snapshot.repairs).toContainEqual(expect.objectContaining({id:'fix-state-permissions',status:'done'}));
     expect((await stat(join(directory,'weave.sqlite'))).mode&0o777).toBe(0o600);
     expect((await stat(outside)).mode&0o777).toBe(0o755);
@@ -95,9 +96,8 @@ test('deduplicates automatic PATH repair and only schedules related checks',asyn
   expect(remedies.history().filter(row=>row.action==='refresh-cli-paths')).toHaveLength(1);
 });
 
-test.skipIf(process.platform==='win32')('merges seven successful path refresh audits when a CLI stays missing',async()=>{
-  vi.stubEnv('PATH','/no-weave-tools');
-  vi.stubEnv('HOME',directory);
+test('merges seven successful path refresh audits when a CLI stays missing',async()=>{
+  isolateCliLookup(directory);
   vi.stubEnv('WEAVE_TEST_CLI_CODEX',undefined);
   await api('settings/clis','PUT',{cli:'codex',enabled:true});
   for(let attempt=0;attempt<7;attempt++){
@@ -179,9 +179,8 @@ test('declines a second initial commit and audits the failure',async()=>{
 });
 
 test('only changes the selected Claude node permission and rejects approvals for stale workflows',async()=>{
-  if(process.platform!=='linux')return;
   vi.stubEnv('PATH','/no-weave-dependencies');
-  const graph=linear('权限',agent('main','claude'),agent('other','claude'));
+  const graph=linear('权限',agent('main','claude',{permission:'workspace-write'}),agent('other','claude',{permission:'read-only'}));
   const flow=await api('workflows','POST',{graph},201), path='workflows/'+flow.id;
   const first=await api(path+'/preflight','POST');
   const request=approval(first.issues,'main.claude.permission.workspace-write','use-no-shell');
@@ -192,7 +191,7 @@ test('only changes the selected Claude node permission and rejects approvals for
   expect((await api('environment/repair','POST',repair)).outcome.status).toBe('done');
   const changed=await api(path);
   expect(changed.graph.nodes.find((node:{id:string})=>node.id==='main').permission).toBe('workspace-write-no-shell');
-  expect(changed.graph.nodes.find((node:{id:string})=>node.id==='other').permission).toBeUndefined();
+  expect(changed.graph.nodes.find((node:{id:string})=>node.id==='other').permission).toBe('read-only');
 });
 
 test('requires confirmation for deep checks and rejects a concurrent repeat',async()=>{
@@ -211,7 +210,7 @@ test('requires confirmation for deep checks and rejects a concurrent repeat',asy
   }));
 },12000);
 
-test.skipIf(process.platform==='win32')('offers pinned installs only for missing CLI and reports the effective path if installed during confirmation',async()=>{
+test('offers pinned installs only for missing CLI and reports the effective path if installed during confirmation',async()=>{
   vi.stubEnv('FAKE_PROBE_VERSION','99.1.0');
   const checks=(await api('environment')).checks;
   for(const cli of ['codex','claude']){
@@ -219,8 +218,7 @@ test.skipIf(process.platform==='win32')('offers pinned installs only for missing
     expect(checks.find((item:Item)=>item.id===cli+'.version').remedies).toBeUndefined();
   }
   const fake=process.env.WEAVE_TEST_CLI_CODEX!;
-  vi.stubEnv('PATH','/no-weave-tools');
-  vi.stubEnv('HOME',directory);
+  isolateCliLookup(directory);
   vi.stubEnv('WEAVE_TEST_CLI_CODEX',undefined);
   await api('settings/clis','PUT',{cli:'codex',enabled:true});
   const missing=(await api('environment?refresh=1')).checks;
@@ -250,7 +248,7 @@ test('npm install invokes only the fixed user-prefix package command',async()=>{
   await expect(installCli('claude',runner,Promise.resolve(undefined))).rejects.toMatchObject({status:422});
 });
 
-test('downloads and extracts the fixed socat package without invoking a shell or overwriting files',async()=>{
+test.skipIf(!hasDebianApt)('downloads and extracts the fixed socat package without invoking a shell or overwriting files',async()=>{
   const commands:string[][]=[];
   const run=(async (file:string,args:string[],opts:{cwd:string;shell:boolean})=>{
     expect(opts.shell).toBe(false);
@@ -273,7 +271,7 @@ test('downloads and extracts the fixed socat package without invoking a shell or
   expect(dependencyCommand(['socat'],'apt')).toBe('sudo apt install socat');
 });
 
-test.each([['libwrap.so.0','libwrap0'],['libssl.so.3','socat']])(
+test.skipIf(!hasDebianApt).each([['libwrap.so.0','libwrap0'],['libssl.so.3','socat']])(
   'reports the loader error for %s and offers a fixed system command',async(library,packageName)=>{
     const run:NonNullable<Parameters<typeof installSocat>[0]>=async(file,args,options)=>{
       expect(options.shell).toBe(false);
@@ -296,7 +294,6 @@ test.each([['libwrap.so.0','libwrap0'],['libssl.so.3','socat']])(
 );
 
 test('collects a completed registered tree and preserves a user worktree',async()=>{
-  if(process.platform!=='linux')return;
   const base=await initArtifactRepo();
   const otherTree=join(directory,'manual-worktree');
   git(directory,['worktree','add','--detach',otherTree,base]);

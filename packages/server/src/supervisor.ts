@@ -111,11 +111,15 @@ export class Supervisor {
   private policy(team:Activation):TeamPolicy { return JSON.parse(team.policy_json) as TeamPolicy; }
 
   private budget(teamId:string) {
+    return this.ownerBudget(this.activation(teamId));
+  }
+
+  private ownerBudget({run_id,owner_node}:Pick<Activation,'run_id'|'owner_node'>) {
     const counts=this.store.db.prepare(`WITH teams AS (
-      SELECT a.id FROM team_activations a JOIN team_activations owner ON a.run_id=owner.run_id AND a.owner_node=owner.owner_node WHERE owner.id=?
+      SELECT id FROM team_activations WHERE run_id=? AND owner_node=?
     ) SELECT (SELECT count(*) FROM team_attempts WHERE team_id IN teams) AS spent,
       (SELECT count(*) FROM delegations WHERE team_id IN teams AND team_reserved=1) +
-      (SELECT count(*) FROM mailbox WHERE team_id IN teams AND team_reserved=1) AS reserved`).get(teamId)!;
+      (SELECT count(*) FROM mailbox WHERE team_id IN teams AND team_reserved=1) AS reserved`).get(run_id,owner_node)!;
     return {spent:Number(counts.spent),reserved:Number(counts.reserved)};
   }
 
@@ -299,9 +303,10 @@ export class Supervisor {
         sum(input_tokens) AS inputTokens,sum(output_tokens) AS outputTokens
         FROM team_attempts t JOIN team_activations a ON a.id=t.team_id WHERE a.run_id=? AND a.owner_node=?`).get(runId,ledger.owner_node)!;
       const activeElapsedMs=Math.min(ledger.max_wall_ms,elapsed(ledger)), remainingMs=ledger.max_wall_ms-activeElapsedMs;
-      return {...counts,ownerNode:ledger.owner_node,deadline:null,maxDispatches:ledger.max_dispatches,maxWallTimeSeconds:ledger.max_wall_ms/1000,
+      const {spent,reserved}=this.ownerBudget(ledger);
+      return {...counts,reserved,ownerNode:ledger.owner_node,deadline:null,maxDispatches:ledger.max_dispatches,maxWallTimeSeconds:ledger.max_wall_ms/1000,
         activeElapsedMs,remainingMs,activeElapsedSeconds:activeElapsedMs/1000,remainingSeconds:remainingMs/1000,
-        exhausted:remainingMs===0?'wall_time':Number(counts.dispatches)>=ledger.max_dispatches-1?'dispatches':null};
+        exhausted:remainingMs===0?'wall_time':spent+reserved>=ledger.max_dispatches-1?'dispatches':null};
     });
   }
 

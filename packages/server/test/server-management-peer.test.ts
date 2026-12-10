@@ -1,3 +1,4 @@
+import { hasLinuxProcSocket } from './platform-skips.js';
 import { spawn } from 'node:child_process';
 import { request } from 'node:http';
 import { once } from 'node:events';
@@ -5,7 +6,7 @@ import { expect, test } from 'vitest';
 import { identifyProcess } from '../src/process-tree.js';
 import { app, api, browserAuth } from './server-fixture.js';
 
-test.skipIf(process.platform!=='linux')('rejects normal management requests from a registered turn process',async()=>{
+test.skipIf(!hasLinuxProcSocket)('rejects normal management requests from a registered turn process',async()=>{
   const client=spawn(process.execPath,['-e',`
     process.once('message',async ({url,auth})=>{
       const response=await fetch(url+'api/workflows',{headers:{Origin:new URL(url).origin,...auth}});
@@ -32,7 +33,7 @@ test.skipIf(process.platform!=='linux')('rejects normal management requests from
 },10000);
 
 
-test.skipIf(process.platform!=='linux')('requires the canonical loopback source for browser management',async()=>{
+test.skipIf(!hasLinuxProcSocket)('requires the canonical loopback source for browser management',async()=>{
   const status=await new Promise<number>((resolve,reject)=>{
     const client=request(app.url+'api/workflows',{localAddress:'127.0.0.2',headers:{Origin:new URL(app.url).origin}},response=>{
       response.resume();

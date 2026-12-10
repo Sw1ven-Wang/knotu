@@ -1,3 +1,4 @@
+import { hasPosixFileModes, hasPosixToolLauncher } from './platform-skips.js';
 import { mkdtempSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,7 +11,7 @@ test('turn capabilities are private and cannot outlive the TTL or grant other to
   try{
     const tools=new AgentTools();
     const capability=tools.open(dir,[submitTool],()=>({message:'ok'}));
-    if(process.platform!=='win32')expect(statSync(capability.path).mode&0o777).toBe(0o600);
+    if(hasPosixFileModes)expect(statSync(capability.path).mode&0o777).toBe(0o600);
     const header='Bearer '+capability.token;
     await expect(tools.request(header,async()=>({action:'list'}))).resolves.toEqual({tools:[submitTool]});
     await expect(tools.request(header,async()=>({action:'call',name:'weave_delegate',arguments:{}})))
@@ -27,7 +28,7 @@ test('turn capabilities are private and cannot outlive the TTL or grant other to
   }
 });
 
-test.skipIf(process.platform==='win32')('fallback launcher ignores inherited Node preloads',async()=>{
+test.skipIf(!hasPosixToolLauncher)('fallback launcher ignores inherited Node preloads',async()=>{
   const {spawnSync}=await import('node:child_process');
   const {existsSync,writeFileSync}=await import('node:fs');
   const {fallbackCommand}=await import('../src/agent-tools.js');
