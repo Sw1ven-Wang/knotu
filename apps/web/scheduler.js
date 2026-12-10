@@ -73,7 +73,7 @@ function applyRun(run,show=false){
   JSON.stringify(currentRun?.interactions)!==JSON.stringify(run.interactions)||
   JSON.stringify(currentRun?.meetings)!==JSON.stringify(run.meetings)||JSON.stringify(currentRun?.files)!==JSON.stringify(run.files)||
   currentRun?.teamMerge!==run.teamMerge||currentRun?.rejectedReview!==run.rejectedReview||
-  currentRun?.autoResumeAt!==run.autoResumeAt||
+  currentRun?.autoResumeAt!==run.autoResumeAt||currentRun?.projectConfigWarning!==run.projectConfigWarning||
   currentRun?.id!==run.id||currentRun?.status!==run.status||currentRun?.cleanup?.length!==run.cleanup?.length;
  if(currentRun?.id!==run.id)runProgress.clear();
  const rosterChanged=(currentRun?.members?.length??0)!==(run.members?.length??0);

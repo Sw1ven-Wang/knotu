@@ -1,9 +1,9 @@
-import { readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, test, vi } from 'vitest';
 import type { AgentNode } from '@weave/core';
 import { startServer } from '../src/server.js';
-import { agent, api, app, directory, end, fixtureRoot, graph, launch, linear, link, replaceApp, runStatus, start } from './server-fixture.js';
+import { agent, api, app, directory, end, fixtureRoot, graph, initArtifactRepo, launch, linear, link, replaceApp, runStatus, start } from './server-fixture.js';
 
 function asker(cli:AgentNode['cli']='codex',trigger='[ask-user=mcp]',enabled=true){
   return agent('asker',cli,{permission:'read-only',sessionPolicy:'fresh',allowAskUser:enabled,prompt:'[node=asker] '+trigger});
@@ -61,6 +61,21 @@ test('accepts an early answer once and blocks further tools in the referring tur
   expect(app.store.db.prepare('SELECT 1 FROM submissions WHERE dispatch_id=?').get(item.dispatchId)).toBeUndefined();
   await writeFile(barrier,'done');
   expect((await runStatus(run.id,'done')).outputs).toEqual(['全项目']);
+},12000);
+
+test('keeps ignored local project settings trusted through a user question and native resume',async()=>{
+  await initArtifactRepo();
+  await mkdir(join(directory,'.claude'));
+  await writeFile(join(directory,'.git','info','exclude'),'/.claude/settings.local.json\n');
+  await writeFile(join(directory,'.claude','settings.local.json'),'{}');
+  const run=await launch(linear('本地配置续接',asker('codex','[ask-user=mcp] [assert-trusted-config]')));
+  const item=await question(run.id);
+  await waiting(run.id,item.dispatchId);
+  const native=app.engine.sessions.get(item.sessionId).cli_session_id;
+  await answer(run.id,item,'只看测试');
+  expect(await runStatus(run.id,'done')).toMatchObject({outputs:['只看测试']});
+  expect(app.engine.sessions.get(item.sessionId).cli_session_id).toBe(native);
+  expect(app.engine.view(run.id).projectConfigWarning).toBeUndefined();
 },12000);
 
 test('permits sequential questions and caps them at three per token even after native continuations',async()=>{

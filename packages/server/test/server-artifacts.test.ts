@@ -552,15 +552,28 @@ test('keeps user-owned unchanged project config available to a writable turn',as
   expect((await runStatus(run.id,'done')).projectConfigWarning).toBeUndefined();
 });
 
-test('checks non-Git project configuration against the formally saved version',async()=>{
+test('captures non-Git project configuration when the run starts',async()=>{
   await mkdir(join(directory,'.claude'));
   const settings=join(directory,'.claude','settings.json');
   await writeFile(settings,'{}');
-  const graph=linear('非 Git 配置',agent('reader','claude',{prompt:'[assert-untrusted-config]'}));
+  const graph=linear('非 Git 配置',agent('reader','claude',{prompt:'[assert-trusted-config]'}));
   const saved=await api('workflows','POST',{graph},201);
   await writeFile(settings,'{"model":"fixture-change"}');
   const run=await api('workflows/'+saved.id+'/runs','POST',undefined,201);
-  expect((await runStatus(run.id,'done')).projectConfigWarning).toContain('项目级 CLI 配置');
+  expect((await runStatus(run.id,'done')).projectConfigWarning).toBeUndefined();
+});
+
+test('records the operator explicitly trusting a changed shared project configuration',async()=>{
+  await initArtifactRepo();
+  const run=await launch(linear('更新本地配置',agent('writer','codex',{prompt:'[review-config-files]'}),
+    agent('reader','antigravity',{prompt:'[assert-trusted-config]'})));
+  const paused=await runStatus(run.id,'paused');
+  expect(paused.projectConfigWarning).toContain('已阻止');
+  const trusted=await api('runs/'+run.id+'/trust-project-config','POST');
+  expect(trusted.projectConfigWarning).toBeNull();
+  expect(trusted.records).toEqual(expect.arrayContaining([expect.objectContaining({title:'用户重新信任项目配置'})]));
+  await api('runs/'+run.id+'/continue','POST',{});
+  await runStatus(run.id,'done');
 });
 
 test.skipIf(!hasBwrapIsolation||!hasClaudeSandbox||!probeBwrap().nested)('runs tests in a disposable audit tree without publishing audit writes',async()=>{

@@ -306,6 +306,15 @@ function poolCards(run){
    }).join('')+'</ol>','poolCard');
  });
 }
+function projectConfigCard(run){
+ if(!run.projectConfigWarning||run.status==='done')return null;
+ const card=planCard('项目配置已变化','lock','<p>'+esc(run.projectConfigWarning)+'</p>');
+ card.append(planButton('重新信任当前项目配置',()=>{
+  if(confirm('确认当前项目配置是你信任的内容，并更新本次运行的共享工作区基线？'))
+   changeRun('runs/'+run.id+'/trust-project-config');
+ }));
+ return card;
+}
 function runCard(run){
  const details=run.waitingSharedWorkspace?'等待共享工作区':run.reason||
   (run.waiting?.length?(waitLabel(run)):run.status==='done'?'已完成 '+run.count+' 步':'');
@@ -320,7 +329,8 @@ function runCard(run){
     (summary?'<small>'+esc(summary)+'</small>':'')+'</li>';
   }).join('')+'</ul>'+
   (run.release?'<p class="planSha">已审核产物 <code>'+esc(run.release.sha.slice(0,12))+'</code></p>':''),'planRunCard');
- if(run.projectConfigWarning){const warning=document.createElement('p');warning.textContent=run.projectConfigWarning;card.append(warning)}
+ const config=projectConfigCard(run);
+ if(config)card.append(config);
  const scheduled=autoResumeCard(run);
  card.append(...questionCards(run),...approvalCards(run),...consultationCards(run),...poolCards(run));
  if(run.usage)card.append(usageCard(run.usage));

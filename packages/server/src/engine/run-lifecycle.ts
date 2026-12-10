@@ -58,8 +58,8 @@ export class RunLifecycle {
       if(node.workspace==='worktree')this.ctx.worktrees.assertPersistentAvailable({id,workflow_id:workflowId},node);
     }
     const state = createRun(graph);
-    this.ctx.store.db.prepare("INSERT INTO runs (id,workflow_id,workflow_version_id,status,state_json,started_at,base_sha,workspace_defaults) VALUES (?,?,?,'running',?,?,?,2)")
-      .run(id, workflowId, version.version_id, JSON.stringify(state), this.ctx.store.timestamp(),base);
+    this.ctx.store.db.prepare("INSERT INTO runs (id,workflow_id,workflow_version_id,status,state_json,started_at,base_sha,workspace_defaults,project_config) VALUES (?,?,?,'running',?,?,?,2,?)")
+      .run(id, workflowId, version.version_id, JSON.stringify(state), this.ctx.store.timestamp(),base,this.ctx.store.projectConfigSnapshot()??'null');
     if(startWarning)this.ctx.store.log(id,[{title:'共享工作区',output:startWarning}]);
     this.ctx.changed(id);
     this.ctx.schedule();

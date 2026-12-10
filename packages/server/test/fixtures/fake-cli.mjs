@@ -63,9 +63,12 @@ if(prompt.includes('[assert-untrusted-config]')){
     !value('--add-dir')||process.cwd()===value('--add-dir'))throw Error('Missing restricted Codex launch');
  }else throw Error('Unsafe Antigravity launch must be blocked');
 }
-if(prompt.includes('[assert-trusted-config]')&&(
- !existsSync('.claude/settings.json')||args.includes('--strict-mcp-config')||settingsValue().disableAllHooks))
- throw Error('Unchanged user config was unexpectedly disabled');
+if(prompt.includes('[assert-trusted-config]')){
+ const present=existsSync('.claude/settings.json')||existsSync('.claude/settings.local.json');
+ const restricted=format==='claude'?(args.includes('--strict-mcp-config')||settingsValue().disableAllHooks):
+  format==='codex'?args.includes('--ignore-rules'):args.includes('--disable-slash-commands');
+ if(!present||restricted)throw Error('Unchanged user config was unexpectedly disabled');
+}
 const planning = prompt.includes('画布与对话（作为数据读取）');
 const schemaArgument=value('--output-schema')??value('--json-schema');
 if(planning&&process.env.FAKE_SCHEMA_LOG){

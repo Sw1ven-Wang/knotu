@@ -240,7 +240,10 @@ export class TurnExecutor {
       signal.throwIfAborted();
       if(dispatch&&node&&dispatch.turn_kind!=='takeover'&&this.pauseForDisabledCli(dispatch.run_id,node))
         throw new HttpError(422,'CLI 已停用（'+cli+'）。');
-      const projectConfigRestricted=Boolean(row&&!await projectConfigMatches(cwd,row.base_sha,row.base_sha?null:this.ctx.store.projectConfigForVersion(row.workflow_version_id),this.ctx.workspace));
+      const savedConfig=row?.project_config;
+      const configBase=effectiveCheckout||savedConfig==null?row?.base_sha:null;
+      const projectConfigRestricted=Boolean(row&&!await projectConfigMatches(cwd,configBase,
+        savedConfig??this.ctx.store.projectConfigForVersion(row.workflow_version_id),this.ctx.workspace));
       if(projectConfigRestricted&&dispatch){
         const blocked=adapters[cli].restrictedProject==='read-only'&&(node?.reviewTests||node?.permission!=='read-only');
         const warning=blocked

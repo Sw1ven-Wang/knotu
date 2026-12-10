@@ -387,6 +387,17 @@ export async function startServer(options: ServerOptions) {
         if(Object.keys(data).length!==1||!Object.hasOwn(data,'at'))throw new HttpError(400,'请指定自动继续时间或取消。');
         return send(response,200,engine.setAutoResume(id,data.at));
       }
+      if(action==='trust-project-config'&&!child&&method==='POST'){
+        const row=store.run(id);
+        if(row.status==='done')throw new HttpError(409,'只能更新尚未结束的运行。');
+        const snapshot=store.projectConfigSnapshot();
+        if(snapshot===null)throw new HttpError(422,'无法读取当前项目配置。');
+        store.transaction(()=>{
+          store.db.prepare('UPDATE runs SET project_config=? WHERE id=?').run(snapshot,id);
+          store.log(id,[{title:'用户重新信任项目配置',output:'本次运行的共享工作区配置基线已更新。'}]);
+        });
+        return send(response,200,engine.view(id));
+      }
       if (action === 'pause' && !child && method === 'POST') return send(response, 200, engine.pause(id));
       if ((action === 'continue' && !child || action === 'retry' && child) && method === 'POST') {
         const data = await body(request), limit = data.limit;

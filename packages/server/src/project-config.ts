@@ -23,6 +23,13 @@ function configPaths(root:string,cwd:string){
   }
 }
 
+function sharedConfigRoot(workspace:string){
+  for(let current=workspace;;current=dirname(current)){
+    if(lstatSync(join(current,'.git'),{throwIfNoEntry:false}))return current;
+    if(dirname(current)===current)return workspace;
+  }
+}
+
 function fingerprint(root:string,paths:string[],format:Format) {
   const entries:Entry[]=[];
   let bytes=0,visited=0;
@@ -59,15 +66,19 @@ function fingerprint(root:string,paths:string[],format:Format) {
 }
 
 export function snapshotProjectConfig(workspace:string){
-  try{return fingerprint(workspace,locations,'sha256');}
+  try{
+    const root=sharedConfigRoot(workspace);
+    return fingerprint(root,configPaths(root,workspace),'sha256');
+  }
   catch{return null;}
 }
 
 export async function projectConfigMatches(cwd:string,base:string|null|undefined,initial:string|null|undefined,workspace:string){
   try{
     if(!base){
-      const paths=configPaths(workspace,cwd);
-      return fingerprint(workspace,paths,'sha256')===(initial??'[]');
+      const root=sharedConfigRoot(workspace);
+      const paths=configPaths(root,cwd);
+      return fingerprint(root,paths,'sha256')===(initial??'[]');
     }
     if(!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(base))return false;
     const root=realpathSync((await git(cwd,['rev-parse','--show-toplevel'])).trim());
