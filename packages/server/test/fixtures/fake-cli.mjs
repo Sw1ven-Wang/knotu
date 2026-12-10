@@ -28,7 +28,8 @@ const format = args[0]==='exec'?'codex':args[0]==='-p'?'claude':'antigravity';
 if(format==="claude"&&prompt.includes("[sandbox-deny]")){
  const settings=JSON.parse(value("--settings"));
  const roots=settings.sandbox.filesystem.denyRead;
- if(!settings.sandbox.enabled||!roots.some(root=>root.endsWith('.token'))||!roots.some(root=>root.endsWith('/state/weave'))||roots.some(root=>!settings.permissions.deny.includes("Read(/"+root+"/**)")))throw Error("Missing file tool deny rule");
+ const stateRoot=prompt.match(/\[sandbox-state=([^\]]+)\]/)?.[1];
+ if(!settings.sandbox.enabled||!roots.some(root=>root.endsWith('.token'))||!stateRoot||!roots.includes(stateRoot)||roots.some(root=>!settings.permissions.deny.includes("Read(/"+root+"/**)")))throw Error("Missing file tool deny rule");
 }
 if (format === 'antigravity') prompt = JSON.parse(prompt).message.content;
 const planning = prompt.includes('画布与对话（作为数据读取）');

@@ -2,7 +2,7 @@ import { worktreeDefaults } from '@weave/core';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { closeSync, constants, fchmodSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { Graph, RunLog, RunState } from '@weave/core';
 
@@ -20,15 +20,18 @@ export class HttpError extends Error {
 }
 
 export function databasePath(workspace: string): string {
-  const dir = process.platform === 'win32' ? join(process.env.LOCALAPPDATA ?? join(homedir(), 'AppData', 'Local'), 'Weave')
-    : join(homedir(), '.local', 'state', 'weave');
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const identity = process.platform === 'win32' ? workspace.toLowerCase() : workspace;
-  const path = join(dir, createHash('sha256').update(identity).digest('hex') + '.sqlite');
-  closeSync(openSync(path, 'a', 0o600));
-  return path;
+  const dir=process.env.WEAVE_STATE_DIR?resolve(process.env.WEAVE_STATE_DIR):
+    process.platform==='win32'?join(process.env.LOCALAPPDATA??join(homedir(),'AppData','Local'),'Weave'):
+    join(homedir(),'.local','state','weave');
+  const identity=process.platform==='win32'?workspace.toLowerCase():workspace;
+  return join(dir,createHash('sha256').update(identity).digest('hex')+'.sqlite');
 }
 
+export function prepareDatabase(database:string){
+  if(database===':memory:')return;
+  mkdirSync(dirname(database),{recursive:true,mode:0o700});
+  closeSync(openSync(database,'a',0o600));
+}
 
 /** A separate SQLite file keeps the writer lock independent of run transactions. */
 export function lockWorkspace(database: string): () => void {

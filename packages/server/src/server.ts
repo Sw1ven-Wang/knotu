@@ -3,7 +3,7 @@ import { Remedies } from './remedies.js';
 import { collectHistory } from './git-history.js';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { realpath, stat } from 'node:fs/promises';
+import { mkdir, realpath, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { dirname, extname, join, resolve, sep } from 'node:path';
@@ -15,7 +15,7 @@ import { TurnFiles } from './turn-files.js';
 import { Engine } from './engine.js';
 import { asObject, fields, graphFrom } from './graph.js';
 import { cliIds } from './runner.js';
-import { databasePath, HttpError, lockWorkspace, Store, workspaceToken } from './store.js';
+import { databasePath, HttpError, lockWorkspace, prepareDatabase, Store, workspaceToken } from './store.js';
 
 const defaultWeb = fileURLToPath(new URL('../../../apps/web/', import.meta.url));
 const maxBody = 2 * 1024 * 1024;
@@ -85,6 +85,8 @@ export async function startServer(options: ServerOptions) {
   const webRoot = await realpath(resolve(options.webRoot ?? defaultWeb));
   const defaultDatabase=databasePath(workspace);
   const database = options.database ?? defaultDatabase;
+  if(database===':memory:')await mkdir(dirname(defaultDatabase),{recursive:true,mode:0o700});
+  else prepareDatabase(database);
   const release = lockWorkspace(database);
   let store: Store, token: string;
   try { token = workspaceToken(database); store = new Store(database); }
@@ -92,7 +94,7 @@ export async function startServer(options: ServerOptions) {
   const sockets = new WebSocketServer({ noServer: true, maxPayload: 1024,
     handleProtocols: protocols => protocols.has('weave') ? 'weave' : false });
   const providers = new Providers(store, database === ':memory:' ? join(workspace,'.weave-secrets') : database+'.secrets');
-  const turnFiles = new TurnFiles(database===':memory:'?join(dirname(databasePath(workspace)),randomUUID()+'.turns'):database+'.turns');
+  const turnFiles = new TurnFiles(database===':memory:'?join(dirname(defaultDatabase),randomUUID()+'.turns'):database+'.turns');
   const protectedPaths=[dirname(defaultDatabase)];
   if(database!==':memory:'&&resolve(database)!==defaultDatabase)
     protectedPaths.push(...['','.token','.owner','-journal','-wal','-shm'].map(suffix=>resolve(database+suffix)));
@@ -105,7 +107,7 @@ export async function startServer(options: ServerOptions) {
       else socket.send(payload);
     }
   }, providers, turnFiles, options.timeoutOverride,defaultDatabase+'.work',protectedPaths,token,{turnTimeoutMs:turnTimeoutSeconds*1000,idleTimeoutMs:idleTimeoutSeconds*1000,rateRetries,retryDelayMs});
-  const environment=new Environment(workspace,dirname(database===':memory:'?databasePath(workspace):resolve(database)),providers,maxCli,
+  const environment=new Environment(workspace,dirname(database===':memory:'?defaultDatabase:resolve(database)),providers,maxCli,
     options.environmentTimeout,()=>engine.clis.enabled);
   const remedies=new Remedies(environment,engine,database,options.database===undefined?dirname(database):undefined);
   let port = options.port ?? 4777, closing = false, ready = false;

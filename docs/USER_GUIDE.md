@@ -102,7 +102,7 @@ git branch -D -- weave/abc123/build
 - **隔离不可选**：检查该目录是否是 Git 工作区及仓库是否有 HEAD。若跨运行隔离目录有改动，先在该目录处理它们。
 - **审核后无法发布**：核对审核输入 SHA 和结束节点交付 SHA；后续修改得到新 SHA 时应重新审核。
 - **没有提交**：MCP 回合需调用 `weave_submit`。Antigravity 可以使用获准的回合命令或提交最终 JSON。回合命令使用 base64url 传递 JSON，因此委托、消息和提交可以携带引号、换行或中文。Linux 服务会核对命令进程是否属于当前派发会话或由该回合启动。
-- **状态目录**：Linux 为 `~/.local/state/weave`，Windows 为 `%LOCALAPPDATA%\Weave`。持久 worktree 和产物引用会占用磁盘。
+- **状态目录**：Linux 为 `~/.local/state/weave`，Windows 为 `%LOCALAPPDATA%\Weave`。可在启动时设置 `WEAVE_STATE_DIR`。持久 worktree 和产物引用会占用磁盘。
 - **平台限制**：Linux 回合接口验证请求进程归属；Windows 和 macOS 使用回合令牌。Windows 的启动、沙箱和 Git 操作需要按实机清单验收。
 
 ## 开发验证
@@ -124,3 +124,7 @@ CLI 遇到限流或服务过载时，默认分别等待 1 秒和 2 秒重试。�
 ### 隔离编码与审核发布
 
 「代码改动与审核」和「并行编码后发布」模板包含 Git 产物交接。隔离的可写 Agent 声明 `artifact` 输出，Weave 将本次代码改动填入该字段。多路修改可在汇合节点启用「合并 Git 产物」。将同一产物交给只读审核者，批准后由结束节点发布原审核产物。运行前检查会提示未连接的隔离产物与缺失审核的发布配置。
+
+### 预览遗留测试状态
+
+从源码目录运行 `node scripts/weave-state-audit.mjs --dry-run`，可查看有测试工作区归属证据的遗留数据库及伴生文件。自定义状态目录可传入 `--state-dir <目录>`。无法定位原测试工作区的空数据库会计入未证实项。

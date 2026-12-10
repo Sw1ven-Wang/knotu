@@ -128,7 +128,7 @@ test.skipIf(process.platform!=='linux')('rejects a credential presented outside 
 },14000);
 
 test.skipIf(process.platform!=="linux")("Claude sandbox also denies file tool reads of private state",async()=>{
-  const run=await launch(linear("Sandbox deny",agent("write","claude",{prompt:"[node=write] [sandbox-deny]"})));
+  const run=await launch(linear("Sandbox deny",agent("write","claude",{prompt:"[node=write] [sandbox-deny] [sandbox-state="+process.env.WEAVE_STATE_DIR+"]"})));
   await runStatus(run.id,"done");
 });
 
