@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { lstatSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { Cli } from '@weave/core';
-import { redactSecrets } from './cli-environment.js';
+import { localDependencies, redactSecrets } from './cli-environment.js';
 import type { Engine } from './engine.js';
 import type { Check, CheckEvent, Environment } from './environment.js';
 import { canInstallSocat, dependencyCommand, fixMode, installCli, installSocat, modeMismatch, npmCommand, packages, pinnedPackage } from './remedy-host.js';
@@ -35,12 +35,12 @@ export class Remedies {
     private now=()=>Date.now()) {}
 
   private get store(){return this.engine.store;}
-  history(){return this.store.db.prepare('SELECT at,action,tier,result,summary,trigger,occurrences FROM remedy_audit ORDER BY at DESC,row_id DESC LIMIT 100').all();}
+  history(){return this.store.db.prepare('SELECT at,action,tier,result,summary,trigger,target,occurrences FROM remedy_audit ORDER BY at DESC,row_id DESC LIMIT 100').all();}
   async settle(){await Promise.allSettled(this.running.values());}
 
   recoveredWriter(){
     const id='release-orphan-writer-lock',summary='SQLite 已释放上次异常退出留下的工作区写入锁。';
-    this.audit(id,'auto','done',summary,'auto');
+    this.audit(id,'auto','done',summary,'auto',resolve(this.database)+'.owner');
     this.startupRepairs.push({id,title:'恢复工作区写入锁',status:'done',summary});
   }
 
@@ -70,18 +70,18 @@ export class Remedies {
 
   private maintenance():Task[]{
     const tasks:Task[]=[];
-    const add=(condition:()=>number,id:string,title:string,effect:string,run:()=>string)=>{
+    const add=(condition:()=>number,id:string,title:string,effect:string,target:string,run:()=>string)=>{
       let count:number;
       try{count=condition();}catch{count=1;}
-      if(count)tasks.push({check:{id:'host.'+id,label:title,status:'warn',summary:effect,durationMs:0},remedy:auto(id,title,effect),run});
+      if(count)tasks.push({check:{id:'host.'+id,label:title,status:'warn',summary:effect,durationMs:0},target,remedy:auto(id,title,effect),run});
     };
-    add(()=>this.expiredTurns().length,'clear-expired-turns','清理过期回合文件','清除闲置超过一小时的 Weave 回合目录及其中临时密钥和授权文件。',()=>{
+    add(()=>this.expiredTurns().length,'clear-expired-turns','清理过期回合文件','清除闲置超过一小时的 Weave 回合目录及其中临时密钥和授权文件。',this.engine.turnFiles.root,()=>{
       const paths=this.expiredTurns();
       for(const path of paths)this.engine.turnFiles.remove(path);
       return '已清理 '+paths.length+' 个过期回合目录。';
     });
-    add(()=>this.engine.staleSessions(),'reset-busy-sessions','恢复空闲会话','恢复没有在途派发的忙碌会话。',()=> '已恢复 '+this.engine.resetIdleSessions()+' 个会话。');
-    add(()=>this.environment.stuckProbes().length,'release-probe-slots','释放超时检测槽位','终止超过期限仍未退出的免费检测命令。',()=> '已重置 '+this.environment.stopStuckProbes()+' 个免费检测槽位。');
+    add(()=>this.engine.staleSessions(),'reset-busy-sessions','恢复空闲会话','恢复没有在途派发的忙碌会话。',this.engine.workspace,()=> '已恢复 '+this.engine.resetIdleSessions()+' 个会话。');
+    add(()=>this.environment.stuckProbes().length,'release-probe-slots','释放超时检测槽位','终止超过期限仍未退出的免费检测命令。',this.engine.workspace,()=> '已重置 '+this.environment.stopStuckProbes()+' 个免费检测槽位。');
     for(const [index,path] of this.engine.worktrees.pendingCleanup().entries()){
       const title='回收已结束的隔离工作区';
       const effect='仅回收已登记、干净且没有在途派发的隔离工作区。';
@@ -89,29 +89,30 @@ export class Remedies {
         target:path,remedy:auto('collect-worktrees',title,effect),manualCommand:'git worktree list',
         run:()=>{this.engine.worktrees.cleanupOne(path);return '已回收隔离工作区。';}});
     }
-    add(()=>this.modes().length,'fix-state-permissions','修正 Weave 状态权限','将 Weave 所有的状态目录设为 0700，状态文件和密钥设为 0600。',()=>{
-      const count=this.modes().filter(fixMode).length;
+    add(()=>this.modes().length,'fix-state-permissions','修正 Weave 状态权限','将 Weave 所有的状态目录设为 0700，状态文件和密钥设为 0600。',resolve(this.database),()=>{
+      const changed=this.modes().filter(fixMode);
       if(this.modes().length)throw new HttpError(409,'有状态目录或文件无法安全修复，请在终端核对文件归属和链接。');
-      return '已修正 '+count+' 个状态路径。';
+      return '已修正 '+changed.length+' 个状态路径：'+changed.map(item=>item.path).slice(0,8).join('、')+(changed.length>8?' 等。':'。');
     });
     return tasks;
   }
 
   private processTasks(workflow?:string):Task[]{
-    return this.store.db.prepare("SELECT d.id,d.node_key,d.cleanup_error FROM dispatches d JOIN runs r ON r.id=d.run_id "+
+    return this.store.db.prepare("SELECT d.id,d.node_key,d.cleanup_error,r.workflow_id FROM dispatches d JOIN runs r ON r.id=d.run_id "+
       "WHERE d.cleanup_error IS NOT NULL AND d.status<>'running' AND (? IS NULL OR r.workflow_id=?)")
       .all(workflow??null,workflow??null)
       .map(row=>({check:{id:'host.cleanup.'+row.id,label:'节点 '+row.node_key+' · 残留进程',status:'fail',summary:String(row.cleanup_error),durationMs:0},
+        target:'派发 '+row.id+' · 节点 '+row.node_key+' · 工作流 '+row.workflow_id,
         remedy:confirm('confirm-process-exit','确认残留进程已结束','请先在系统终端或任务管理器确认该派发的全部残留进程已结束。确认会解除该派发的重试限制。','此确认无法撤销。确认后仍需手动重试。'),
         run:()=>{this.engine.confirmCleanup(String(row.id));return '已解除重试限制。';}}));
   }
 
-  private makeTask(check:Issue,remedy:Remedy,run:Task['run'],recheck?:string[],scope?:Scope):Task {
-    return {check,remedy,run,recheck,scope};
+  private makeTask(check:Issue,remedy:Remedy,run:Task['run'],recheck?:string[],scope?:Scope,target?:string):Task {
+    return {check,remedy,run,recheck,scope,target};
   }
 
   private async checkTasks(check:Issue,scope?:Scope):Promise<Task[]>{
-    const make=(remedy:Remedy,run:Task['run'],recheck?:string[])=>this.makeTask(check,remedy,run,recheck,scope);
+    const make=(remedy:Remedy,run:Task['run'],recheck?:string[],target?:string)=>this.makeTask(check,remedy,run,recheck,scope,target);
     const cli=cliIds.find(id=>check.id.startsWith(id+'.')||check.nodeId&&check.id.startsWith(check.nodeId+'.'+id+'.'));
     const checkId=check.nodeId&&check.id.startsWith(check.nodeId+'.')?check.id.slice(check.nodeId.length+1):check.id;
     const tasks:Task[]=[];
@@ -127,7 +128,7 @@ export class Remedies {
           await installCli(cli);
           if(!resolveCommand(cli,this.engine.workspace))throw new HttpError(422,'npm 已运行，但仍未找到 CLI。请在终端检查 ~/.local 中的安装。');
           return '已安装 '+pkg+'，请检查登录和版本。';
-        },cliCheck(cli)));
+        },cliCheck(cli),pkg));
       }
       explain(manual('打开 CLI 安装说明','按卡片上的安装说明操作，安装后再检测。'));
     }else if(cli&&checkId===cli+'.login'&&(check.status==='fail'||cli==='antigravity'&&check.status==='skip')){
@@ -137,7 +138,7 @@ export class Remedies {
       if(missing.includes('socat')&&canInstallSocat())tasks.push(make(confirm('install-socat','在用户目录安装 socat','下载发行版软件包并解包到 ~/.local/opt/weave-deps。此目录只加入 Weave 启动的 Claude 的 PATH。','删除 ~/.local/opt/weave-deps/bin/socat，即恢复使用系统依赖。'),async()=>{
         if(!claudeSandbox().missing.includes('socat'))throw new HttpError(409,'socat 已可用，请重新检测。');
         await installSocat();return '已安装用户目录中的 socat。';
-      },['claude.permission.workspace-write']));
+      },['claude.permission.workspace-write'],join(localDependencies(),'socat')));
       const command=dependencyCommand(missing);
       const alternatives=(['apt','dnf','pacman'] as const).flatMap(manager=>{
         const option=dependencyCommand(missing,manager);
@@ -161,7 +162,7 @@ export class Remedies {
               return '已创建初始提交。';
             }
             throw new HttpError(409,'当前分支已有提交，请重新检测。');
-          },['host.head','host.clean']));
+          },['host.head','host.clean'],this.engine.workspace));
         }
       }catch{ /* A project without Git does not get a commit action. */ }
     }
@@ -179,9 +180,9 @@ export class Remedies {
           throw new HttpError(409,'当前节点已不需要变更权限。');
         node.permission='workspace-write-no-shell';
       }else node.workspace='shared';
-      this.store.saveWorkflow(graph,scope.id,false,scope.versionId);
-      return '已生成新的工作流版本。';
-    },undefined,scope);
+      const saved=this.store.saveWorkflow(graph,scope.id,false,scope.versionId);
+      return '已生成新的工作流版本 '+saved.versionId+'。';
+    },undefined,scope,'工作流 '+scope.id+' · 节点 '+check.nodeId);
   }
 
   private deepTasks(scan:Scan):Task[]{
@@ -191,10 +192,10 @@ export class Remedies {
         ()=>{
           this.engine.startDeep(cli,result=>{
             this.audit('deep-check','confirm',result.status==='done'?'done':'failed',
-              result.status==='done'?'深度检测已通过。':'深度检测未通过，请查看阶段结果。','confirmed');
+              result.status==='done'?'深度检测已通过。':'深度检测未通过，请查看阶段结果。','confirmed',cli);
           });
           return '深度检测已启动，可在卡片上查看阶段进度。';
-        }));
+        },undefined,undefined,cli));
   }
 
   private remember(task:Task):Remedy {
@@ -325,7 +326,7 @@ export class Remedies {
         const recheck=absent.flatMap(cliCheck);
         tasks.push(this.makeTask(checks.find(check=>check.id===absent[0]+'.install')!,
           auto('refresh-cli-paths','重新解析 CLI 路径','重新读取命令安装位置和登录状态。'),
-          ()=>{for(const id of recheck)retest.add(id);return '已重新解析 '+absent.length+' 个 CLI 的路径。';},recheck));
+          ()=>{for(const id of recheck)retest.add(id);return '已重新解析 '+absent.length+' 个 CLI 的路径。';},recheck,undefined,absent.join('、')));
       }
       const maintenanceChecks:Issue[]=[];
       for(const task of tasks){

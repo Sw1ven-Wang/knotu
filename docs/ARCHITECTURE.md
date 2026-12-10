@@ -186,6 +186,6 @@ Weave 调用 Git 时禁用 fsmonitor、hooks、分页器、外部 diff、凭据 
 
 `GET /api/environment` 的检测项可带 `remedy` 和 `remedies`，并返回本次自动修复的 `repairs`。NDJSON 流在原有检测事件之后发送 `remedies` 事件，包含重测后的清单。运行前检查可加 `?refresh=1` 强制重新检测。缓存仍由免费检测维护。
 
-`POST /api/environment/repair` 只接收 `{id, checkId, nonce}`。确认凭据绑定服务端返回的动作、检测项、目标及工作流版本，五分钟内单次有效。返回执行结果、修复前后的检测项和最新工作流版本。旧的深度检测启动和人工进程确认端点由此入口替代。`GET /api/environment/deep` 读取阶段进度，`GET /api/environment/repairs` 读取最近 100 条审计记录。
+`POST /api/environment/repair` 只接收 `{id, checkId, nonce}`。确认凭据绑定服务端返回的动作、检测项、目标及工作流版本，五分钟内单次有效。返回执行结果、修复前后的检测项和最新工作流版本。旧的深度检测启动和人工进程确认端点由此入口替代。`GET /api/environment/deep` 读取阶段进度，`GET /api/environment/repairs` 读取最近 100 条审计记录，包含目标及失败重复次数。
 
 工作区写入锁由 SQLite 的独占事务持有。进程退出时内核关闭句柄并释放锁，下一次打开时 SQLite 处理事务残留。服务拿到独占锁后，若数据库中仍有上次未正常退出的写入者记录，就记录一次自动恢复。Weave 保留锁文件，避免两个进程锁住不同文件。

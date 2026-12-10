@@ -67,7 +67,7 @@ async function showEnvironmentHistory(back){
   const entries=await cliApi('environment/repairs');
   root.innerHTML=entries.length?'<ol class="envHistory">'+entries.map(entry=>'<li>'+
     envBadge(entry.result==='done'?'ok':'fail',entry.result==='done'?'完成':'失败')+' <b>'+esc(envActionLabels[entry.action]??entry.action)+
-    '</b><small>'+esc(new Date(entry.at).toLocaleString('zh-CN'))+' · '+(entry.trigger==='auto'?'自动':'用户确认')+(entry.occurrences>1?' · '+entry.occurrences+' 次':'')+'</small><p>'+esc(entry.summary)+'</p></li>').join('')+'</ol>':'<p>暂无修复记录。</p>';
+    '</b><small>'+esc(new Date(entry.at).toLocaleString('zh-CN'))+' · '+(entry.trigger==='auto'?'自动':'用户确认')+(entry.occurrences>1?' · '+entry.occurrences+' 次':'')+'</small>'+(entry.target?'<small class="envAuditTarget">目标 · '+esc(entry.target)+'</small>':'')+'<p>'+esc(entry.summary)+'</p></li>').join('')+'</ol>':'<p>暂无修复记录。</p>';
  }catch(error){root.textContent=error.message;}
 }
 const envActionLabels={

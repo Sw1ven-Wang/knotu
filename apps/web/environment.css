@@ -49,3 +49,5 @@
 .envView .primary{width:auto;min-height:34px;height:auto;padding:6px 14px}
 .envSystemAlternatives{flex-basis:100%}
 .envSystemAlternatives>summary{color:var(--sub)}
+
+.envAuditTarget{overflow-wrap:anywhere}

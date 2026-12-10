@@ -130,6 +130,10 @@ test('protects the confirm endpoint from tampering, unknown actions, expiry and 
   const value=await api('environment/repair','POST',current);
   expect(value.outcome.status).toBe('done');
   expect(value.versionId).not.toBe(initial.versionId);
+  expect(await api('environment/repairs')).toContainEqual(expect.objectContaining({
+    action:'use-shared-workspace',target:'工作流 '+flow.id+' · 节点 main',
+    summary:expect.stringContaining(value.versionId),
+  }));
   expect((await api(path,'POST')).issues.map((issue:Item)=>issue.id)).not.toContain('main.worktree');
   expect((await api('workflows/'+flow.id)).graph.nodes.find((node:{id:string})=>node.id==='main').workspace).toBe('shared');
   await api('environment/repair','POST',current,409);
@@ -188,6 +192,9 @@ test('requires confirmation for deep checks and rejects a concurrent repeat',asy
   const duplicate=await api('environment/repair','POST',b);
   expect(duplicate.outcome).toMatchObject({status:'failed',summary:expect.stringContaining('正在进行')});
   await vi.waitFor(async()=>expect((await api('environment/deep')).codex.status).toBe('done'),{timeout:6000});
+  expect(await api('environment/repairs')).toContainEqual(expect.objectContaining({
+    action:'deep-check',target:'codex',summary:'深度检测已通过。',
+  }));
 },12000);
 
 test.skipIf(process.platform==='win32')('offers pinned installs only for missing CLI and reports the effective path if installed during confirmation',async()=>{

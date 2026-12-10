@@ -261,6 +261,9 @@ test('prohibits retry if the previous process identity cannot be verified', asyn
   const request={id:check.remedy.id,checkId:check.id,nonce:check.remedy.nonce};
   const confirmed=await api('environment/repair','POST',request);
   expect(confirmed.outcome.status).toBe('done');
+  expect(await api('environment/repairs')).toContainEqual(expect.objectContaining({
+    action:'confirm-process-exit',target:expect.stringContaining('派发 unknown · 节点 a'),
+  }));
   const runAfter=await api('runs/'+run.id);
   expect(runAfter.cleanup).toEqual([]);
   expect(runAfter.records.at(-1).title).toBe('人工确认残留进程已结束');
