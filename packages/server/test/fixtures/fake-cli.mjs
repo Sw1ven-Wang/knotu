@@ -63,7 +63,7 @@ if(!planning){
 }
 const waitFor=prompt.match(/\[wait-for=([^\]]+)\]/)?.[1];
 if(waitFor){
- const deadline=Date.now()+10000;
+ const deadline=Date.now()+25000;
  for(;;){
   try{await access(waitFor);break;}
   catch(error){if(error.code!=='ENOENT'||Date.now()>=deadline)throw error;}

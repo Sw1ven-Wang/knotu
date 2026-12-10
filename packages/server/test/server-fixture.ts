@@ -105,12 +105,12 @@ export async function launch(design:Graph) {
   const saved=await api('workflows','POST',{graph:design},201);
   return api('workflows/'+saved.id+'/runs','POST',undefined,201);
 }
-export async function runStatus(id:string,status:string) {
+export async function runStatus(id:string,status:string,timeout=11000) {
   return vi.waitFor(async()=>{
     const run=await api('runs/'+id);
     expect(run.status,JSON.stringify(run.records)).toBe(status);
     return run;
-  },{timeout:11000,interval:40});
+  },{timeout,interval:40});
 }
 
 export async function initArtifactRepo() {

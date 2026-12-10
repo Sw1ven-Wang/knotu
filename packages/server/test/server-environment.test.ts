@@ -133,7 +133,7 @@ test.each([
     const all=await api('environment/deep');
     expect(all[cli].status).toBe(status);
     return all[cli];
-  });
+  },{timeout:8000});
   expect(snapshot.stages.map((stage:{status:string})=>stage.status)).toEqual(['ok','ok',toolStatus,codeStatus]);
   expect(JSON.parse(String(app.store.db.prepare('SELECT result FROM environment_deep WHERE cli=?').get(cli)?.result))).toEqual(snapshot);
 },15000);

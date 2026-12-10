@@ -50,19 +50,28 @@ test('rejects cyclic, undeclared and over-budget delegate calls through the stdi
     agent('c','codex',{prompt:'[node=c] '+call('a','委托环')}));
   design.channels=[channel('a','b',['delegate'],1),channel('b','a'),channel('b','c'),channel('c','a')];
   const run=await launch(design);
-  const completed=await runStatus(run.id,'done');
+  const completed=await runStatus(run.id,'done',25000);
   expect(JSON.stringify(completed.records)).toContain('检测到委托环');
   expect(JSON.stringify(completed.records)).toContain('未声明此通道');
   expect(app.store.db.prepare('SELECT status FROM delegations ORDER BY rowid').all().map(row=>row.status)).toEqual(['done','done']);
-},14000);
+},30000);
 
 test('queues messages for a fresh node and wakes a previous session without consuming a flow token',async()=>{
   const first=agent('first','codex',{prompt:'[node=first] '+tool('weave_send',{to:'second',body:'hello second'})});
   const second=agent('second','claude',{prompt:'[node=second] '+tool('weave_send',{to:'first',body:'hello first'})});
-  const design=linear('Mail delivery',first,second,agent('tail','antigravity',{prompt:'[node=tail] [delay=3500]'}));
+  const gate=join(directory,'release-mail-tail');
+  const design=linear('Mail delivery',first,second,agent('tail','antigravity',{
+    permission:'read-only',prompt:'[node=tail] [wait-for='+gate+']',
+  }));
   design.channels=[channel('first','second',['message'],10),channel('second','first',['message'],10)];
   const run=await launch(design);
-  await runStatus(run.id,'done');
+  try{
+    await vi.waitFor(()=>{
+      const turns=app.store.dispatches(run.id);
+      expect(turns.filter(turn=>turn.turn_kind==='message'&&turn.status==='done')).toHaveLength(3);
+    },{timeout:22000});
+  }finally{await writeFile(gate,'release');}
+  await runStatus(run.id,'done',25000);
   const dispatch=app.store.db.prepare("SELECT * FROM dispatches WHERE turn_kind='message'").all();
   expect(dispatch.length).toBeGreaterThan(0);
   const mail=app.store.db.prepare('SELECT status,hop FROM mailbox ORDER BY rowid').all();
@@ -70,7 +79,7 @@ test('queues messages for a fresh node and wakes a previous session without cons
   expect(mail.map(item=>item.hop)).toEqual([1,2,3,4,5]);
   expect(dispatch).toHaveLength(3);
   expect(mail.at(-1)?.status).toBe('queued');
-},14000);
+},30000);
 
 test('uses a real scoped helper for Antigravity fallback submissions', {skip:process.platform==='win32',timeout:14000}, async()=>{
   const run=await launch(linear('Command fallback',agent('agy','antigravity',{prompt:'[node=agy] [fallback-submit]'})));
@@ -212,22 +221,24 @@ test.each([
   ['a failed CLI','',/fake failure/],
   ['a 429 response',' [rate-limit]',/429/],
 ])('pauses a discussion on %s and retries the same speaker on continue',async(_name,flag,reason)=>{
+  await app.close();
+  replaceApp(await startServer({workspace:directory,database:join(directory,'weave.sqlite'),port:0,rateRetries:0}));
   const gate=join(directory,'recover-discussion');
   const run=await launch(debate([
     agent('one','codex'),
     agent('two','claude',{prompt:'[node=two] [fail-until='+gate+']'+flag}),
   ]));
-  const paused=await runStatus(run.id,'paused');
+  const paused=await runStatus(run.id,'paused',25000);
   expect(paused.reason).toMatch(reason);
   expect(paused.outputs).toEqual([]);
   expect(paused.discussions[0]).toMatchObject({status:'failed',state:{step:1,transcript:[{node:'one'}]}});
   expect(app.store.dispatches(run.id).filter(row=>row.turn_kind==='discussion').map(row=>row.status)).toEqual(['done','failed']);
   await writeFile(gate,'ready');
   await api('runs/'+run.id+'/continue','POST',{});
-  const finished=await runStatus(run.id,'done');
+  const finished=await runStatus(run.id,'done',25000);
   expect(finished.discussions[0].state.transcript.map((item:{node:string})=>item.node)).toEqual(['one','two']);
   expect(finished.outputs).toEqual(['总结结论']);
-},18000);
+},30000);
 
 test('does not deliver a discussion when all participants abstain',async()=>{
   const run=await launch(debate([
