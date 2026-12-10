@@ -186,7 +186,15 @@ export class Engine {
   resetIdleSessions(){return this.recovery.resetIdleSessions();}
   managementPeer(clientPort:number,serverPort:number){return this.recovery.managementPeer(clientPort,serverPort);}
 
-  capabilities() { return Object.fromEntries(cliIds.map(id=>[id,cliCapabilities(id)])); }
+  canReviewTests(cli:Cli){
+    return this.runner.probeIsolation(cli,{
+      node:true,planning:false,member:true,staticIsolation:()=>true,permission:'workspace-write',
+    }).mountState&&adapters[cli].sandbox?.().available!==false;
+  }
+
+  capabilities() {
+    return Object.fromEntries(cliIds.map(id=>[id,{...cliCapabilities(id),reviewTests:this.canReviewTests(id)}]));
+  }
 
   deepResults(){return this.diagnostics.deepResults();}
 
@@ -209,9 +217,8 @@ export class Engine {
   private assertPermission(node:AgentNode){
     this.clis.assertEnabled(node.cli);
     if(node.team&&(node.permission??'read-only')!=='read-only')throw new HttpError(422,'主管 Agent 必须使用只读权限。');
-    if(node.reviewTests&&!this.runner.probeIsolation(node.cli,{
-      node:true,planning:false,member:true,staticIsolation:()=>true,permission:'workspace-write',
-    }).mountState)throw new HttpError(422,node.name+'：可运行测试的审核需要可用的外层工作区隔离。');
+    if(node.reviewTests&&!this.canReviewTests(node.cli))
+      throw new HttpError(422,node.name+'：可运行测试的审核需要可用的外层工作区隔离。');
     const sandbox=node.reviewTests||(node.permission??'workspace-write')==='workspace-write'?adapters[node.cli].sandbox?.():undefined;
     if(sandbox&&!sandbox.available)throw new HttpError(422,node.name+'：'+sandbox.reason);
   }

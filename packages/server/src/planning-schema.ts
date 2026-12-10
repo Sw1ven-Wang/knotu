@@ -29,7 +29,7 @@ const nodeType=(type:string,optional:Record<string,Schema>={})=>object({id:strin
 const node={anyOf:[
   nodeType('start'),nodeType('branch'),
   nodeType('agent',{cli,prompt:string,inputs:array(input),fields:array(field),delivery:enumeration('single','stream'),
-    permission,workspace,allowAskUser:boolean,sessionPolicy:enumeration('fresh','run','persistent'),shareContext:enumeration('none','summary'),
+    permission,workspace,allowAskUser:boolean,reviewTests:boolean,sessionPolicy:enumeration('fresh','run','persistent'),shareContext:enumeration('none','summary'),
     summaryLimit:integer,providerProfile:string,team,clearTeam:boolean}),
   nodeType('pool',{worker:string,source:string,items:array(object({description:string},{taskId:string})),maxConcurrent:integer,maxRetries:integer}),
   nodeType('approval',{inputs:array(input),prompt:string}),

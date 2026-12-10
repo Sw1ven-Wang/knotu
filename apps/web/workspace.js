@@ -30,6 +30,8 @@ function nodeSub(n){
  if(active.has(n.id))return '正在处理';
   const meta=appearance(n);
   if(badgesDone.has(n.id))return '已完成 '+badgesDone.get(n.id)+' 次';
+  if(n.type==='agent'&&n.permission==='read-only'&&n.inputs?.some(field=>field.type==='artifact')&&
+    schema(n).some(field=>field.name==='approved'&&field.type==='boolean'))return n.reviewTests?'在隔离检出中运行测试':'普通只读审核';
   if(n.type==='pool'){
     const pool=currentRun?.pools?.findLast(pool=>pool.nodeId===n.id);
     if(pool?.status==='active')return '任务池运行中';

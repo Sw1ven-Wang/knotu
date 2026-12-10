@@ -276,6 +276,7 @@ export class Planning {
     return {
       enabledClis: this.engine.clis.enabled.filter(cli => this.engine.runner.available(cli)),
       gitWorkspace,
+      reviewTests:Object.fromEntries(cliIds.map(id=>[id,this.engine.canReviewTests(id)])),
       workspaceWriteSandbox: Object.fromEntries(cliIds.flatMap(id=>{
         const sandbox=adapters[id].sandbox?.();
         return sandbox?[[id,sandbox.available]]:[];

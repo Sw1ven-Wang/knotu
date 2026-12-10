@@ -4,6 +4,12 @@ import { loadWeb,webGraph,webRun } from './web-harness.js';
 
 const findButton=(root:ParentNode,label:string)=>[...root.querySelectorAll('button')].find(button=>button.textContent?.trim()===label)!;
 
+test('selects the template review mode from the reviewer CLI capability',async()=>{
+  const web=await loadWeb();
+  expect(web.evaluate("createCodeReviewDesign(false,['codex']).nodes.find(node=>node.name==='审核改动').reviewTests")).toBe(false);
+  expect(web.evaluate("cliHost.capabilities.codex.reviewTests=true; createCodeReviewDesign(false,['codex']).nodes.find(node=>node.name==='审核改动').reviewTests")).toBe(true);
+});
+
 test.each([{ready:['claude']},{ready:['antigravity']},{ready:['codex','claude']}])('maps every template role to the ready CLIs $ready',async({ready})=>{
   const web=await loadWeb({claudeSandbox:false});
   const designs=web.evaluate<Graph[]>(`cliHost.enabledClis=${JSON.stringify(ready)};cliHost.tools=Object.fromEntries(cliHost.enabledClis.map(id=>[id,true]));

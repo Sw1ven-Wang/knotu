@@ -126,8 +126,10 @@ function createCodeReviewDesign(parallel,available=readyTemplateClis()){
   producers.push(second,source);
   edges.push(edge(start.id,second.id),edge(first.id,source.id),edge(second.id,source.id));
  }
- const review=Object.assign(cliStep(reviewer,'审核改动',parallel?'检查输入产物的差异是否满足任务目标，提交批准结果与意见。':'检查输入产物的差异，可在独立检出中运行相关测试，再提交批准结果与意见。'),{
-  permission:'read-only',reviewTests:!parallel||undefined,inputs:[goalInput(),input('artifact','artifact',source.id+'.artifact')],
+ const host=typeof cliHost==='undefined'?null:cliHost;
+ const runTests=!parallel&&host?.capabilities?.[reviewer]?.reviewTests===true;
+ const review=Object.assign(cliStep(reviewer,'审核改动',runTests?'检查输入产物的差异，可在独立检出中运行相关测试，再提交批准结果与意见。':'只读检查输入产物的差异是否满足任务目标，提交批准结果与意见。'),{
+  permission:'read-only',reviewTests:runTests,inputs:[goalInput(),input('artifact','artifact',source.id+'.artifact')],
   fields:[def('approved','boolean','是否通过'),def('feedback','string','审核意见')]
  });
  end.deliver=source.id+'.artifact';

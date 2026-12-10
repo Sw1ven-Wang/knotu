@@ -1,10 +1,22 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, test, vi } from 'vitest';
+import { compilePlan } from '@weave/core';
 import { startServer } from '../src/server.js';
 import { agent, api, app, connect, directory, fixtureRoot, initArtifactRepo, event, linear, replaceApp, runStatus } from './server-fixture.js';
 
 type Session = ReturnType<typeof app.engine.planning.create>;
+
+test('a test review patch falls back to read-only on an unsupported reviewer CLI',()=>{
+  const reviewer=agent('review','codex',{permission:'read-only',fields:[{name:'approved',type:'boolean'}],
+    inputs:[{name:'artifact',type:'artifact',source:'writer.artifact',first:true,rework:true}]});
+  const writer=agent('writer','codex',{permission:'read-only',fields:[{name:'artifact',type:'artifact'}]});
+  const base=linear('审核',writer,reviewer);
+  const env={enabledClis:['codex'] as const,gitWorkspace:true,providerProfiles:[]};
+  const patch={nodes:[{id:'review',reviewTests:true}]};
+  expect(compilePlan(base,patch,env).nodes.find(node=>node.id==='review')).toMatchObject({permission:'read-only',reviewTests:false});
+  expect(compilePlan(base,patch,{...env,reviewTests:{codex:true}}).nodes.find(node=>node.id==='review')).toMatchObject({reviewTests:true});
+});
 const revision = (session: Session) => ({ sessionId: session.id, expectedRevision: session.revision });
 const structure = (session: Session) => ({
   ...revision(session), expectedDraftRevision: session.draftRevision, expectedIntentRevision: session.acceptedIntentRevision,

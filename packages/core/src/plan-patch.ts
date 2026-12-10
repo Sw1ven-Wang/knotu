@@ -16,6 +16,7 @@ export type CompilePlanEnv = {
   gitWorkspace: boolean;
   claudeSandboxAvailable?: boolean;
   workspaceWriteSandbox?: Readonly<Partial<Record<Cli, boolean>>>;
+  reviewTests?: Readonly<Partial<Record<Cli, boolean>>>;
   authorization?: PlanAuthorization;
   poolWorkers?: readonly PlanningRole[];
 };
@@ -152,7 +153,7 @@ function changeNode(flow: Graph, patch: Record<string, unknown>, env: CompilePla
   if (node && node.type !== kind) throw Error('已有节点 '+nodeId+' 的类型不同，请使用新 ID');
   const common = ['id','type','name'];
   const options = {
-    agent: ['team','allowAskUser','cli','prompt','inputs','fields','delivery','permission','workspace','sessionPolicy','shareContext','summaryLimit','providerProfile'],
+    agent: ['team','allowAskUser','reviewTests','cli','prompt','inputs','fields','delivery','permission','workspace','sessionPolicy','shareContext','summaryLimit','providerProfile'],
     discussion: ['topic','topicSource','inputs','participants','moderator','maxRounds','endWhen','keepRecentRounds'],
     pool:['worker','source','items','maxConcurrent','maxRetries'], approval: ['inputs','prompt'], loop: ['maxReworks'], join: ['joinMode','pairMode','mergeArtifacts'], end: ['finish','deliver','requiredHumanApproval'], branch: [], start: [],
   };
@@ -181,6 +182,8 @@ function changeNode(flow: Graph, patch: Record<string, unknown>, env: CompilePla
     }
     if(patch.allowAskUser!==undefined)node.allowAskUser=flag(patch.allowAskUser,false);
     if (patch.cli !== undefined) node.cli = choice(patch.cli, env.enabledClis, '执行工具');
+    if(patch.reviewTests!==undefined)node.reviewTests=flag(patch.reviewTests,false)&&env.reviewTests?.[node.cli]===true;
+    else if(node.reviewTests&&patch.cli!==undefined&&env.reviewTests?.[node.cli]!==true)node.reviewTests=false;
     if (patch.prompt !== undefined) node.prompt = text(patch.prompt, '本步任务', 24000);
     if (patch.fields !== undefined) node.fields = at(path+'.fields',patch.fields,()=>fields(patch.fields));
     if (patch.inputs !== undefined) node.inputs = at(path+'.inputs',patch.inputs,()=>fields(patch.inputs,true));

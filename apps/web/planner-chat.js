@@ -250,6 +250,13 @@ function paintPlanningBanner(){
   summary.textContent='运行中可向人提问：'+asks.map(node=>node.name).join('、')+'（每次激活最多三问）';
   banner.append(summary);
  }
+ const reviewers=graph.nodes.filter(node=>node.type==='agent'&&node.permission==='read-only'&&node.inputs?.some(field=>field.type==='artifact')&&
+  schema(node).some(field=>field.name==='approved'&&field.type==='boolean'));
+ if(reviewers.length){
+  const summary=document.createElement('p');
+  summary.textContent=reviewers.map(node=>node.name+' · '+(node.reviewTests?'隔离测试审核':'普通只读审核')).join('、');
+  banner.append(summary);
+ }
  const approvals=graph.nodes.filter(node=>node.type==='approval');
  if(approvals.length){
   const summary=document.createElement('p');
