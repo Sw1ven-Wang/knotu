@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { AgentNode } from '@weave/core';
 import { cliEnvironment } from './cli-environment.js';
 import { HttpError, Store } from './store.js';
@@ -165,21 +165,37 @@ export class Worktrees {
     this.store.db.prepare('UPDATE worktrees SET run_id=?,base=?,branch=? WHERE path=?').run(row.id,base,branch,path);
     return path;
   }
-  cleanup() {
-    const rows=this.store.db.prepare(
+  private completedTrees() {
+    return this.store.db.prepare(
       "SELECT w.* FROM worktrees w LEFT JOIN runs r ON r.id=w.run_id "+
       "WHERE (r.id IS NULL OR (r.status='done' AND w.persistent=0)) "+
       "AND NOT EXISTS (SELECT 1 FROM dispatches d WHERE d.run_id=w.run_id AND "+
-      "(d.process_clean=0 OR d.status IN ('running','waiting')))"
+      "(d.process_clean=0 OR d.cleanup_error IS NOT NULL OR d.status IN ('running','waiting')))"
     ).all() as Tree[];
-    for(const row of rows) {
+  }
+  private owns(row:Tree) {
+    if(row.path===this.root||!inside(this.root,row.path)||!row.gitdir||!row.marker)return false;
+    const common=git(this.workspace,['rev-parse','--path-format=absolute','--git-common-dir']).trim();
+    const registry=join(common,'worktrees');
+    return dirname(row.gitdir)===registry&&realpathSync(row.gitdir)===row.gitdir&&
+      readFileSync(join(row.gitdir,'gitdir'),'utf8').trim()===join(row.path,'.git')&&
+      (checkedWorktree(row.path).length>0);
+  }
+  pendingCleanup(){return this.completedTrees().length;}
+  cleanup() {
+    let removed=0;
+    for(const row of this.completedTrees()) {
       try {
-        if(existsSync(row.path) && !clean(row.path)) continue;
+        if(row.path===this.root||!inside(this.root,row.path))continue;
+        if(existsSync(row.path) && (!this.owns(row)||!clean(row.path))) continue;
+        if(!existsSync(row.path)&&row.gitdir&&existsSync(row.gitdir))continue;
         try {git(this.workspace,['worktree','remove',row.path]);}
         catch (error) {if(existsSync(row.path) || git(this.workspace,['worktree','list','--porcelain']).includes('worktree '+row.path)) throw error;}
         this.store.db.prepare('DELETE FROM worktrees WHERE path=?').run(row.path);
         registrations.delete(row.path);
+        removed++;
       } catch { /* Keep the record for recovery or inspection. */ }
     }
+    return removed;
   }
 }

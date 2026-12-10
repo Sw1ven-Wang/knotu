@@ -181,3 +181,11 @@ Weave 调用 Git 时禁用 fsmonitor、hooks、分页器、外部 diff、凭据 
 浏览器先调用 `POST /api/workflows/:id/preflight` 获取当前工作流版本及问题清单，再调用 `POST /api/workflows/:id/runs?preflight=<versionId>` 启动。查询参数 `preflight` 是界面使用的可选参数。传入时服务端核对版本并应用免费检测结果。有确切阻止项时，返回 422 及清单；只有警告时可以排队运行。其他客户端可继续省略参数，服务端仍执行图校验及 CLI 安装等确定性检查。
 
 免费检测使用两个独立的轻量命令槽位，超时只记为提醒。手动深度检测与运行共用模型回合槽位，满载时需要等待运行或规划任务结束。
+
+## M8 环境修复 API
+
+`GET /api/environment` 的检测项可带 `remedy` 和 `remedies`，并返回本次自动修复的 `repairs`。NDJSON 流在原有检测事件之后发送 `remedies` 事件，包含重测后的清单。运行前检查可加 `?refresh=1` 强制重新检测。缓存仍由免费检测维护。
+
+`POST /api/environment/repair` 只接收 `{id, checkId, nonce}`。确认凭据绑定服务端返回的动作、检测项、目标及工作流版本，五分钟内单次有效。返回执行结果、修复前后的检测项和最新工作流版本。旧的深度检测启动和人工进程确认端点由此入口替代。`GET /api/environment/deep` 读取阶段进度，`GET /api/environment/repairs` 读取最近 100 条审计记录。
+
+工作区写入锁由 SQLite 的独占事务持有。进程退出时内核关闭句柄并释放锁，下一次打开时 SQLite 处理事务残留。服务拿到独占锁后，若数据库中仍有上次未正常退出的写入者记录，就记录一次自动恢复。Weave 保留锁文件，避免两个进程锁住不同文件。

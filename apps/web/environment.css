@@ -28,3 +28,24 @@
 @media(max-width:540px){.envCard{padding:10px}.envCheck summary>span:not(.envBadge){flex-basis:100%;padding-left:14px}}
 
 .envCheck>p,.envEvidence>summary{font-size:13px}
+
+.envRepairLog,.envChoices{margin:0;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--quiet-fill);font-size:13px}
+.envRepairLog p,.envHistory p{margin:4px 0 0}
+.envRepairLog summary,.envChoices legend{font-weight:650}
+.envRepairLog ul,.envHistory{margin:6px 0 0;padding:0;list-style:none}
+.envRepairLog li,.envHistory li{padding:8px 0;border-bottom:1px solid var(--line)}
+.envHistory small{display:block;color:var(--sub);margin-top:3px}
+.envRepairLog strong{margin-left:5px}
+.envRepairLog pre{white-space:pre-wrap;overflow-wrap:anywhere}
+#envAuto:empty{display:none}
+.envRemedy{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:8px 0 2px 16px;font-size:13px}
+.envRemedy>div:first-child{flex:1 1 210px}
+.envRemedy p{margin:3px 0;color:var(--sub)}
+.envRemedy .envCommand{flex-basis:100%;margin:0}
+.envConfirm,.envRepairLog dl{display:grid;grid-template-columns:max-content 1fr;gap:8px 12px;margin:0}
+.envConfirm dd,.envRepairLog dd{margin:0}
+.envConfirm dt,.envRepairLog dt{font-weight:650}
+.envChoices label{display:block;margin:6px 0}
+.envView .primary{width:auto;min-height:34px;height:auto;padding:6px 14px}
+.envSystemAlternatives{flex-basis:100%}
+.envSystemAlternatives>summary{color:var(--sub)}

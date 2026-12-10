@@ -65,7 +65,7 @@ export class Store {
     try {
       this.db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
       const version = Number(this.db.prepare('PRAGMA user_version').get()?.user_version);
-      if (version > 10) throw Error('此工作区数据库需要更新版本的 Weave。');
+      if (version > 11) throw Error('此工作区数据库需要更新版本的 Weave。');
       if (version === 0) this.transaction(() => this.db.exec(
         'CREATE TABLE workflows (id TEXT PRIMARY KEY, name TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);' +
         'CREATE TABLE workflow_versions (id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE, graph_json TEXT NOT NULL, created_at TEXT NOT NULL);' +
@@ -141,6 +141,10 @@ export class Store {
       if(version<10)this.transaction(()=>this.db.exec(
         'CREATE TABLE environment_deep (cli TEXT PRIMARY KEY, result TEXT NOT NULL, process_json TEXT); PRAGMA user_version=10;'
       ));
+      if(version<11)this.transaction(()=>this.db.exec(
+        'CREATE TABLE remedy_audit (row_id INTEGER PRIMARY KEY, at TEXT NOT NULL, action TEXT NOT NULL, tier TEXT NOT NULL, result TEXT NOT NULL, summary TEXT NOT NULL, trigger TEXT NOT NULL);'+
+        'CREATE TABLE workspace_writer (slot INTEGER PRIMARY KEY CHECK(slot=1), pid INTEGER NOT NULL, started_at TEXT NOT NULL); PRAGMA user_version=11;'
+      ));
     } catch (error) { this.db.close(); throw error; }
   }
   transaction<T>(fn: () => T): T {
@@ -148,6 +152,17 @@ export class Store {
     try { const result = fn(); this.db.exec('COMMIT'); return result; }
     catch (error) { this.db.exec('ROLLBACK'); throw error; }
   }
+  // Call only with the separate SQLite owner lock held. Acquiring it proves
+  // any previous writer has released the OS-level lock, even after a crash.
+  claimWriter() {
+    return this.transaction(()=>{
+      const recovered=Boolean(this.db.prepare('SELECT 1 FROM workspace_writer WHERE slot=1').get());
+      this.db.prepare('INSERT OR REPLACE INTO workspace_writer VALUES(1,?,?)').run(process.pid,this.timestamp());
+      return recovered;
+    });
+  }
+  releaseWriter(){this.db.prepare('DELETE FROM workspace_writer WHERE slot=1').run();}
+
   timestamp(): string { return new Date().toISOString(); }
   listWorkflows() {
     return this.db.prepare('SELECT id,name,pinned,updated_at, (SELECT json_extract(graph_json,\'$.goal\') FROM workflow_versions WHERE workflow_id=workflows.id ORDER BY rowid DESC LIMIT 1) AS goal, (SELECT json_extract(graph_json,\'$.starterId\') FROM workflow_versions WHERE workflow_id=workflows.id ORDER BY rowid DESC LIMIT 1) AS starterId FROM workflows ORDER BY updated_at DESC,rowid DESC')

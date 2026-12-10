@@ -9,7 +9,7 @@ import type { ProcessIdentity } from './process-tree.js';
 import { StringDecoder } from 'node:string_decoder';
 import type { Cli, Data, Field, Permission, WeaveEvent } from '@weave/core';
 import { randomUUID } from 'node:crypto';
-import { cliEnvironment, redactSecrets } from './cli-environment.js';
+import { claudeEnvironment, cliEnvironment, redactSecrets } from './cli-environment.js';
 import { normalizeEvent } from './cli-events.js';
 import { providerLaunch } from './providers.js';
 import type { ProviderConfig } from './providers.js';
@@ -17,7 +17,7 @@ export type { WeaveEvent } from '@weave/core';
 
 export const commands = { codex: 'codex', claude: 'claude', antigravity: 'agy' } as const;
 export const cliIds = Object.keys(commands) as Cli[];
-export function claudeSandbox(env:NodeJS.ProcessEnv=process.env, platform=process.platform) {
+export function claudeSandbox(env:NodeJS.ProcessEnv=claudeEnvironment(process.env), platform=process.platform) {
   const executable=(path:string)=>{
     try{accessSync(path,constants.X_OK);return file(path);}catch{return false;}
   };
@@ -58,6 +58,7 @@ export function resolveCommand(id: Cli, workspace: string, env: NodeJS.ProcessEn
   const candidates = directories.flatMap(folder => windows ? [join(folder, name + '.exe'), join(folder, name + '.cmd')] : [join(folder, name)]);
   candidates.push(join(homedir(), '.local', 'bin', name + suffix), join(homedir(), '.antigravity', 'bin', name + suffix));
   if (windows) {
+    candidates.push(join(homedir(),'.local',name+'.cmd'));
     if (env.LOCALAPPDATA) {
       if (id === 'antigravity') candidates.push(join(env.LOCALAPPDATA, 'agy', 'bin', 'agy.exe'));
       candidates.push(join(env.LOCALAPPDATA, 'Microsoft', 'WindowsApps', name + '.exe'));
@@ -72,7 +73,7 @@ export function resolveCommand(id: Cli, workspace: string, env: NodeJS.ProcessEn
     if (!candidate.toLowerCase().endsWith('.cmd')) return [candidate];
     const script = id === 'codex' ? '@openai/codex/bin/codex.js' : id === 'claude' ? '@anthropic-ai/claude-code/cli.js' : null;
     const npmScript = script && resolve(candidate, '..', 'node_modules', script);
-    const node = directories.map(folder => join(folder, 'node.exe')).find(file);
+    const node = process.execPath;
     if (npmScript && node && file(npmScript)) return [node, npmScript];
   }
 }
@@ -236,7 +237,7 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
           if(options.toolRule)settings.permissions={allow:[options.toolRule]};
           if(Object.keys(settings).length)launch.args.push('--settings',JSON.stringify(settings));
         }
-        const environment = cliEnvironment(process.env, { ...options.env, ...launch.env });
+        const environment = cliEnvironment(id==='claude'?claudeEnvironment(process.env):process.env, { ...options.env, ...launch.env });
         const secrets = Object.entries(environment).flatMap(([key, value]) =>
           value && /(?:API_KEY|AUTH_TOKEN|OAUTH_TOKEN)$/i.test(key) ? [value] : []);
         if (secret) secrets.push(secret);

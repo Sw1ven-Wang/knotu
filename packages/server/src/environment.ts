@@ -8,7 +8,7 @@ import { availableParallelism, freemem, platform, release, tmpdir } from 'node:o
 import { dirname, isAbsolute, relative, sep } from 'node:path';
 import type { Cli, Graph, Permission } from '@weave/core';
 import { validateGraph, worktreeDefaults } from '@weave/core';
-import { cliEnvironment, redactSecrets } from './cli-environment.js';
+import { claudeEnvironment, cliEnvironment, redactSecrets } from './cli-environment.js';
 import { claudeSandbox, cliIds, commands, resolveCommand } from './runner.js';
 import { isLoopbackHost, providerForCli, Providers } from './providers.js';
 
@@ -128,15 +128,25 @@ export class Environment {
   private pending?:{promise:Promise<{checkedAt:string;checks:Check[]}>;listeners:Set<(event:CheckEvent)=>void>;events:CheckEvent[]};
   private epoch=0;
   private slots=0;
+  private readonly childStops=new Map<AbortController,number>();
   private waiting:(()=>void)[]=[];
   constructor(private workspace:string,private state:string,private providers:Providers,private maxCli:number,private timeoutMs=8000){}
   invalidate(){this.cached=undefined;this.epoch++;}
-  private async child<T>(fn:()=>Promise<T>,signal:AbortSignal){
+  private async child<T>(fn:(signal:AbortSignal)=>Promise<T>,signal:AbortSignal){
     if(this.slots>=2)await new Promise<void>(resolve=>this.waiting.push(resolve));
     else this.slots++;
-    try{signal.throwIfAborted();return await fn();}
-    finally{const next=this.waiting.shift();if(next)next();else this.slots--;}
+    const stop=new AbortController();
+    this.childStops.set(stop,Date.now());
+    try{
+      signal.throwIfAborted();
+      return await fn(AbortSignal.any([signal,stop.signal]));
+    }finally{
+      this.childStops.delete(stop);
+      const next=this.waiting.shift();if(next)next();else this.slots--;
+    }
   }
+  stuckProbes(){return [...this.childStops].filter(([,time])=>Date.now()-time>this.timeoutMs+200);}
+  stopStuckProbes(){const stuck=this.stuckProbes();for(const [controller] of stuck)controller.abort();return stuck.length;}
 
   private async probes():Promise<Probe[]>{
     const env=cliEnvironment(process.env), secrets=Object.entries(env).flatMap(([key,value])=>
@@ -152,8 +162,8 @@ export class Environment {
     }));
     const redact=(value:string)=>redactSecrets(value,secrets);
     const gitEnv={...gitEnvironment(),GIT_OPTIONAL_LOCKS:'0'};
-    const git=(args:string[],signal:AbortSignal)=>this.child(()=>command(
-      ['git'],gitArgs(this.workspace,args),this.workspace,gitEnv,signal),signal);
+    const git=(args:string[],signal:AbortSignal)=>this.child(active=>command(
+      ['git'],gitArgs(this.workspace,args),this.workspace,gitEnv,active),signal);
     const probes:Probe[]=[
       {id:'host.node',label:'Node.js',run:()=>Number(process.versions.node.split('.')[0])>=24?ok(process.version):fail('Weave 需要 Node.js 24 或更新版本。',{text:'更新 Node.js 并重新启动 Weave。'})},
       {id:'host.weave',label:'Weave',run:async()=>ok('版本 '+JSON.parse(await readFile(new URL('../package.json',import.meta.url),'utf8')).version)},
@@ -195,11 +205,12 @@ export class Environment {
     ];
     for(const cli of cliIds){
       const argv=resolveCommand(cli,this.workspace), name=commands[cli];
+      const argvEnv=cli==='claude'?claudeEnvironment(env):env;
       const add=(id:string,label:string,run:Probe['run'])=>probes.push({id:cli+'.'+id,label,run});
       add('install','安装',()=>argv?ok('已找到可执行文件。',argv.map(redact).join('\n')):fail('找不到 '+name+' 命令。',{text:'按安装说明安装并更新 PATH。'}));
       add('version','版本',async signal=>{
         if(!argv)return skip('安装后可检查版本。');
-        const result=await this.child(()=>command(argv,['--version'],tmpdir(),env,signal),signal);
+        const result=await this.child(active=>command(argv,['--version'],tmpdir(),argvEnv,active),signal);
         const version=(result.stdout+'\n'+result.stderr).match(/\b\d+\.\d+\.\d+\b/)?.[0];
         const detail=invocation([name,'--version'],result)+'\n'+safeEvidence(result,secrets);
         if(result.code!==0||!version)return warn('无法识别 '+name+' 的版本。',{text:'在终端检查版本命令。',command:name+' --version'},detail);
@@ -208,7 +219,7 @@ export class Environment {
       add('login','登录',async signal=>{
         if(!argv)return skip('安装后可检查登录。');
         if(cli==='antigravity')return skip('当前 agy 帮助没有非计费的登录状态命令，需深度检测确认。');
-        return login(cli,await this.child(()=>command(argv,cli==='codex'?['login','status']:['auth','status'],tmpdir(),env,signal),signal));
+        return login(cli,await this.child(active=>command(argv,cli==='codex'?['login','status']:['auth','status'],tmpdir(),argvEnv,active),signal));
       });
       for(const [permission,label] of Object.entries(permissions))add('permission.'+permission,label,()=>argv?checkPermission(cli,permission as Permission):skip('安装后可检查权限档。'));
       add('tools','Weave 工具接入',()=>ok(cli==='antigravity'?'获准的回合命令，或最终 JSON 交付。':'MCP 接入 weave_submit、委托与消息。'));
@@ -254,6 +265,30 @@ export class Environment {
     return probes;
   }
 
+  private async runProbe({id,label,run}:Probe):Promise<Check>{
+    const started=performance.now(), controller=new AbortController();
+    let timer:ReturnType<typeof setTimeout>|undefined;
+    const answer=await Promise.race([
+      Promise.resolve().then(()=>run(controller.signal)).catch(()=>warn('检测未完成，可重试。')),
+      new Promise<Answer>(resolve=>{timer=setTimeout(()=>{
+        resolve(warn('检测未完成，可重试。',{text:'检查项目电脑是否繁忙，稍后重新检测。'},'检测命令或排队超过时限。'));
+        controller.abort();
+      },this.timeoutMs);}),
+    ]);
+    clearTimeout(timer);
+    return {id,label,...answer,durationMs:Math.round(performance.now()-started)};
+  }
+
+  async recheck(ids:Set<string>,checks:Check[]){
+    const epoch=this.epoch;
+    const changed=await Promise.all((await this.probes()).filter(probe=>ids.has(probe.id)).map(probe=>this.runProbe(probe)));
+    const replacements=new Map(changed.map(check=>[check.id,check]));
+    const latest=this.cached?.checks??checks;
+    const next=latest.map(check=>replacements.get(check.id)??check);
+    if(epoch===this.epoch)this.cached={at:Date.now(),checkedAt:new Date().toISOString(),checks:next};
+    return next;
+  }
+
   async scan(force=false,onEvent?:(event:CheckEvent)=>void){
     if(!force&&this.cached&&Date.now()-this.cached.at<30000){
       const {checks,checkedAt}=this.cached;
@@ -268,17 +303,7 @@ export class Environment {
       const promise=this.probes().then(async probes=>{
         emit({type:'begin',checks:probes.map(({id,label})=>({id,label}))});
         const checks=await Promise.all(probes.map(async ({id,label,run})=>{
-          const started=performance.now(), controller=new AbortController();
-          let timer:ReturnType<typeof setTimeout>|undefined;
-          const answer=await Promise.race([
-            Promise.resolve().then(()=>run(controller.signal)).catch(()=>warn('检测未完成，可重试。')),
-            new Promise<Answer>(resolve=>{timer=setTimeout(()=>{
-              resolve(warn('检测未完成，可重试。',{text:'检查项目电脑是否繁忙，稍后重新检测。'},'检测命令或排队超过时限。'));
-              controller.abort();
-            },this.timeoutMs);}),
-          ]);
-          clearTimeout(timer);
-          const check={id,label,...answer,durationMs:Math.round(performance.now()-started)};
+          const check=await this.runProbe({id,label,run});
           emit({type:'check',check});
           return check;
         }));
@@ -295,8 +320,8 @@ export class Environment {
     finally{if(onEvent)listeners.delete(onEvent);}
   }
 
-  async preflight(graph:Graph){
-    const {checks,checkedAt}=await this.scan();
+  async preflight(graph:Graph,snapshot?:{checks:Check[];checkedAt:string}){
+    const {checks,checkedAt}=snapshot??await this.scan();
     const byId=new Map(checks.map(check=>[check.id,check]));
     const resolved=worktreeDefaults(graph,byId.get('host.head')?.status==='ok');
     const issues:(Check&{nodeId?:string})[]=validateGraph(graph).map((issue,index)=>({

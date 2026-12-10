@@ -125,8 +125,9 @@ test.each([
   ['json','antigravity','done','skip','ok'],
 ] as const)('persists a deep check for %s with its four stage results',async(mode,cli,status,toolStatus,codeStatus)=>{
   vi.stubEnv('FAKE_DEEP',mode);
-  const accepted=await api('environment/deep/'+cli,'POST',undefined,202);
-  expect(accepted.status).toBe('running');
+  const check=(await api('environment')).checks.find((check:{id:string})=>check.id===cli+'.deep');
+  const accepted=await api('environment/repair','POST',{id:check.remedy.id,checkId:check.id,nonce:check.remedy.nonce});
+  expect(accepted.deep[cli].status).toBe('running');
   const snapshot=await vi.waitFor(async()=>{
     const all=await api('environment/deep');
     expect(all[cli].status).toBe(status);

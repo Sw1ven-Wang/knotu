@@ -6,18 +6,90 @@ const envBadge=(status,label)=>'<span class="envBadge" data-state="'+status+'"><
 function envCheck(check,locate=false){
  const state=check.status??'pending',summary=check.summary??'正在检查…';
  return '<details class="envCheck" '+(['warn','fail'].includes(state)?'open':'')+'><summary>'+
-  envBadge(state)+'<strong>'+esc(check.label)+'</strong><span>'+esc(summary)+'</span></summary>'+
-  (check.fix?'<p>'+esc(check.fix.text)+'</p>':'')+
-  (check.fix?.command?'<div class="envCommand"><code>'+esc(check.fix.command)+'</code><button type="button" data-env-copy="'+esc(check.fix.command)+'">复制命令</button></div>':'')+
+  envBadge(state)+'<strong>'+esc(check.label)+'</strong><span>'+esc(summary)+'</span>'+
+  (check.autoRepair?envBadge(check.autoRepair.outcome.status==='done'?'ok':'warn',check.autoRepair.outcome.status==='done'?'已自动修复':'自动修复失败'):'')+'</summary>'+
+  (check.remedies?.length?check.remedies.map(remedy=>envRemedyMarkup(check,remedy)).join(''):
+   check.fix?'<p>'+esc(check.fix.text)+'</p>'+envCommandMarkup(check.fix.command):'')+
   (check.detail?'<details class="envEvidence"><summary>检测依据 · '+check.durationMs+' ms</summary><pre>'+esc(check.detail)+'</pre></details>':'')+
   (locate&&check.nodeId?'<button type="button" data-env-node="'+esc(check.nodeId)+'">定位节点</button>':'')+'</details>';
 }
-function envActions(root){
+const envCommandMarkup=command=>command?'<div class="envCommand"><code>'+esc(command)+
+ '</code><button type="button" data-env-copy="'+esc(command)+'">复制命令</button></div>':'';
+function envRemedyMarkup(check,remedy){
+ const action=remedy.tier==='confirm'?'<button class="primary" type="button" data-env-confirm="'+esc(remedy.nonce)+'">修复</button>':
+  '<button type="button" data-env-recheck>我已处理，重新检测</button>';
+ return '<div class="envRemedy"><div><strong>'+esc(remedy.title)+'</strong><p>'+esc(remedy.effect)+'</p></div>'+action+
+  envCommandMarkup(remedy.command)+(remedy.alternatives?.length?'<details class="envSystemAlternatives"><summary>其他发行版</summary>'+
+   remedy.alternatives.map(item=>'<p>'+esc(item.label)+'</p>'+envCommandMarkup(item.command)).join('')+'</details>':'')+'</div>';
+}
+function envRepairSummary(repairs){
+ if(!repairs?.length)return '';
+ const done=repairs.filter(item=>item.status==='done').length;
+ const failed=repairs.length-done;
+ return '<details class="envRepairLog" '+(failed?'open':'')+'><summary>已自动修复 '+done+' 项'+(failed?' · 自动修复失败 '+failed+' 项':'')+
+ '</summary><ul>'+repairs.map(item=>'<li>'+envBadge(item.status==='done'?'ok':'warn',item.status==='done'?'已自动修复':'自动修复失败')+
+ ' <strong>'+esc(item.title)+'</strong><p>'+esc(item.summary)+'</p>'+(item.output?'<pre>'+esc(item.output)+'</pre>':'')+'</li>').join('')+'</ul></details>';
+}
+function envRepairNotice(value){
+ if(!value)return '';
+ const {outcome,before,after}=value;
+ return '<div class="envRepairLog" role="status">'+envBadge(outcome.status==='done'?'ok':'fail',outcome.status==='done'?'修复完成':'修复失败')+
+  '<strong>'+esc(outcome.title)+'</strong><p>'+esc(outcome.summary)+'</p>'+
+  '<dl><dt>修复前</dt><dd>'+esc(before.summary)+'</dd><dt>修复后</dt><dd>'+
+  esc(after?.summary??(outcome.status==='done'?'请查看检测结果。':'可返回检测项查看手动操作说明。'))+'</dd></dl>'+
+  (outcome.output?'<details open><summary>命令输出</summary><pre>'+esc(outcome.output)+'</pre></details>':'')+
+  (outcome.next?'<p>'+esc(outcome.next.effect)+'</p>':'')+'</div>';
+}
+function askEnvironmentRepair(check,remedy,back){
+ openDialog(remedy.title,'<section class="envView"><dl class="envConfirm"><dt>会改变什么</dt><dd>'+esc(remedy.effect)+
+  '</dd><dt>如何撤销</dt><dd>'+esc(remedy.undo)+'</dd><dt>额度</dt><dd>'+esc(remedy.cost??'不消耗模型额度')+
+  '</dd></dl><p id="envRepairProgress" role="status" hidden></p><div class="envDeepActions"><button type="button" id="envRepairBack">返回</button>'+
+  '<button class="primary" type="button" id="envRepairApply">同意并执行</button></div></section>');
+ const apply=$('#envRepairApply'), cancel=$('#envRepairBack'), progress=$('#envRepairProgress');
+ cancel.onclick=()=>back();
+ apply.onclick=async()=>{
+  apply.disabled=cancel.disabled=true;
+  progress.hidden=false;progress.textContent='正在执行修复…';
+  try{
+   const result=await cliApi('environment/repair','POST',{id:remedy.id,checkId:check.id,nonce:remedy.nonce});
+   await back(result);
+  }catch(error){
+   progress.textContent=error.message;
+   cancel.disabled=false;
+  }
+ };
+}
+async function showEnvironmentHistory(back){
+ openDialog('修复记录','<section class="envView"><div><button id="envHistoryBack" type="button">返回检测</button></div><div id="envHistory" role="status">正在读取…</div></section>');
+ $('#envHistoryBack').onclick=()=>back();
+ const root=$('#envHistory');
+ try{
+  const entries=await cliApi('environment/repairs');
+  root.innerHTML=entries.length?'<ol class="envHistory">'+entries.map(entry=>'<li>'+
+    envBadge(entry.result==='done'?'ok':'fail',entry.result==='done'?'完成':'失败')+' <b>'+esc(envActionLabels[entry.action]??entry.action)+
+    '</b><small>'+esc(new Date(entry.at).toLocaleString('zh-CN'))+' · '+(entry.trigger==='auto'?'自动':'用户确认')+'</small><p>'+esc(entry.summary)+'</p></li>').join('')+'</ol>':'<p>暂无修复记录。</p>';
+ }catch(error){root.textContent=error.message;}
+}
+const envActionLabels={
+ 'refresh-cli-paths':'重新解析 CLI 路径','clear-expired-turns':'清理过期回合文件','reset-busy-sessions':'恢复空闲会话',
+ 'release-probe-slots':'释放超时检测槽位','release-orphan-writer-lock':'恢复工作区写入锁','collect-worktrees':'回收已结束的隔离工作区','fix-state-permissions':'修正状态权限',
+ 'install-cli':'安装或升级 CLI','install-socat':'安装 socat','create-initial-commit':'创建初始提交',
+ 'use-shared-workspace':'改用共享项目目录','use-no-shell':'改用无终端沙箱权限','deep-check':'运行深度检测','confirm-process-exit':'确认残留进程已结束'
+};
+function envActions(root,{checks=()=>[],back,recheck}={}){
  root.addEventListener('click',async event=>{
   const copy=event.target.closest('[data-env-copy]');
   if(copy){
    try{await navigator.clipboard.writeText(copy.dataset.envCopy);copy.textContent='已复制'}
    catch{copy.textContent='复制不可用，请选中文本'}
+  }
+  if(event.target.closest('[data-env-recheck]')){await recheck?.();return;}
+  const confirm=event.target.closest('[data-env-confirm]');
+  if(confirm){
+   for(const check of checks()){
+    const remedy=check.remedies?.find(item=>item.nonce===confirm.dataset.envConfirm);
+    if(remedy){askEnvironmentRepair(check,remedy,back);return;}
+   }
   }
   const target=event.target.closest('[data-env-node]');
   if(target){
@@ -52,7 +124,7 @@ function environmentCardStatus(checks){
  if(keyChecks.some(check=>['warn','fail'].includes(check.status)))return {status:'warn',label:'部分可用'};
  return {status:'ok',label:'可用'};
 }
-function openEnvironment(){
+function openEnvironment({fresh=true,notice,focusCheck}={}){
  const identities=Object.entries(cliTools).map(([id,tool])=>
   '<section class="envCard" data-env-group="'+id+'"><div class="envCardHead">'+roleBadge(cliBadge(id))+
   '<div class="envIdentity"><h3>'+esc(tool.title)+'</h3><small data-env-version>'+esc(tool.command)+'</small><code data-env-path></code></div>'+
@@ -61,11 +133,11 @@ function openEnvironment(){
   '<a data-env-doc class="fileLink" href="'+esc(tool.docs)+'" target="_blank" rel="noreferrer" hidden>安装说明</a>'+
   '<button type="button" data-env-probe="'+id+'" disabled>深度检测</button><span>会消耗一次模型调用</span></div></footer></section>').join('');
  openDialog('环境检测','<section id="environment" class="envView"><div class="envIntro"><div><p>查看本机 CLI、Git 工作区与提供方配置。</p>'+
-  '<small id="envTime" role="status">正在读取检测项…</small></div><button type="button" id="envRefresh">重新检测</button></div>'+
-  '<div id="envOverview" class="envOverview" role="status"></div><nav class="envJumpList" aria-label="跳到 CLI 检测卡片"></nav>'+identities+
+  '<small id="envTime" role="status">正在读取检测项…</small></div><button type="button" id="envRefresh">重新检测</button><button type="button" id="envHistoryOpen">修复记录</button></div>'+
+  '<div id="envAuto"></div>'+envRepairNotice(notice)+'<div id="envOverview" class="envOverview" role="status"></div><nav class="envJumpList" aria-label="跳到 CLI 检测卡片"></nav>'+identities+
   '<section class="envCard" data-env-group="host"><h3>主机与工作区</h3><div data-env-items></div></section>'+
   '<section class="envCard" data-env-group="provider"><h3>提供方</h3><div data-env-items></div></section></section>');
- const root=$('#environment'),current=()=>root.isConnected&&dlg.open, checklist=new Map(), groups=Object.keys(cliTools);
+ const root=$('#environment'),back=result=>openEnvironment({fresh:false,notice:result,focusCheck}),current=()=>root.isConnected&&dlg.open, checklist=new Map(), groups=Object.keys(cliTools);
  const shortcuts=root.querySelector('.envJumpList');
  for(const group of groups){
   const button=document.createElement('button');
@@ -76,7 +148,7 @@ function openEnvironment(){
  const card=group=>root.querySelector('[data-env-group="'+group+'"]');
  let scanning=false,deep={};
  const groupOf=id=>id.split('.')[0];
- const items=group=>[...checklist.values()].filter(check=>groupOf(check.id)===group);
+ const items=group=>[...checklist.values()].filter(check=>groupOf(check.id)===group&&!check.id.endsWith('.deep'));
  function paintSummary(){
   const counts={ok:0,warn:0,fail:0};let pending=0;
   for(const group of groups){
@@ -89,7 +161,7 @@ function openEnvironment(){
    const path=entry.querySelector('[data-env-path]');
    path.title=path.textContent=install?.detail??'';
    entry.querySelector('[data-env-doc]').hidden=!missing;
-   entry.querySelector('[data-env-probe]').disabled=install?.status!=='ok'||deep[group]?.status==='running';
+   entry.querySelector('[data-env-probe]').disabled=!checklist.get(group+'.deep')?.remedy||deep[group]?.status==='running';
    if(status==='pending')pending++;else counts[status]++;
   }
   const metric=(group,label)=>{
@@ -105,14 +177,25 @@ function openEnvironment(){
   for(const id of groups)card(id).querySelector('[data-env-deep]').innerHTML=deepMarkup(deep[id]);
   paintSummary();
  }
+ function paintChecks(){
+  for(const group of [...groups,'host','provider']){
+   const list=card(group).querySelector('[data-env-items]');
+   list.innerHTML=items(group).map(check=>'<div data-check-id="'+esc(check.id)+'">'+envCheck(check)+'</div>').join('')||
+    (group==='provider'?'<p class="envMeta">尚未配置自定义提供方，CLI 使用本机登录。</p>':'');
+  }
+ }
  function eventReceived(event){
   if(!current())return;
   if(event.type==='begin'){
    checklist.clear();for(const check of event.checks)checklist.set(check.id,check);
-   for(const group of [...groups,'host','provider']){
-    const list=card(group).querySelector('[data-env-items]');
-    list.innerHTML=items(group).map(check=>'<div data-check-id="'+esc(check.id)+'">'+envCheck(check)+'</div>').join('')||
-      (group==='provider'?'<p class="envMeta">尚未配置自定义提供方，CLI 使用本机登录。</p>':'');
+   paintChecks();
+  }else if(event.type==='remedies'){
+   checklist.clear();for(const check of event.checks)checklist.set(check.id,check);
+   paintChecks();
+   root.querySelector('#envAuto').innerHTML=envRepairSummary(event.repairs);
+   if(focusCheck){
+    const item=root.querySelector('[data-check-id="'+CSS.escape(focusCheck)+'"]');
+    if(item){item.querySelector('details').open=true;item.scrollIntoView({block:'center'});}
    }
   }else if(event.type==='check'){
    const check=event.check;checklist.set(check.id,check);
@@ -152,25 +235,72 @@ function openEnvironment(){
   catch(error){if(current())root.querySelector('#envTime').textContent=error.message;return;}
   if(Object.values(deep).some(item=>item.status==='running'))pollTimer=setTimeout(watchDeep,650);
  }
- for(const button of root.querySelectorAll('[data-env-probe]'))button.onclick=async()=>{
-  if(!confirm('深度检测会消耗一次模型调用。现在检查 '+cliTools[button.dataset.envProbe].title+'？'))return;
-  button.disabled=true;
-  try{const result=await cliApi('environment/deep/'+button.dataset.envProbe,'POST');deep[result.cli]=result;paintDeep();void watchDeep();}
-  catch(error){root.querySelector('#envTime').textContent=error.message;paintDeep();}
+ for(const button of root.querySelectorAll('[data-env-probe]'))button.onclick=()=>{
+  const check=checklist.get(button.dataset.envProbe+'.deep');
+  if(check?.remedy)askEnvironmentRepair(check,check.remedy,back);
  };
- envActions(root);
+ envActions(root,{checks:()=>checklist.values(),back,recheck:()=>scan(true)});
+ root.querySelector('#envHistoryOpen').onclick=()=>showEnvironmentHistory(back);
  root.querySelector('#envRefresh').onclick=()=>scan(true);
- paintDeep();void scan(false);void watchDeep();
+ paintDeep();void scan(fresh);void watchDeep();
 }
 
 let preflightBusy=false;
-function showPreflight(result){
+function showPreflight(result,notice){
  const failures=result.issues.filter(item=>item.status==='fail').length,warnings=result.issues.filter(item=>item.status==='warn').length;
+ const awaiting=result.issues.flatMap(check=>(check.remedies??[]).filter(remedy=>remedy.tier==='confirm').map(remedy=>({check,remedy})));
  openDialog('运行前检查','<section id="preflightChecks" class="envView"><div class="envOverview">'+
   (failures?envBadge('fail',failures+' 项阻止运行'):envBadge('ok','可以运行'))+
-  (warnings?envBadge('warn',warnings+' 项需要注意'):'')+'</div>'+
+  (warnings?envBadge('warn',warnings+' 项需要注意'):'')+'</div>'+envRepairSummary(result.repairs)+envRepairNotice(notice)+
+  (result.blocked?'<div class="envDeepActions"><button type="button" id="envPreflightRepair">修复可自动修复的问题</button></div>':'')+
   (result.issues.length?result.issues.map(item=>envCheck(item,true)).join(''):'<p>所需 CLI、工作区及提供方均未发现阻止运行的问题。</p>')+'</section>');
- envActions($('#preflightChecks'));
+ const root=$('#preflightChecks');
+ const fetchLatest=async(force,notice)=>{
+  if(notice?.versionId&&notice.versionId!==webState.workflow?.versionId&&graph.uid===result.workflowId){
+   const saved=await cliApi('workflows/'+result.workflowId);
+   rememberDesign();graph=saved.graph;webState.workflow=saved;shell();draw();
+  }
+  return cliApi('workflows/'+result.workflowId+'/preflight'+(force?'?refresh=1':''),'POST');
+ };
+ const checkAgain=async(force,notice)=>showPreflight(await fetchLatest(force,notice),notice);
+ const back=notice=>checkAgain(false,notice);
+ const runCheck=async()=>{
+  const button=root.querySelector('#envPreflightRepair');
+  if(button)button.disabled=true;
+  try{await checkAgain(true);}
+  catch(error){if(button)button.disabled=false;report(error.message);}
+ };
+ envActions(root,{checks:()=>result.issues,back,recheck:runCheck});
+ if(result.blocked)root.querySelector('#envPreflightRepair').onclick=async()=>{
+  await runCheck();
+  const list=$('#preflightChecks')?.querySelectorAll('[data-env-choose]');
+  if(list?.length)list[0].focus();
+ };
+ if(awaiting.length){
+  root.querySelector('.envOverview').insertAdjacentHTML('afterend','<fieldset class="envChoices"><legend>需要逐项确认的修复</legend>'+
+   awaiting.map(({check,remedy},i)=>'<label><input type="checkbox" data-env-choose="'+i+'"> '+esc(check.label+' · '+remedy.title)+'</label>').join('')+
+   '<button type="button" id="envConfirmSelected" disabled>确认所选修复</button></fieldset>');
+  const next=root.querySelector('#envConfirmSelected');
+  const selected=()=>[...root.querySelectorAll('[data-env-choose]:checked')];
+  root.querySelector('.envChoices').onchange=()=>{next.disabled=!selected().length;};
+  next.onclick=()=>{
+   const chosen=selected().map(input=>awaiting[Number(input.dataset.envChoose)]);
+   const queue=chosen.map(({check,remedy})=>({checkId:check.id,action:remedy.id}));
+   const step=(latest,notice)=>{
+    if(notice?.outcome.status==='failed')return showPreflight(latest,notice);
+    while(queue.length){
+     const item=queue.shift(),check=latest.issues.find(issue=>issue.id===item.checkId);
+     const remedy=check?.remedies?.find(choice=>choice.id===item.action);
+     if(remedy){askEnvironmentRepair(check,remedy,async value=>{
+      const refreshed=await fetchLatest(false,value);
+      if(value)step(refreshed,value);else showPreflight(refreshed);
+     });return;}
+    }
+    showPreflight(latest,notice);
+   };
+   step(result);
+  };
+ }
 }
 async function preflight({show=true}={}){
  await flushWorkflow();

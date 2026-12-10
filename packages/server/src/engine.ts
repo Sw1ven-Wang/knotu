@@ -70,11 +70,33 @@ export class Engine {
         this.store.db.prepare('UPDATE environment_deep SET result=? WHERE cli=?').run(JSON.stringify(saved),row.cli);
       }
     }
-    this.turnFiles.sweep();
-    this.store.db.prepare("UPDATE dispatches SET turn_directory=NULL WHERE turn_directory IS NOT NULL").run();
+    if(!this.referencedProcesses()){
+      this.turnFiles.sweep();
+      this.store.db.prepare("UPDATE dispatches SET turn_directory=NULL WHERE turn_directory IS NOT NULL").run();
+    }
     this.store.recover(resume);
     this.worktrees.cleanup();
-    for (const row of this.store.db.prepare("SELECT id FROM agent_sessions WHERE status='busy'").all())this.sessions.idle(String(row.id));
+    this.resetIdleSessions();
+  }
+
+  referencedProcesses(){
+    return this.active.size>0||
+      Boolean(this.store.db.prepare("SELECT 1 FROM dispatches WHERE process_clean=0 OR cleanup_error IS NOT NULL LIMIT 1").get())||
+      Boolean(this.store.db.prepare("SELECT 1 FROM environment_deep WHERE process_json IS NOT NULL LIMIT 1").get());
+  }
+
+  private idleSessionQuery(){
+    return "FROM agent_sessions s WHERE s.status='busy' AND NOT EXISTS "+
+      "(SELECT 1 FROM dispatches d WHERE d.session_id=s.id AND "+
+      "(d.status IN ('running','waiting') OR d.process_clean=0 OR d.cleanup_error IS NOT NULL))";
+  }
+
+  staleSessions(){return Number(this.store.db.prepare('SELECT count(*) n '+this.idleSessionQuery()).get()!.n);}
+  resetIdleSessions(){
+    const sessions=this.store.db.prepare('SELECT id '+this.idleSessionQuery()).all();
+    for(const row of sessions)this.sessions.idle(String(row.id));
+    if(sessions.length)this.schedule();
+    return sessions.length;
   }
 
   capabilities() { return Object.fromEntries(cliIds.map(id=>[id,cliCapabilities(id)])); }
@@ -84,7 +106,7 @@ export class Engine {
       .map(row=>[String(row.cli),JSON.parse(String(row.result)) as DeepResult]));
   }
 
-  startDeep(cli:Cli){
+  startDeep(cli:Cli,onFinish?:(result:DeepResult)=>void){
     const key='deep:'+cli;
     if(this.active.has(key))throw new HttpError(409,'此 CLI 的深度检测正在进行。');
     if(this.active.size>=this.maxCli)throw new HttpError(409,'CLI 槽位已满，请等当前回合结束。');
@@ -93,8 +115,10 @@ export class Engine {
       throw new HttpError(409,'上次检测进程未能确认退出，清理后重启 Weave。');
     const initial=pendingDeep(cli);
     const save=(result:DeepResult)=>{
-      if(!this.crashing)this.store.db.prepare('INSERT INTO environment_deep(cli,result) VALUES(?,?) ON CONFLICT(cli) DO UPDATE SET result=excluded.result')
+      if(this.crashing)return;
+      this.store.db.prepare('INSERT INTO environment_deep(cli,result) VALUES(?,?) ON CONFLICT(cli) DO UPDATE SET result=excluded.result')
         .run(cli,JSON.stringify(result));
+      if(result.status!=='running')onFinish?.(result);
     };
     save(initial);
     this.track(key,signal=>deepTurn({cli,adapter:this.adapters.get(cli)!,tools:this.tools,turns:this.turnFiles,

@@ -48,13 +48,9 @@ async function changeRun(path,payload){
  finally{runAction=false}
 }
 function stopRun(){if(running)changeRun('runs/'+currentRun.id+'/pause')}
-async function confirmRunCleanup(){
- const run=currentRun,item=run?.cleanup?.[0];if(!item)return;
- if(!confirm('请先检查并终止节点「'+item.node+'」的残留进程。确认进程已经结束？'))return;
- try{
-  await cliApi('dispatches/'+item.id+'/confirm-cleanup','POST',{confirmed:true});
-  applyRun(await cliApi('runs/'+run.id),true);
- }catch(error){report(error.message)}
+function confirmRunCleanup(){
+ const item=currentRun?.cleanup?.[0];
+ if(item)openEnvironment({focusCheck:'host.cleanup.'+item.id});
 }
 function resumeRun(){
  const run=pausedRun();if(!run)return;

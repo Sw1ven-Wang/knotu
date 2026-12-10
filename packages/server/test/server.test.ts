@@ -57,14 +57,14 @@ function direct(fixture: Graph) {
 }
 
 test('creates and reopens the versioned SQLite schema with all architecture tables', () => {
-  expect(app.store.db.prepare('PRAGMA user_version').get()?.user_version).toBe(10);
+  expect(app.store.db.prepare('PRAGMA user_version').get()?.user_version).toBe(11);
   expect(app.store.db.prepare('PRAGMA foreign_keys').get()?.foreign_keys).toBe(1);
   expect(app.store.db.prepare('PRAGMA journal_mode').get()?.journal_mode).toBe('wal');
   const tables = app.store.db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(row => row.name);
   expect(tables).toEqual(expect.arrayContaining(['workflows','workflow_versions','provider_profiles','agent_sessions','runs','dispatches',
     'events','submissions','delegations','mailbox','discussions','orchestration_log']));
   const second = new Store(join(directory, 'weave.sqlite'));
-  expect(second.db.prepare('PRAGMA user_version').get()?.user_version).toBe(10);
+  expect(second.db.prepare('PRAGMA user_version').get()?.user_version).toBe(11);
   second.db.close();
 });
 
@@ -257,11 +257,14 @@ test('prohibits retry if the previous process identity cannot be verified', asyn
   const other=await api('workflows','POST',{graph:linear('另一个流程',agent('a','codex'))},201);
   const allowed=await api('workflows/'+other.id+'/runs','POST',undefined,201);
   expect(allowed.status).toBe('running');
-  await api('dispatches/unknown/confirm-cleanup','POST',{confirmed:false},400);
-  const confirmed=await api('dispatches/unknown/confirm-cleanup','POST',{confirmed:true});
-  expect(confirmed.cleanup).toEqual([]);
-  expect(confirmed.records.at(-1).title).toBe('人工确认残留进程已结束');
-  await api('dispatches/unknown/confirm-cleanup','POST',{confirmed:true},409);
+  const check=(await api('environment')).checks.find((check:{id:string})=>check.id==='host.cleanup.unknown');
+  const request={id:check.remedy.id,checkId:check.id,nonce:check.remedy.nonce};
+  const confirmed=await api('environment/repair','POST',request);
+  expect(confirmed.outcome.status).toBe('done');
+  const runAfter=await api('runs/'+run.id);
+  expect(runAfter.cleanup).toEqual([]);
+  expect(runAfter.records.at(-1).title).toBe('人工确认残留进程已结束');
+  await api('environment/repair','POST',request,409);
   await api('runs/'+run.id+'/retry/unknown','POST',{},200);
 
 });

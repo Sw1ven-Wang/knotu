@@ -1,4 +1,5 @@
 import { Environment } from './environment.js';
+import { Remedies } from './remedies.js';
 import { collectHistory } from './git-history.js';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { createReadStream } from 'node:fs';
@@ -99,6 +100,7 @@ export async function startServer(options: ServerOptions) {
   }, providers, turnFiles, options.timeoutOverride, databasePath(workspace)+'.work');
   const environment=new Environment(workspace,dirname(database===':memory:'?databasePath(workspace):resolve(database)),providers,maxCli,
     options.environmentTimeout);
+  const remedies=new Remedies(environment,engine,database,options.database===undefined?dirname(database):undefined);
   let port = options.port ?? 4777, closing = false, ready = false;
 
   async function api(request: IncomingMessage, response: ServerResponse, pathname: string) {
@@ -111,18 +113,20 @@ export async function startServer(options: ServerOptions) {
         const force=query.get('refresh')==='1';
         if(query.get('stream')==='1'){
           response.writeHead(200,{'Content-Type':'application/x-ndjson; charset=utf-8','Cache-Control':'no-store'});
-          await environment.scan(force,event=>{
+          const result=await remedies.scan(force,event=>{
             if(!response.destroyed)response.write(JSON.stringify(event)+'\n');
           });
-          if(!response.destroyed)response.end(JSON.stringify({type:'deep',results:engine.deepResults()})+'\n');
+          if(!response.destroyed){
+            response.write(JSON.stringify({type:'remedies',checks:result.checks,repairs:result.repairs})+'\n');
+            response.end(JSON.stringify({type:'deep',results:result.deep})+'\n');
+          }
           return;
         }
-        return send(response,200,{...await environment.scan(force),deep:engine.deepResults()});
+        return send(response,200,await remedies.scan(force));
       }
-      if(id==='deep'&&!child){
-        if(!action&&method==='GET')return send(response,200,engine.deepResults());
-        if(action&&cliIds.includes(action as Cli)&&method==='POST')return send(response,202,engine.startDeep(action as Cli));
-      }
+      if(id==='repairs'&&!action&&method==='GET')return send(response,200,remedies.history());
+      if(id==='repair'&&!action&&method==='POST')return send(response,200,await remedies.apply(await body(request)));
+      if(id==='deep'&&!action&&method==='GET')return send(response,200,engine.deepResults());
     }
     if (resource === 'providers') {
       if (!id && method === 'GET') return send(response,200,providers.list());
@@ -137,11 +141,6 @@ export async function startServer(options: ServerOptions) {
         if(typeof data.prompt!=='string')throw new HttpError(400,'对话内容无效。');
         return send(response,202,await engine.takeover(id,data.prompt));
       }
-    }
-    if (resource === 'dispatches' && id && action === 'confirm-cleanup' && !child && method === 'POST') {
-      const data=await body(request);
-      if(data.confirmed!==true)throw new HttpError(400,'请明确确认残留进程已停止。');
-      return send(response,200,engine.confirmCleanup(id));
     }
     if (resource === 'dispatches' && id && action === 'events' && !child && method === 'GET') {
       if (!store.dispatch(id)) throw new HttpError(404,'找不到派发。');
@@ -181,8 +180,7 @@ export async function startServer(options: ServerOptions) {
         return send(response,200,collectHistory(store,workspace,id,data.includeResults));
       }
       if(id&&action==='preflight'&&!child&&method==='POST'){
-        const workflow=store.workflow(id);
-        return send(response,200,{versionId:workflow.version_id,...await environment.preflight(store.version(workflow.version_id))});
+        return send(response,200,await remedies.preflight(id,query.get('refresh')==='1'));
       }
       if (id && action === 'runs' && !child) {
         if (method === 'GET') return send(response, 200, store.listRuns(id));
@@ -190,7 +188,7 @@ export async function startServer(options: ServerOptions) {
           if(query.has('preflight')){
             const versionId=store.workflow(id).version_id;
             if(query.get('preflight')!==versionId)throw new HttpError(409,'画布已更新，请重新执行运行前检查。');
-            const check=await environment.preflight(store.version(versionId));
+            const check=await remedies.preflight(id);
             if(check.blocked)return send(response,422,{error:'运行前检查发现阻止启动的问题。',...check});
             if(store.workflow(id).version_id!==versionId)throw new HttpError(409,'画布已更新，请重新执行运行前检查。');
           }
@@ -290,6 +288,7 @@ export async function startServer(options: ServerOptions) {
     port = (server.address() as { port: number }).port;
     engine.tools.origin='http://127.0.0.1:'+port;
     await engine.recover();
+    if(database!==':memory:'&&store.claimWriter())remedies.recoveredWriter();
     ready = true;
   } catch (error) {
     server.close();
@@ -306,7 +305,12 @@ export async function startServer(options: ServerOptions) {
     sockets.close();
     const stopped = new Promise<void>(done => server.close(() => done()));
     try { await engine.close(crash); }
-    finally { await stopped; store.db.close(); release(); }
+    finally {
+      await stopped;
+      await remedies.settle();
+      try { if(!crash&&database!==':memory:')store.releaseWriter(); }
+      finally { store.db.close(); release(); }
+    }
   } };
 }
 
