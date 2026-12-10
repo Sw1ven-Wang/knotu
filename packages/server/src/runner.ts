@@ -16,6 +16,7 @@ import type { ProviderConfig } from './providers.js';
 export type { WeaveEvent } from '@weave/core';
 
 export const commands = { codex: 'codex', claude: 'claude', antigravity: 'agy' } as const;
+export const verifiedVersions:Record<Cli,string>={codex:'0.172.0',claude:'2.1.326',antigravity:'1.5.27'};
 export const cliIds = Object.keys(commands) as Cli[];
 export function claudeSandbox(env:NodeJS.ProcessEnv=claudeEnvironment(process.env), platform=process.platform) {
   const executable=(path:string)=>{

@@ -5,6 +5,7 @@ import { copyFile, lstat, mkdir, mkdtemp, readdir, rm, chmod, link, realpath } f
 import { homedir, tmpdir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { cliEnvironment, localDependencies } from './cli-environment.js';
+import { verifiedVersions } from './runner.js';
 import { HttpError } from './store.js';
 
 const execute=promisify(execFile);
@@ -12,6 +13,7 @@ type RunCommand=(file:string,args:string[],options:{cwd:string;env:NodeJS.Proces
   timeout:number;maxBuffer:number;killSignal:'SIGKILL';windowsHide?:boolean})=>Promise<unknown>;
 export const packages={codex:'@openai/codex',claude:'@anthropic-ai/claude-code'} as const;
 export type NpmCli=keyof typeof packages;
+export const pinnedPackage=(cli:NpmCli)=>packages[cli]+'@'+verifiedVersions[cli];
 
 export function distribution(){
   if(process.platform!=='linux')return undefined;
@@ -40,7 +42,7 @@ export async function npmCommand(){
 export async function installCli(cli:NpmCli,run:RunCommand=execute,npmPath=npmCommand()){
   const npm=await npmPath;
   if(!npm)throw new HttpError(422,'当前 Node.js 没有可用的 npm。请在终端按 CLI 安装说明操作。');
-  await run(process.execPath,[npm,'install','--global','--prefix',join(homedir(),'.local'),packages[cli]],{
+  await run(process.execPath,[npm,'install','--global','--prefix',join(homedir(),'.local'),pinnedPackage(cli)],{
     cwd:homedir(),env:cliEnvironment(process.env),shell:false,windowsHide:true,timeout:120000,maxBuffer:128*1024,killSignal:'SIGKILL',
   });
 }

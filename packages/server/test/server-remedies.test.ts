@@ -190,15 +190,37 @@ test('requires confirmation for deep checks and rejects a concurrent repeat',asy
   await vi.waitFor(async()=>expect((await api('environment/deep')).codex.status).toBe('done'),{timeout:6000});
 },12000);
 
+test.skipIf(process.platform==='win32')('offers pinned installs only for missing CLI and reports the effective path if installed during confirmation',async()=>{
+  vi.stubEnv('FAKE_PROBE_VERSION','99.1.0');
+  const checks=(await api('environment')).checks;
+  for(const cli of ['codex','claude']){
+    expect(checks.find((item:Item)=>item.id===cli+'.version')).toMatchObject({status:'warn',summary:expect.stringContaining('可运行深度检测确认')});
+    expect(checks.find((item:Item)=>item.id===cli+'.version').remedies).toBeUndefined();
+  }
+  const fake=process.env.WEAVE_TEST_CLI_CODEX!;
+  vi.stubEnv('PATH','/no-weave-tools');
+  vi.stubEnv('HOME',directory);
+  vi.stubEnv('WEAVE_TEST_CLI_CODEX',undefined);
+  const missing=(await api('environment?refresh=1')).checks;
+  const request=approval(missing,'codex.install','install-cli');
+  expect(missing.find((item:Item)=>item.id==='codex.install').remedy.effect).toContain('@openai/codex@0.172.0');
+  vi.stubEnv('WEAVE_TEST_CLI_CODEX',fake);
+  const result=await api('environment/repair','POST',request);
+  expect(result.outcome).toMatchObject({status:'failed',summary:expect.stringContaining('安装已取消')});
+  expect(result.after.summary).toContain(fake);
+  expect(result.after.summary).toContain('Weave 实际使用');
+},15000);
+
 test('npm install invokes only the fixed user-prefix package command',async()=>{
   const runner=vi.fn(async()=>({stdout:'',stderr:''}));
   const npm=join(directory,'npm-cli.js');
   await installCli('codex',runner,Promise.resolve(npm));
   expect(runner).toHaveBeenCalledExactlyOnceWith(process.execPath,
-    [npm,'install','--global','--prefix',expect.stringMatching(/\.local$/),'@openai/codex'],
+    [npm,'install','--global','--prefix',expect.stringMatching(/\.local$/),'@openai/codex@0.172.0'],
     expect.objectContaining({shell:false,env:expect.any(Object)}));
   runner.mockRejectedValueOnce(Object.assign(Error('failed'),{code:17}));
   await expect(installCli('claude',runner,Promise.resolve(npm))).rejects.toMatchObject({code:17});
+  expect(runner).toHaveBeenLastCalledWith(process.execPath,expect.arrayContaining(['@anthropic-ai/claude-code@2.1.326']),expect.any(Object));
   await expect(installCli('claude',runner,Promise.resolve(undefined))).rejects.toMatchObject({status:422});
 });
 

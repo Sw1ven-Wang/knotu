@@ -5,8 +5,8 @@ import type { Cli } from '@weave/core';
 import { redactSecrets } from './cli-environment.js';
 import type { Engine } from './engine.js';
 import type { Check, CheckEvent, Environment } from './environment.js';
-import { canInstallSocat, dependencyCommand, fixMode, installCli, installSocat, modeMismatch, npmCommand } from './remedy-host.js';
-import type { ModeItem, NpmCli } from './remedy-host.js';
+import { canInstallSocat, dependencyCommand, fixMode, installCli, installSocat, modeMismatch, npmCommand, packages, pinnedPackage } from './remedy-host.js';
+import type { ModeItem } from './remedy-host.js';
 import { claudeSandbox, cliIds, resolveCommand } from './runner.js';
 import { HttpError } from './store.js';
 import { git } from './worktrees.js';
@@ -116,19 +116,18 @@ export class Remedies {
     const explain=(remedy:Remedy)=>tasks.push(make(remedy,()=>{throw new HttpError(400,'请手动处理此项。');}));
     if(cli&&checkId===cli+'.install'&&check.status==='fail'){
       if(cli!=='antigravity'&&await npmCommand()){
-        const pkg=cli==='codex'?'@openai/codex':'@anthropic-ai/claude-code';
-        tasks.push(make(confirm('install-cli','在用户目录安装 '+cli,'npm 将 '+pkg+' 安装到 ~/.local。此操作会改变本机 CLI 版本。PATH 中其他安装可能仍优先。','在终端运行 npm uninstall -g --prefix ~/.local '+pkg+'。'),async()=>{
-          await installCli(cli as NpmCli);
+        const pkg=pinnedPackage(cli);
+        tasks.push(make(confirm('install-cli','安装已验证的 '+cli+' 版本',
+          'npm 将 '+pkg+' 安装到 ~/.local。若期间出现 PATH 优先级更高的安装，Weave 会使用该路径，并在重测中显示。',
+          '在终端运行 npm uninstall -g --prefix ~/.local '+packages[cli]+'。'),async()=>{
+          if(resolveCommand(cli,this.engine.workspace))
+            throw new HttpError(409,'已找到 CLI，安装已取消。请查看重测显示的实际命令位置。');
+          await installCli(cli);
           if(!resolveCommand(cli,this.engine.workspace))throw new HttpError(422,'npm 已运行，但仍未找到 CLI。请在终端检查 ~/.local 中的安装。');
-          return '已安装 CLI，请检查登录和版本。';
+          return '已安装 '+pkg+'，请检查登录和版本。';
         },cliCheck(cli)));
       }
       explain(manual('打开 CLI 安装说明','按卡片上的安装说明操作，安装后再检测。'));
-    }else if(cli&&checkId===cli+'.version'&&check.status==='warn'&&cli!=='antigravity'&&await npmCommand()){
-      const pkg=cli==='codex'?'@openai/codex':'@anthropic-ai/claude-code';
-      tasks.push(make(confirm('install-cli','用 npm 安装最新版本','在 ~/.local 安装 '+pkg+'，可能替换该前缀已有的版本。当前 PATH 中的其他安装可能仍优先。','用 npm install -g --prefix ~/.local '+pkg+'@旧版本 恢复。'),async()=>{
-        await installCli(cli);return 'npm 安装完成。已重新读取当前命令的版本。';
-      },cliCheck(cli)));
     }else if(cli&&checkId===cli+'.login'&&(check.status==='fail'||cli==='antigravity'&&check.status==='skip')){
       explain(manual('在终端登录','在 Orca 或本机终端运行命令，按提示完成登录后重新检测。',check.fix?.command??(cli==='antigravity'?'agy':undefined)));
     }else if(checkId==='claude.permission.workspace-write'&&check.status==='fail'){
@@ -267,6 +266,8 @@ export class Remedies {
       const checks=await this.environment.recheck(new Set(task.recheck),original.checks);
       const source=task.scope&&'nodeId' in task.check?checkId.slice(String(task.check.nodeId).length+1):checkId;
       after=checks.find(check=>check.id===source);
+      if(id==='install-cli'&&after?.detail&&after.status==='ok')
+        after={...after,summary:'Weave 实际使用：'+after.detail.split('\n').join(' ')};
     }
     if(task.scope){
       const updated=await this.preflight(task.scope.id);

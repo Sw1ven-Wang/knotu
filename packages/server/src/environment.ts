@@ -9,7 +9,7 @@ import { dirname, isAbsolute, relative, sep } from 'node:path';
 import type { Cli, Graph, Permission } from '@weave/core';
 import { validateGraph, worktreeDefaults } from '@weave/core';
 import { claudeEnvironment, cliEnvironment, redactSecrets } from './cli-environment.js';
-import { claudeSandbox, cliIds, commands, resolveCommand } from './runner.js';
+import { claudeSandbox, cliIds, commands, resolveCommand, verifiedVersions } from './runner.js';
 import { isLoopbackHost, providerForCli, Providers } from './providers.js';
 
 export type CheckStatus='ok'|'warn'|'fail'|'skip'|'na';
@@ -20,7 +20,6 @@ export type CheckEvent={type:'begin';checks:Pick<Check,'id'|'label'>[]}|{type:'c
 export const permissions:Record<Permission,string>={
   'read-only':'只读','workspace-write':'工作区内可写','workspace-write-no-shell':'工作区可写（无终端沙箱）',full:'完全访问',
 };
-const verified:Record<Cli,string>={codex:'0.172.0',claude:'2.1.326',antigravity:'1.5.27'};
 const ok=(summary:string,detail?:string):Answer=>({status:'ok',summary,detail});
 const warn=(summary:string,fix?:Check['fix'],detail?:string):Answer=>({status:'warn',summary,fix,detail});
 const fail=(summary:string,fix?:Check['fix'],detail?:string):Answer=>({status:'fail',summary,fix,detail});
@@ -214,7 +213,7 @@ export class Environment {
         const version=(result.stdout+'\n'+result.stderr).match(/\b\d+\.\d+\.\d+\b/)?.[0];
         const detail=invocation([name,'--version'],result)+'\n'+safeEvidence(result,secrets);
         if(result.code!==0||!version)return warn('无法识别 '+name+' 的版本。',{text:'在终端检查版本命令。',command:name+' --version'},detail);
-        return version===verified[cli]?ok(version+' · 已验证版本',detail):warn(version+' · Weave 实测版本为 '+verified[cli]+'。',undefined,detail);
+        return version===verifiedVersions[cli]?ok(version+' · 已验证版本',detail):warn(version+' · 未验证。Weave 未在此版本实测，通常可用，可运行深度检测确认。',undefined,detail+'\nWeave 已验证 '+verifiedVersions[cli]+'。');
       });
       add('login','登录',async signal=>{
         if(!argv)return skip('安装后可检查登录。');
