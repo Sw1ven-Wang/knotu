@@ -2,6 +2,7 @@
 import { realpath } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { startServer } from './server.js';
+import { watchBootstrapTerminal } from './bootstrap-terminal.js';
 
 async function main() {
   const [command, ...args] = process.argv.slice(2);
@@ -46,10 +47,12 @@ async function main() {
     idleTimeoutSeconds:Number(values['idle-timeout']),rateRetries:Number(values['rate-retries']),
     worktreeRetentionDays:Number(values['worktree-retention-days']) });
   console.log(server.bootstrapUrl);
+  const stopReading=watchBootstrapTerminal(process.stdin,console.log,server.issueBootstrapUrl);
   let shuttingDown = false;
   const stop = () => {
     if (shuttingDown) return;
     shuttingDown = true;
+    stopReading();
     void server.close().catch(error => { console.error(error.message); process.exitCode = 1; });
   };
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.on(signal, stop);
