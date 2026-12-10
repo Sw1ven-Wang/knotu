@@ -1,7 +1,7 @@
 import { git, head } from './git-fixture.js';
 import { runInNewContext } from 'node:vm';
 import * as core from '@weave/core';
-import { writeFile, readFile, rm, stat } from 'node:fs/promises';
+import { writeFile, readFile, rm, stat, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { expect, test, vi } from 'vitest';
@@ -312,3 +312,16 @@ test('runs a writable parallel node with omitted workspace in an isolated direct
   const takeover=await api('sessions/'+session+'/takeover','POST',{prompt:'Explain the implementation.'},202);
   await vi.waitFor(()=>expect(app.store.dispatch(takeover.id)?.status).toBe('done'),{timeout:8000});
 },18000);
+
+
+test.skipIf(process.platform!=='linux')('Claude denies private sibling worktrees while keeping its own cwd readable',async()=>{
+  await initArtifactRepo();
+  const state=process.env.WEAVE_STATE_DIR!;
+  await mkdir(join(state,'other.sqlite.work'));
+  const run=await launch(linear('Claude worktree deny rules',agent('write','claude',{
+    workspace:'worktree',permission:'workspace-write',prompt:'[node=write] [sandbox-deny] [isolated-deny] [sandbox-state='+state+'] [write=probe.txt:fixture]',
+  })));
+  await runStatus(run.id,'done');
+  const session=app.engine.sessions.get(app.store.dispatches(run.id)[0].session_id!);
+  expect(await readFile(join(session.cwd!,'probe.txt'),'utf8')).toBe('fixture\n');
+},20000);

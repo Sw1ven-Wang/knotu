@@ -200,7 +200,7 @@ Weave 调用 Git 时禁用 fsmonitor、hooks、分页器、外部 diff、凭据 
 
 ## 管理接口与 Agent 隔离
 
-Claude 受限回合的文件工具拒绝规则覆盖 Weave 状态根、回合与密钥目录，以及指定的数据库文件。启用 Claude 终端沙箱时，同一清单用于沙箱读取限制。Codex 工作区可写档明确禁用命令网络访问。Codex 和 Antigravity 的读取隔离取决于其 CLI 版本与沙箱。
+Claude 受限回合的文件工具和 Bash 沙箱拒绝读取数据库及伴生文件、回合和密钥目录、内部产物文件、启动时已有的其他隔离工作区。仅枚举当前 worktree 各层的兄弟路径，保留该检出目录及其子目录的可用性。Codex 工作区可写档明确禁用命令网络访问。Codex 和 Antigravity 的读取隔离取决于其 CLI 版本与沙箱。
 
 管理 HTTP 与 WebSocket 仅接受源地址为 127.0.0.1 的连接。一次性引导 nonce 通过 URL 片段交给页面，POST 交换成功后失效，并签发 HttpOnly、SameSite=Strict、Path=/ 的会话 Cookie。服务端仅在进程内保留凭据，启动时回收当前数据库的旧令牌文件。Host、Origin 与写请求的 X-Weave-Request 校验限制跨站请求。同一浏览器的标签页共享会话，服务重启使旧 Cookie 失效。Linux 额外识别本服务在途 CLI 的直接连接，脱离进程树或经其他进程转发时可能无法归属。回合工具继续使用独立能力令牌。Antigravity 和完全访问权限仍可能读取同一系统用户的其他凭据。Cookie 遵循浏览器的主机隔离规则，仍需保护同一用户的浏览器数据，并信任该回环主机上的其他服务。
 

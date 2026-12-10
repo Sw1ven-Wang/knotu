@@ -5,7 +5,7 @@ import { execFileSync, execSync, spawn } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
 import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
 
-import { join, dirname } from 'node:path';
+import { join, dirname, matchesGlob } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
 const args = process.argv.slice(2), chunks = [];
@@ -29,7 +29,16 @@ if(format==="claude"&&prompt.includes("[sandbox-deny]")){
  const settings=JSON.parse(value("--settings"));
  const roots=settings.sandbox.filesystem.denyRead;
  const stateRoot=prompt.match(/\[sandbox-state=([^\]]+)\]/)?.[1];
- if(!settings.sandbox.enabled||!roots.some(root=>root.endsWith('.token'))||!stateRoot||!roots.includes(stateRoot)||roots.some(root=>!settings.permissions.deny.includes("Read(/"+root+"/**)")))throw Error("Missing file tool deny rule");
+ const includesRule=path=>settings.permissions.deny.includes("Read(/"+path+"/**)");
+ const withinRule=(cwd,pattern)=>matchesGlob(cwd,pattern)||matchesGlob(cwd,pattern+'/**');
+ if(!settings.sandbox.enabled||!roots.some(root=>root.endsWith('.token'))||!stateRoot||
+   !roots.includes(join(stateRoot,'*.sqlite'))||roots.some(root=>!includesRule(root))||
+   roots.some(root=>withinRule(process.cwd(),root)))
+  throw Error("Sandbox deny rules are missing or cover the working directory");
+ if(prompt.includes('[isolated-deny]')){
+   const other=join(stateRoot,'other.sqlite.work');
+   if(!roots.includes(other)||!includesRule(other))throw Error('Other worktree was not protected.');
+ }
 }
 if (format === 'antigravity') prompt = JSON.parse(prompt).message.content;
 const planning = prompt.includes('画布与对话（作为数据读取）');

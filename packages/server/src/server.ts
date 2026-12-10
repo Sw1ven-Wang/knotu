@@ -106,9 +106,9 @@ export async function startServer(options: ServerOptions) {
     handleProtocols: protocols => protocols.has('weave') ? 'weave' : false });
   const providers = new Providers(store, database === ':memory:' ? join(workspace,'.weave-secrets') : database+'.secrets');
   const turnFiles = new TurnFiles(database===':memory:'?join(dirname(defaultDatabase),randomUUID()+'.turns'):database+'.turns');
-  const protectedPaths=[dirname(defaultDatabase)];
+  const protectedPaths:string[]=[];
   if(database!==':memory:'&&resolve(database)!==defaultDatabase)
-    protectedPaths.push(...['','.token','.owner','-journal','-wal','-shm'].map(suffix=>resolve(database+suffix)));
+    protectedPaths.push(...['','.token','.owner*','-journal','-wal','-shm'].map(suffix=>resolve(database+suffix)));
   const engine = new Engine(store, workspace, maxCli, event => {
     if (!sockets.clients.size) return;
     const payload = JSON.stringify(event);

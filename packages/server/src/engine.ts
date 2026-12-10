@@ -1,3 +1,5 @@
+import { dirname } from 'node:path';
+import { stateReadPaths } from './state-read-paths.js';
 import { CliSettings } from './cli-settings.js';
 import { deepTurn, pendingDeep } from './environment-deep.js';
 import type { DeepResult } from './environment-deep.js';
@@ -46,7 +48,6 @@ export class Engine {
   private sharedWaitInPass = false;
   private readonly activeDiscussions=new Set<string>();
   private readonly planningProcesses=new Map<number,ProcessIdentity>();
-  private readonly stateReadDeny:string[];
   private readonly active = new Map<string, Active>();
   private readonly plans = new Map<string, Plan>();
   private readonly queuedPlans = new Set<string>();
@@ -60,8 +61,7 @@ export class Engine {
   private crashing = false;
 
   constructor(readonly store: Store, readonly workspace: string, readonly maxCli: number,
-    private readonly publish: Publish, readonly providers: Providers, readonly turnFiles: TurnFiles, timeoutOverride?: number, stateRoot = turnFiles.root+'.state', protectedPaths:string[]=[], private controlToken='', private retry={turnTimeoutMs:1800000,idleTimeoutMs:300000,rateRetries:2,retryDelayMs:1000}) {
-    this.stateReadDeny=[...new Set([...protectedPaths,turnFiles.root,providers.directory,stateRoot])];
+    private readonly publish: Publish, readonly providers: Providers, readonly turnFiles: TurnFiles, timeoutOverride?: number, stateRoot = turnFiles.root+'.state', private protectedPaths:string[]=[], private controlToken='', private retry={turnTimeoutMs:1800000,idleTimeoutMs:300000,rateRetries:2,retryDelayMs:1000}) {
     this.clis = new CliSettings(store,workspace);
     this.worktrees = new Worktrees(store,workspace,stateRoot);
     this.artifacts = new Artifacts(store,this.worktrees);
@@ -139,6 +139,11 @@ export class Engine {
       .map(row=>[String(row.cli),JSON.parse(String(row.result)) as DeepResult]));
   }
 
+  private readDeny(checkout:string){
+    return stateReadPaths(dirname(this.worktrees.root),this.worktrees.root,checkout,
+      [...this.protectedPaths,this.turnFiles.root,this.providers.directory]);
+  }
+
   startDeep(cli:Cli,onFinish?:(result:DeepResult)=>void){
     this.clis.assertEnabled(cli);
     const key='deep:'+cli;
@@ -156,7 +161,7 @@ export class Engine {
     };
     save(initial);
     this.track(key,signal=>deepTurn({cli,adapter:this.adapters.get(cli)!,tools:this.tools,turns:this.turnFiles,
-      denyRead:this.stateReadDeny,secrets:[this.controlToken],signal,update:save,
+      denyRead:cli==='claude'?this.readDeny(this.workspace):[],secrets:[this.controlToken],signal,update:save,
       onProcess:identity=>this.store.db.prepare('UPDATE environment_deep SET process_json=? WHERE cli=?').run(JSON.stringify(identity),cli),
       onCleanup:clean=>{if(clean&&!this.crashing)this.store.db.prepare('UPDATE environment_deep SET process_json=NULL WHERE cli=?').run(cli);},
     }),()=>{
@@ -1009,7 +1014,7 @@ export class Engine {
       signal.throwIfAborted();
       if(dispatch&&node&&dispatch.turn_kind!=='takeover'&&this.pauseForDisabledCli(dispatch.run_id,node))
         throw new HttpError(422,'CLI 已停用（'+cli+'）。');
-      const turn = this.adapters.get(cli)!.startTurn({ prompt, mcp, toolRule, permission:node?.permission, denyRead:this.stateReadDeny,
+      const turn = this.adapters.get(cli)!.startTurn({ prompt, mcp, toolRule, permission:node?.permission, denyRead:cli==='claude'?this.readDeny(overrideCwd??lockPath):[],
         timeoutMs:node?.timeoutSeconds===undefined?undefined:node.timeoutSeconds*1000,
         idleTimeoutMs:node?.idleTimeoutSeconds===undefined?undefined:node.idleTimeoutSeconds*1000,
         cwd, env: credential?{WEAVE_TURN_FILE:credential.path}:{}, secrets:[credential?.token??'',this.controlToken], signal, turnDirectory:directory, planning: body.planning, model: node?.model, profile,
