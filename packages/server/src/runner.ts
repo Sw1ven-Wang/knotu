@@ -89,7 +89,8 @@ export function invocation(id: Cli, prompt: string, output: string, planning = f
     const limits = planning ? ['--sandbox', 'read-only', '--ephemeral', '--disable', 'shell_tool', '-c', 'mcp_servers={}',
       '-c', 'web_search="disabled"', '--disable', 'apps', '--disable', 'plugins']
       : permission==='full'?['--dangerously-bypass-approvals-and-sandbox']
-      : ['-c','sandbox_mode='+JSON.stringify(permission),'-c','approval_policy="never"'];
+      : ['-c','sandbox_mode='+JSON.stringify(permission),'-c','approval_policy="never"',
+        ...(permission==='workspace-write'?['-c','sandbox_workspace_write.network_access=false']:[])];
     const base = planning ? [...limits, '--color', 'never', '--output-last-message', output]
       : sessionId ? [...limits,'--json'] : [...limits,'--json', '--color', 'never'];
     return { args: ['exec', ...(sessionId ? ['resume', sessionId] : []), ...base, ...mcpArgs, ...modelArgs, '--skip-git-repo-check', '-'], input: prompt };
@@ -215,7 +216,10 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
           const sandbox=(options.permission??'workspace-write')==='workspace-write';
           settings.sandbox=sandbox?{enabled:true,failIfUnavailable:true,autoAllowBashIfSandboxed:true,allowUnsandboxedCommands:false,
             filesystem:{denyRead:options.denyRead??[],allowWrite:[]}}:{enabled:false};
-          if(options.denyRead?.length)settings.permissions={deny:options.denyRead.map(path=>'Read(/'+path+'/**)')};
+          if(options.denyRead?.length)settings.permissions={deny:options.denyRead.flatMap(path=>{
+            const target='/'+path.replaceAll('\\','/');
+            return ['Read','Edit','Write','Glob','Grep'].flatMap(tool=>[target,target+'/**'].map(rule=>tool+'('+rule+')'));
+          })};
           if(index<0)launch.args.push('--settings',JSON.stringify(settings));
           else launch.args[index+1]=JSON.stringify(settings);
         }

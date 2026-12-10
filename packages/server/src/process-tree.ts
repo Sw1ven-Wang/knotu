@@ -11,7 +11,7 @@ function proc(pid: number) {
     const fields = stat.slice(stat.lastIndexOf(') ') + 2).split(' ');
     return { state: fields[0], parent: Number(fields[1]), group: Number(fields[2]), session: Number(fields[3]), start: fields[19] };
   } catch (error) {
-    if (error instanceof Error && 'code' in error && ['ENOENT', 'ESRCH'].includes(String(error.code))) return;
+    if (error instanceof Error && 'code' in error && ['ENOENT','ESRCH','EACCES','EPERM'].includes(String(error.code))) return;
     throw error;
   }
 }
@@ -88,38 +88,61 @@ function belongsToDispatch(pid:number, identity:ProcessIdentity, start:string): 
   }
 }
 
-/** Verify socket ownership by an unchanged process in the dispatch session or descended from its live root. */
-export function ownsTurnConnection(identity: ProcessIdentity | undefined, clientPort: number, serverPort: number): boolean {
-  if (process.platform !== 'linux') return true;
-  if (!identity || identity.platform !== 'linux' || identity.pid !== identity.pgid || !clientPort || !serverPort) return false;
-  try {
-    const [boot, start] = identity.birth.split(':');
-    if (linuxBoot() !== boot || proc(identity.pid)?.start !== start) return false;
-    const port = (value: number) => value.toString(16).toUpperCase().padStart(4, '0');
-    // The listener binds IPv4. An IPv6 client can reach it with an IPv4-mapped address.
-    const inodes = new Set<string>();
-    for (const [table, address] of [['tcp','0100007F'],['tcp6','0000000000000000FFFF00000100007F']]) {
-      const local = address + ':' + port(clientPort), remote = address + ':' + port(serverPort);
-      for (const line of readFileSync('/proc/net/' + table, 'utf8').split('\n').slice(1)) {
-        const [, source, destination, state, , , , , , inode] = line.trim().split(/\s+/);
-        if (source === local && destination === remote && state === '01' && inode !== '0') inodes.add('socket:[' + inode + ']');
+function clientInodes(clientPort:number,serverPort:number){
+  const port=(value:number)=>value.toString(16).toUpperCase().padStart(4,'0');
+  const inodes=new Set<string>();
+  // The IPv4 listener also accepts connections from IPv4-mapped client sockets.
+  for(const [table,address] of [['tcp','0100007F'],['tcp6','0000000000000000FFFF00000100007F']]){
+    const local=address+':'+port(clientPort),remote=address+':'+port(serverPort);
+    let listing:string;
+    try{listing=readFileSync('/proc/net/'+table,'utf8');}
+    catch(error){if(table==='tcp6'&&(error as NodeJS.ErrnoException).code==='ENOENT')continue;throw error;}
+    for(const line of listing.split('\n').slice(1)){
+      const [,source,destination,state, , , , , ,inode]=line.trim().split(/\s+/);
+      if(source===local&&destination===remote&&state==='01'&&inode!=='0')inodes.add('socket:['+inode+']');
+    }
+  }
+  return inodes;
+}
+
+export function connectionOwner<T>(entries:{identity:ProcessIdentity;owner:T}[],clientPort:number,serverPort:number,requireLeader=false):T|undefined{
+  if(process.platform!=='linux'||!entries.length||!clientPort||!serverPort)return;
+  try{
+    const boot=linuxBoot();
+    const candidates=entries.flatMap(entry=>{
+      const {identity}=entry;
+      const [recordedBoot,start]=identity.birth.split(':');
+      const valid=()=>{
+        const leader=proc(identity.pid);
+        return leader?leader.start===start:!requireLeader;
+      };
+      return identity.platform==='linux'&&identity.pid===identity.pgid&&recordedBoot===boot&&/^\d+$/.test(start)&&valid()
+        ?[{...entry,start,valid}]:[];
+    });
+    if(!candidates.length)return;
+    const inodes=clientInodes(clientPort,serverPort);
+    if(!inodes.size)return;
+    for(const pid of readdirSync('/proc')){
+      if(!/^\d+$/.test(pid))continue;
+      const candidate=Number(pid);
+      for(const {identity,owner,start,valid} of candidates){
+        const birth=belongsToDispatch(candidate,identity,start);
+        if(!birth||BigInt(birth)<BigInt(start))continue;
+        const directory='/proc/'+pid+'/fd';
+        try{
+          for(const fd of readdirSync(directory)){
+            try{
+              if(inodes.has(readlinkSync(join(directory,fd)))&&valid()&&belongsToDispatch(candidate,identity,start)===birth)return owner;
+            }catch{ /* The descriptor can close during inspection. */ }
+          }
+        }catch{ /* Processes can exit or be inaccessible during inspection. */ }
       }
     }
-    if (!inodes.size) return false;
-    for (const pid of readdirSync('/proc')) {
-      if (!/^\d+$/.test(pid)) continue;
-      const candidate=Number(pid), birth=belongsToDispatch(candidate,identity,start);
-      if(!birth)continue;
-      const directory = '/proc/' + pid + '/fd';
-      try {
-        for (const fd of readdirSync(directory)) {
-          try {
-            if(inodes.has(readlinkSync(join(directory,fd)))&&proc(identity.pid)?.start===start&&
-              belongsToDispatch(candidate,identity,start)===birth)return true;
-          } catch { /* File descriptors can close while the peer is being checked. */ }
-        }
-      } catch { /* Processes can exit while the peer is being checked. */ }
-    }
-  } catch { /* Deny if the kernel cannot provide a verified identity. */ }
-  return false;
+  }catch{ /* The kernel did not provide a verified identity. */ }
+}
+
+/** A turn capability requires a live, unchanged dispatch root. */
+export function ownsTurnConnection(identity:ProcessIdentity|undefined,clientPort:number,serverPort:number):boolean{
+  if(process.platform!=='linux')return true;
+  return Boolean(identity&&connectionOwner([{identity,owner:true}],clientPort,serverPort,true));
 }

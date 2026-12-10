@@ -65,7 +65,7 @@ export class Store {
     try {
       this.db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
       const version = Number(this.db.prepare('PRAGMA user_version').get()?.user_version);
-      if (version > 14) throw Error('此工作区数据库需要更新版本的 Weave。');
+      if (version > 15) throw Error('此工作区数据库需要更新版本的 Weave。');
       if (version === 0) this.transaction(() => this.db.exec(
         'CREATE TABLE workflows (id TEXT PRIMARY KEY, name TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);' +
         'CREATE TABLE workflow_versions (id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE, graph_json TEXT NOT NULL, created_at TEXT NOT NULL);' +
@@ -159,6 +159,9 @@ export class Store {
       if(version<14)this.transaction(()=>this.db.exec(
         'ALTER TABLE remedy_audit ADD COLUMN batch_id TEXT; PRAGMA user_version=14;'
       ));
+      if(version<15)this.transaction(()=>this.db.exec(
+        'CREATE TABLE security_events (id INTEGER PRIMARY KEY, at TEXT NOT NULL, source TEXT NOT NULL, event TEXT NOT NULL); PRAGMA user_version=15;'
+      ));
     } catch (error) { this.db.close(); throw error; }
   }
   transaction<T>(fn: () => T): T {
@@ -250,6 +253,12 @@ export class Store {
   log(id: string, entries: RunLog[]) {
     const insert = this.db.prepare("INSERT INTO orchestration_log (run_id,kind,payload_json,ts) VALUES (?,'record',?,?)");
     for (const entry of entries) insert.run(id, JSON.stringify(entry), this.timestamp());
+  }
+  securityEvent(source:string,event:string){
+    this.transaction(()=>{
+      this.db.prepare('INSERT INTO security_events(at,source,event) VALUES(?,?,?)').run(this.timestamp(),source,event);
+      this.db.exec('DELETE FROM security_events WHERE id IN (SELECT id FROM security_events ORDER BY id DESC LIMIT -1 OFFSET 1000)');
+    });
   }
   recordProcess(id: string, identity: unknown) {
     const updated = this.db.prepare("UPDATE dispatches SET process_json=?,process_clean=0 WHERE id=? AND status='running'").run(JSON.stringify(identity), id);

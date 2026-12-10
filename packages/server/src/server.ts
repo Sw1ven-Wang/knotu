@@ -80,7 +80,8 @@ export async function startServer(options: ServerOptions) {
   const maxCli = options.maxCli ?? 2;
   if (!Number.isSafeInteger(maxCli) || maxCli < 1) throw Error('并发上限必须为正整数。');
   const webRoot = await realpath(resolve(options.webRoot ?? defaultWeb));
-  const database = options.database ?? databasePath(workspace);
+  const defaultDatabase=databasePath(workspace);
+  const database = options.database ?? defaultDatabase;
   const release = lockWorkspace(database);
   let store: Store, token: string;
   try { token = workspaceToken(database); store = new Store(database); }
@@ -89,6 +90,9 @@ export async function startServer(options: ServerOptions) {
     handleProtocols: protocols => protocols.has('weave') ? 'weave' : false });
   const providers = new Providers(store, database === ':memory:' ? join(workspace,'.weave-secrets') : database+'.secrets');
   const turnFiles = new TurnFiles(database===':memory:'?join(dirname(databasePath(workspace)),randomUUID()+'.turns'):database+'.turns');
+  const protectedPaths=[dirname(defaultDatabase)];
+  if(database!==':memory:'&&resolve(database)!==defaultDatabase)
+    protectedPaths.push(...['','.token','.owner','-journal','-wal','-shm'].map(suffix=>resolve(database+suffix)));
   const engine = new Engine(store, workspace, maxCli, event => {
     if (!sockets.clients.size) return;
     const payload = JSON.stringify(event);
@@ -97,11 +101,19 @@ export async function startServer(options: ServerOptions) {
       if (socket.bufferedAmount > 8 * 1024 * 1024) socket.terminate();
       else socket.send(payload);
     }
-  }, providers, turnFiles, options.timeoutOverride, databasePath(workspace)+'.work');
+  }, providers, turnFiles, options.timeoutOverride,defaultDatabase+'.work',protectedPaths,token);
   const environment=new Environment(workspace,dirname(database===':memory:'?databasePath(workspace):resolve(database)),providers,maxCli,
     options.environmentTimeout,()=>engine.clis.enabled);
   const remedies=new Remedies(environment,engine,database,options.database===undefined?dirname(database):undefined);
   let port = options.port ?? 4777, closing = false, ready = false;
+
+  function rejectAgentPeer(request:IncomingMessage){
+    const owner=engine.managementPeer(request.socket.remotePort??0,port);
+    if(owner){
+      store.securityEvent(owner,'疑似 Agent 调用管理接口');
+      throw new HttpError(403,'Agent 回合不可调用管理接口。');
+    }
+  }
 
   async function api(request: IncomingMessage, response: ServerResponse, pathname: string) {
     const method = request.method, [, , resource, id, action, child, extra] = pathname.split('/');
@@ -268,7 +280,7 @@ export async function startServer(options: ServerOptions) {
       if (!target.startsWith('/') || target.startsWith('//')) throw new HttpError(400, '请求路径无效。');
       const pathname = new URL(target, 'http://127.0.0.1').pathname;
       if (pathname.startsWith('/api/') && !target.startsWith('/api/')) throw new HttpError(403, 'API 路径无效。');
-      if (pathname.startsWith('/api/')) return await api(request, response, pathname);
+      if (pathname.startsWith('/api/')) {rejectAgentPeer(request);return await api(request,response,pathname);}
       if (!['GET', 'HEAD'].includes(request.method ?? '')) throw new HttpError(405, '方法不支持。');
       let decoded: string;
       try { decoded = pathname === '/' ? '/index.html' : decodeURIComponent(pathname); }
@@ -296,6 +308,7 @@ export async function startServer(options: ServerOptions) {
     try {
       if (closing || !ready || request.url !== '/api/events') throw new HttpError(404, 'WebSocket 不存在。');
       checkRequest(request, port, token, true);
+      rejectAgentPeer(request);
       sockets.handleUpgrade(request, socket, head, connection => {
         connection.on('error', () => {});
         sockets.emit('connection', connection, request);

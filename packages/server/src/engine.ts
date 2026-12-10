@@ -21,7 +21,7 @@ import { Sessions } from './sessions.js';
 import type { SessionRow } from './sessions.js';
 import type { WeaveEvent } from '@weave/core';
 import { HttpError, Store } from './store.js';
-import { ownsTurnConnection, stopRecordedProcess } from './process-tree.js';
+import { connectionOwner, ownsTurnConnection, stopRecordedProcess } from './process-tree.js';
 import type { ProcessIdentity } from './process-tree.js';
 import type { DispatchRow, RunRow } from './store.js';
 
@@ -40,6 +40,8 @@ export class Engine {
   readonly sessions: Sessions;
   private readonly adapters: Map<Cli, CliAdapter>;
   private readonly activeDiscussions=new Set<string>();
+  private readonly planningProcesses=new Map<number,ProcessIdentity>();
+  private readonly stateReadDeny:string[];
   private readonly active = new Map<string, Active>();
   private readonly plans = new Map<string, Plan>();
   private readonly queuedPlans = new Set<string>();
@@ -49,7 +51,8 @@ export class Engine {
   private crashing = false;
 
   constructor(readonly store: Store, readonly workspace: string, readonly maxCli: number,
-    private readonly publish: Publish, readonly providers: Providers, readonly turnFiles: TurnFiles, timeoutOverride?: number, stateRoot = turnFiles.root+'.state') {
+    private readonly publish: Publish, readonly providers: Providers, readonly turnFiles: TurnFiles, timeoutOverride?: number, stateRoot = turnFiles.root+'.state', protectedPaths:string[]=[], private controlToken='') {
+    this.stateReadDeny=[...new Set([...protectedPaths,turnFiles.root,providers.directory,stateRoot])];
     this.clis = new CliSettings(store,workspace);
     this.worktrees = new Worktrees(store,workspace,stateRoot);
     this.artifacts = new Artifacts(store,this.worktrees);
@@ -102,6 +105,23 @@ export class Engine {
     return sessions.length;
   }
 
+  managementPeer(clientPort:number,serverPort:number){
+    if(process.platform!=='linux')return;
+    const entries:{identity:ProcessIdentity;owner:string}[]=[];
+    const add=(value:unknown,owner:string)=>{
+      if(typeof value!=='string')return;
+      try{
+        const identity=JSON.parse(value) as ProcessIdentity;
+        if(identity&&typeof identity.birth==='string')entries.push({identity,owner});
+      }catch{ /* Recovery may retain old or incomplete identities. */ }
+    };
+    for(const row of this.store.uncleanProcesses())add(row.process_json,row.id);
+    for(const row of this.store.db.prepare('SELECT cli,process_json FROM environment_deep WHERE process_json IS NOT NULL').all())
+      add(row.process_json,'deep:'+row.cli);
+    for(const identity of this.planningProcesses.values())entries.push({identity,owner:'plan:'+identity.pid});
+    return connectionOwner(entries,clientPort,serverPort);
+  }
+
   capabilities() { return Object.fromEntries(cliIds.map(id=>[id,cliCapabilities(id)])); }
 
   deepResults(){
@@ -126,7 +146,7 @@ export class Engine {
     };
     save(initial);
     this.track(key,signal=>deepTurn({cli,adapter:this.adapters.get(cli)!,tools:this.tools,turns:this.turnFiles,
-      denyRead:[this.turnFiles.root,this.providers.directory],signal,update:save,
+      denyRead:this.stateReadDeny,secrets:[this.controlToken],signal,update:save,
       onProcess:identity=>this.store.db.prepare('UPDATE environment_deep SET process_json=? WHERE cli=?').run(JSON.stringify(identity),cli),
       onCleanup:clean=>{if(clean&&!this.crashing)this.store.db.prepare('UPDATE environment_deep SET process_json=NULL WHERE cli=?').run(cli);},
     }),()=>{
@@ -780,7 +800,7 @@ export class Engine {
           if(signal.aborted||this.store.dispatch(dispatch.id)?.status!=='running')throw new HttpError(409,'派发已结束。');
           const ambient=Object.entries(process.env).flatMap(([key,value])=>
             value&&/(?:API_KEY|AUTH_TOKEN|OAUTH_TOKEN)$/i.test(key)?[value]:[]);
-          const clean=redactSecrets(args,[...ambient,profile?.secret??'',credential?.token??'']);
+          const clean=redactSecrets(args,[...ambient,profile?.secret??'',credential?.token??'',this.controlToken]);
           const serialized=JSON.stringify(clean);
           if(this.sessions.sequence(dispatch.id)<500){
             this.emitTurnEvent(dispatch,this.sessions.sequence(dispatch.id)+1,{kind:'tool_call',name,
@@ -833,8 +853,9 @@ export class Engine {
         if(dispatch)this.emitTurnEvent(dispatch,this.sessions.sequence(dispatch.id)+1,{kind:'message',text:'收到 '+mailbox.length+' 条 Agent 消息'});
       }
       const mcp=useMcp&&credential?{command:process.execPath,args:[command,'mcp','--credential-file',credential.path]}:undefined;
-      const turn = this.adapters.get(cli)!.startTurn({ prompt, mcp, toolRule, permission:node?.permission, denyRead:[this.turnFiles.root,this.providers.directory],
-        cwd, env: credential?{WEAVE_TURN_FILE:credential.path}:{}, secrets:credential?[credential.token]:[], signal, turnDirectory:directory, planning: body.planning, model: node?.model, profile,
+      let planningIdentity:ProcessIdentity|undefined;
+      const turn = this.adapters.get(cli)!.startTurn({ prompt, mcp, toolRule, permission:node?.permission, denyRead:this.stateReadDeny,
+        cwd, env: credential?{WEAVE_TURN_FILE:credential.path}:{}, secrets:[credential?.token??'',this.controlToken], signal, turnDirectory:directory, planning: body.planning, model: node?.model, profile,
         sessionId: knownCwd&&knownCwd!==cwd?undefined:session?.cli_session_id ?? undefined, structured: freeText === undefined && !useTools,
         ...(dispatch ? {
           onProcess: identity => this.store.recordProcess(dispatch.id, identity),
@@ -844,7 +865,10 @@ export class Engine {
               this.sessions.idle(dispatch.session_id);
             }
           },
-        } : {}),
+        } : {
+          onProcess:identity=>{planningIdentity=identity;this.planningProcesses.set(identity.pid,identity);},
+          onCleanup:clean=>{if(clean&&planningIdentity)this.planningProcesses.delete(planningIdentity.pid);},
+        }),
       });
       let output: Data | undefined, sequence = dispatch ? this.sessions.sequence(dispatch.id) : 0, bytes = 0, truncated = false;
       for await (const event of turn) {

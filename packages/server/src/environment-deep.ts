@@ -33,7 +33,7 @@ function errorSummary(error:unknown) {
 }
 
 export async function deepTurn(options:{
-  cli:Cli;adapter:CliAdapter;tools:AgentTools;turns:TurnFiles;denyRead:string[];signal:AbortSignal;
+  cli:Cli;adapter:CliAdapter;tools:AgentTools;turns:TurnFiles;denyRead:string[];secrets:string[];signal:AbortSignal;
   update:(result:DeepResult)=>void;onProcess:NonNullable<TurnOptions['onProcess']>;onCleanup:NonNullable<TurnOptions['onCleanup']>;
 }){
   const {cli,adapter,tools,turns}=options, result=pendingDeep(cli), started=performance.now();
@@ -69,7 +69,7 @@ export async function deepTurn(options:{
         ' 使用获准命令 '+helper+" weave_submit --json '"+args+"'. 若命令不可用，直接返回最终 JSON "+JSON.stringify({code:challenge})+'。');
     const delay=AbortSignal.timeout(120000);
     for await(const event of adapter.startTurn({
-      prompt,cwd,env:{WEAVE_TURN_FILE:credential.path},secrets:[credential.token],turnDirectory:directory,permission,denyRead:options.denyRead,structured:false,
+      prompt,cwd,env:{WEAVE_TURN_FILE:credential.path},secrets:[credential.token,...options.secrets],turnDirectory:directory,permission,denyRead:options.denyRead,structured:false,
       signal:AbortSignal.any([options.signal,delay]),
       mcp:mcp?{command:process.execPath,args:[entry,'mcp','--credential-file',credential.path]}:undefined,
       toolRule:fallback?.rule,
