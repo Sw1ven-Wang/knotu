@@ -4,3 +4,82 @@
 .chatCompose{flex:none;border:1px solid #cbd6e6;background:#fff;border-radius:17px;margin:0 13px 13px;padding:10px 10px 8px;box-shadow:0 3px 12px #354b7010}.chatCompose:focus-within{border-color:#91a8ca}.chatCompose textarea{display:block;resize:vertical;width:100%;min-height:48px;height:54px;max-height:140px;padding:3px 4px;background:transparent;font-size:14px;line-height:1.5;border:0;border-radius:6px;outline:none}.chatCompose textarea::placeholder{color:#758196}.composeTools{display:flex;align-items:center;gap:4px;margin-top:5px}.composeTools select{width:auto;max-width:calc(100% - 74px);cursor:pointer;font-size:12px;color:#536780;background:transparent;border:0;border-radius:6px;padding:4px 2px}.chatConnect,.chatSend{width:30px;height:30px;padding:0;border-radius:10px}.chatConnect{color:#616f85;background:#edf1f6}.chatConnect.connected{color:#347358;background:#e6f2ea}.chatSend,.chatSend:hover{color:white;background:#253b5b}.chatSend svg{transform:rotate(-90deg);width:17px;height:17px}.chatSend:disabled{opacity:.55}.chatSrOnly{position:absolute!important;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 @media(max-width:800px){.chatWelcome{margin:auto 2px}.chatCompose{margin:0 10px 9px}.chatMessages{padding:16px}.chatCompose textarea{max-height:105px}}
 .chatSetup{background:transparent;height:auto;min-height:28px;padding:3px 0;margin-top:10px;gap:5px;color:#4b6990;font-size:13px}.chatSetup svg{width:14px;height:14px}
+
+/* Planning follows the canvas palette. Change colors appear on matching objects and counts. */
+.planningCard{
+ flex:none;min-width:0;padding:14px 16px;background:color-mix(in srgb,var(--chip) 82%,white);
+ border:1px solid var(--line);border-radius:16px;color:var(--ink);font-size:13px;
+ overflow-wrap:anywhere;
+}
+.planCardHead{display:flex;align-items:center;gap:8px;margin-bottom:8px;color:var(--blue)}
+.planCardHead h3{font-size:14px;margin:0;color:var(--ink);font-weight:650}
+.planningCard p{line-height:1.55;margin:0 0 8px}
+.planningCard p:last-child{margin-bottom:0}
+.planningCard .planGoal{font-size:15px;font-weight:650;line-height:1.55}
+.planningCard dl{display:grid;grid-template-columns:4em minmax(0,1fr);gap:6px;margin:12px 0}
+.planningCard dt,.planningCard small,.planScope,.planRoleSettings label{color:var(--sub);font-size:12px}
+.planningCard dd{margin:0;line-height:1.45}
+.planningCard ul{padding-inline-start:17px;margin:4px 0 8px}
+.planningCard fieldset{border:0;padding:0;margin:10px 0 12px;min-width:0}
+.planningCard legend{font-weight:650;line-height:1.5}
+.planChoices{margin-top:8px;display:grid;gap:5px}
+.planChoices label,.planGrant label{display:flex;align-items:center;gap:8px;margin:0;min-width:0;line-height:1.45}
+.planChoices label{border-radius:8px;min-height:34px;padding:6px 8px;background:var(--paper);cursor:pointer}
+.planChoices label:has(input:checked){background:var(--selection);color:var(--quiet-ink)}
+.planningCard input[type=radio],.planningCard input[type=checkbox]{display:inline-block;flex:none;width:15px;height:15px;padding:0;margin:0;accent-color:var(--blue)}
+.planFree{margin:8px 0 4px;color:var(--sub);font-size:12px}
+.planFree textarea{margin-top:5px;padding:8px;min-height:46px;width:100%;background:var(--paper);border:1px solid var(--line);border-radius:8px;font-size:13px}
+.planActions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:12px}
+.planPrimary,.planSecondary{font-size:12px;font-weight:600;padding:5px 10px;min-height:34px;height:auto;border-radius:8px;white-space:normal;text-align:center}
+.planPrimary,.planPrimary:hover{color:white;background:var(--action)}
+.planSecondary{color:var(--quiet-ink);background:var(--quiet-fill)}
+.planPrimary:disabled,.planSecondary:disabled{opacity:.48;cursor:default}
+.planScope{margin:8px 0;display:flex;align-items:center;justify-content:space-between;gap:6px}
+.planScope strong{text-align:right;color:var(--quiet-ink)}
+.planScope select,.planRoleSettings select{min-width:0;height:auto;padding:6px 8px;font-size:12px;background:var(--paper);border:1px solid var(--line);border-radius:8px}
+.planScope select{width:auto;max-width:64%}
+.planAssumptions{padding:8px 10px;border-radius:9px;background:var(--paper);color:var(--quiet-ink)}
+.planAssumptions ul{margin-bottom:0}
+.restateCard details{margin-top:10px;padding-top:8px;border-top:1px solid var(--line)}
+.restateCard summary{cursor:pointer;font-weight:600;padding:4px 0}
+.restateCard summary span{color:var(--sub);font-size:11px;font-weight:400;margin-left:4px}
+.planRole{margin-top:8px;padding:8px;background:var(--paper);border-radius:8px}
+.planRole p{font-size:12px;margin:2px 0 4px;color:var(--sub)}
+.planRoleSettings{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.25fr);gap:6px}
+.planRoleSettings label{margin:2px 0 0}
+.planRoleSettings select{background:var(--chip);margin-top:4px}
+.planGrant{margin-top:10px;padding:8px 10px;border-radius:9px;background:var(--selection);color:var(--quiet-ink)}
+.planError{margin:0;padding:8px 10px;border-radius:8px;background:color-mix(in srgb,var(--return-wire) 14%,white);color:var(--return-ink)}
+#planningBanner{
+ flex:none;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;
+ padding:9px 14px;background:var(--selection);border-bottom:1px solid var(--line);font-size:12px;
+}
+#planningBanner[hidden],.planGrant[hidden]{display:none}
+#planningBanner .planActions{margin:0}
+#planningBanner strong{font-size:13px;margin-right:8px}
+.planLegend{display:inline-flex;gap:4px;flex-wrap:wrap}
+.planLegend span{padding:2px 6px;background:var(--chip);border-radius:6px}
+.planAdded{--plan-mark:#4a7869}
+.planChanged{--plan-mark:var(--blue)}
+.planRemoved{--plan-mark:var(--return-ink)}
+.planLegend span{color:var(--plan-mark);font-variant-numeric:tabular-nums}
+.node:is(.planAdded,.planChanged,.planRemoved),.tag:is(.planAdded,.planChanged),.listNode:is(.planAdded,.planChanged){
+ border:2px solid var(--plan-mark);background:color-mix(in srgb,var(--plan-mark) 9%,white)
+}
+.node.planRemoved{opacity:.63;pointer-events:none;border-style:dashed}
+svg path:is(.planAdded,.planChanged,.planRemoved){stroke:var(--plan-mark);stroke-width:3}
+svg path.planRemoved{stroke-dasharray:4 7;opacity:.62;pointer-events:none}
+#plannerRunCard:empty{display:none}
+.planRunCard .runVersion{color:var(--sub);font-size:12px}
+.planRunCard .planRunNodes{margin:6px 0 0;padding:0;list-style:none}
+.planRunNodes li{padding:7px 0;border-top:1px solid var(--line)}
+.planRunNodes li>div{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.planRunNodes small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:4px}
+.runBadge{white-space:nowrap;border-radius:6px;padding:2px 6px;font-size:11px;background:var(--quiet-fill);color:var(--quiet-ink)}
+.runBadge.done{background:#e0ece7;color:#335e51}
+.runBadge.running,.runBadge.waiting{background:var(--selection);color:var(--blue)}
+.runBadge.failed,.runBadge.interrupted{color:var(--return-ink)}
+.planSha code{font-size:12px;font-variant-numeric:tabular-nums}
+#plannerLaunch{min-height:30px;flex:none}
+@media(max-width:800px){#planningBanner{padding:8px}.planningCard{padding:12px}.planActions{gap:5px}}
+.planArchive{display:grid;gap:12px}

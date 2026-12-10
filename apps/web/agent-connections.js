@@ -405,7 +405,8 @@ function showPreflight(result,notice){
  const fetchLatest=async(force,notice)=>{
   if(notice?.versionId&&notice.versionId!==webState.workflow?.versionId&&graph.uid===result.workflowId){
    const saved=await cliApi('workflows/'+result.workflowId);
-   rememberDesign();graph=saved.graph;webState.workflow=saved;shell();draw();
+   webState.workflow=saved;
+    if(!canvasDraft){rememberDesign();graph=saved.graph;shell();draw();}
   }
   return cliApi('workflows/'+result.workflowId+'/preflight'+(force?'?refresh=1':''),'POST');
  };
@@ -427,8 +428,8 @@ function showPreflight(result,notice){
    await back();
   });
 }
-async function preflight({show=true}={}){
- await flushWorkflow();
+async function preflight({show=true,committed=false}={}){
+ if(!canvasDraft||!committed)await flushWorkflow();
  const result=await cliApi('workflows/'+graph.uid+'/preflight','POST');
  if(show||result.blocked)showPreflight(result);
  return result;

@@ -82,10 +82,11 @@ dlg.addEventListener('cancel',event=>{if(saveConflict)event.preventDefault()});
 
 function save(){
  clearTimeout(saveTimer);pendingSave=null;
- const data=structuredClone(graph);
+ const data=structuredClone(graph), draftTarget=canvasDraft;
  if(saveConflict)return Promise.reject(Error('请先解决保存冲突。'));
  saveChain=saveChain.catch(()=>{}).then(async()=>{
   if(saveConflict)throw Error('请先解决保存冲突。');
+  if(draftTarget)return savePlanningDraft(data,draftTarget);
   let saved;
   try{saved=await cliApi('workflows/'+data.uid,'PUT',{graph:data,versionId:webState.workflow.versionId})}
   catch(error){if(error.status===409)showSaveConflict(structuredClone(graph));throw error}
@@ -119,10 +120,7 @@ async function activateDesign(flow){
  try{
   await flushWorkflow();
   const created=await cliApi('workflows','POST',{graph:flow});
-  if(flow.starterId){
-   const starter=cliStarters[flow.starterId];
-   if(starter?.request)localStorage.setItem('weave.planner.v1.'+created.id,JSON.stringify({draft:starter.request}));
-  }
+  if(flow.starterId)sessionStorage.setItem('weave.panel.'+created.id,'chat');
   sessionStorage.setItem(selectedWorkflowKey,created.id);
   location.reload();
  }catch(error){report(error.message)}

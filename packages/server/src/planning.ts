@@ -68,6 +68,8 @@ export class Planning {
 
   private view(session: Session, beforeTurnId?: string) {
     const draft = read<Graph>(session.draft_graph_json);
+    const base = draft ? this.store.version(session.base_version_id) : null;
+    const diff = base && draft ? diffGraphs(base,draft) : null;
     const before = beforeTurnId === undefined ? undefined :
       this.store.db.prepare('SELECT rowid FROM planning_turns WHERE session_id=? AND id=?').get(session.id,beforeTurnId)?.rowid;
     if (beforeTurnId !== undefined && before === undefined) throw new HttpError(404,'找不到规划历史游标。');
@@ -76,10 +78,17 @@ export class Planning {
       this.store.db.prepare('SELECT * FROM planning_turns WHERE session_id=? AND rowid<? ORDER BY rowid DESC LIMIT 31').all(session.id,before)) as Turn[];
     return {
       id: session.id, workflowId: session.workflow_id, baseVersionId: session.base_version_id,
+      previousSessionId:this.store.db.prepare(`SELECT id FROM planning_sessions WHERE workflow_id=? AND
+        rowid < (SELECT rowid FROM planning_sessions WHERE id=?) ORDER BY rowid DESC LIMIT 1`).get(session.workflow_id,session.id)?.id??null,
       stage: session.stage, revision: session.revision, clarifyRounds: session.clarify_rounds,
       driverCli: session.driver_cli, restatement: read<Restatement>(session.restatement_json),
       acceptedIntentRevision: session.accepted_intent_rev, intent: read<Intent>(session.intent_json),
-      draft, draftRevision: session.draft_revision, diff: draft ? diffGraphs(this.store.version(session.base_version_id),draft) : null,
+      draft, draftRevision: session.draft_revision, diff,
+      removed: base && diff ? {
+        nodes:base.nodes.filter(node=>diff.nodes.removed.includes(node.id)).map(({id,name,type,x,y})=>({id,name,type,x,y})),
+        edges:base.edges.filter(edge=>diff.edges.removed.includes(edge.id)).map(({from,to})=>({from,to})),
+        channels:base.channels?.filter(channel=>diff.channels.removed.includes(channel.id)).map(({from,to})=>({from,to})),
+      } : null,
       activeTurnId: session.active_turn_id, confirmedVersionId: session.confirmed_version_id,
       updatedAt: session.updated_at, beforeTurnId: turns[30] ? turns[29].id : null,
       turns: turns.slice(0,30).reverse().map(turn => this.viewTurn(turn)),
@@ -251,6 +260,7 @@ export class Planning {
         request: request.text ?? null, skipClarify: request.skipClarify === true,
         environment: { ...initialEnv, workspace: this.engine.workspace, capabilities: this.engine.capabilities() },
         intent, history: this.history(session,turn), current, hasMaterial: Boolean(material),
+        latest_run_digest: this.engine.latestPlanningRun(session.workflow_id),
       };
       const task = planningInstructions(allowed);
       let repair: string | undefined;
@@ -359,10 +369,10 @@ export class Planning {
     if (result) this.changed(result);
   }
 
-  private assertDraft(graph: Graph, base: Graph | undefined, intent: Intent, env: CompilePlanEnv) {
+  private assertDraft(graph: Graph, base: Graph | undefined, intent: Intent, env: CompilePlanEnv, runnable = true) {
     try {
-      validatePlan(graph,base,{ ...env, authorization: intent.authorization });
-      assertPlanBounds(graph,intent);
+      validatePlan(graph,base,{ ...env, authorization: intent.authorization },runnable);
+      assertPlanBounds(graph,intent,runnable);
       const roles = new Map(intent.restatement.roles.map(role => [role.id,role]));
       for (const node of graph.nodes) if (node.type === 'agent' && roles.has(node.id) && roles.get(node.id)!.cli !== node.cli)
         throw Error(node.name+'：执行 CLI 与已确认意图不一致。');
@@ -382,7 +392,7 @@ export class Planning {
       if (data.baseVersionId !== undefined && baseVersionId !== this.store.workflow(workflowId).version_id)
         throw new HttpError(409,'正式画布已更新，草稿已保留。');
       const draft = { ...graphFrom(data.graph), uid: workflowId };
-      this.assertDraft(draft,this.store.version(baseVersionId),parse(session.intent_json),this.environment(gitWorkspace));
+      this.assertDraft(draft,this.store.version(baseVersionId),parse(session.intent_json),this.environment(gitWorkspace),false);
       const turnId = this.invalidateTurn(session);
       this.store.db.prepare(`UPDATE planning_sessions SET stage='awaiting_structure',revision=revision+1,
         draft_revision=revision+1,base_version_id=?,draft_graph_json=?,updated_at=? WHERE id=?`)
@@ -440,11 +450,12 @@ export class Planning {
     return session.active_turn_id;
   }
 
-  assertCanRun(workflowId: string, versionId?: string, graph?: Graph, gitWorkspace = false) {
-    const pending = this.store.db.prepare(`SELECT 1 FROM planning_sessions WHERE workflow_id=? AND
-      stage NOT IN ('confirmed','abandoned') AND (draft_graph_json IS NOT NULL OR stage='drafting')`).get(workflowId);
-    if (pending) throw new HttpError(409,'请先确认结构或放弃未确认的规划草稿。');
-    if (!graph || !versionId) return;
+  hasPendingDraft(workflowId: string) {
+    return Boolean(this.store.db.prepare(`SELECT 1 FROM planning_sessions WHERE workflow_id=? AND
+      stage NOT IN ('confirmed','abandoned') AND (draft_graph_json IS NOT NULL OR stage='drafting')`).get(workflowId));
+  }
+
+  assertRunPolicy(versionId: string, graph: Graph, gitWorkspace: boolean) {
     const row = this.store.db.prepare('SELECT base_version_id,intent_json FROM planning_sessions WHERE confirmed_version_id=?').get(versionId);
     if (row) this.assertDraft(graph,this.store.version(String(row.base_version_id)),parse(String(row.intent_json)),this.environment(gitWorkspace));
   }

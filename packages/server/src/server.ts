@@ -270,7 +270,8 @@ export async function startServer(options: ServerOptions) {
       if (id && !action) {
         if (method === 'GET') {
           const row = store.workflow(id);
-          return send(response, 200, { id, pinned: Boolean(row.pinned), versionId: row.version_id, graph: JSON.parse(row.graph_json) });
+          return send(response, 200, { id, pinned: Boolean(row.pinned), versionId: row.version_id,
+            versionNumber:store.versionNumber(id,row.version_id),graph:JSON.parse(row.graph_json) });
         }
         if (method === 'PUT') {
           const data = await body(request);
@@ -291,13 +292,15 @@ export async function startServer(options: ServerOptions) {
         return send(response,200,await engine.worktrees.withPath(workspace,()=>collectHistory(store,workspace,id,data.includeResults as boolean)));
       }
       if(id&&action==='preflight'&&!child&&method==='POST'){
-        engine.planning.assertCanRun(id);
-        return send(response,200,await remedies.preflight(id,query.get('refresh')==='1'));
+        const result = await remedies.preflight(id,query.get('refresh')==='1');
+        return send(response,200,{...result,versionNumber:store.versionNumber(id,result.versionId),
+          pendingDraft:engine.planning.hasPendingDraft(id)});
       }
       if (id && action === 'runs' && !child) {
         if (method === 'GET') return send(response, 200, store.listRuns(id));
         if(method==='POST'){
-          engine.planning.assertCanRun(id);
+          if(query.has('draft')||query.has('version')&&query.get('version')!==store.workflow(id).version_id)
+            throw new HttpError(409,'只能运行当前正式版本。');
           if(query.has('preflight')){
             const versionId=store.workflow(id).version_id;
             if(query.get('preflight')!==versionId)throw new HttpError(409,'画布已更新，请重新执行运行前检查。');
@@ -305,7 +308,7 @@ export async function startServer(options: ServerOptions) {
             if(check.blocked)return send(response,422,{error:'运行前检查发现阻止启动的问题。',...check});
             if(store.workflow(id).version_id!==versionId)throw new HttpError(409,'画布已更新，请重新执行运行前检查。');
           }
-          return send(response,201,await engine.start(id,query.get('preflight')??undefined));
+          return send(response,201,await engine.start(id,query.get('preflight')??query.get('version')??undefined));
         }
       }
     }
@@ -332,7 +335,10 @@ export async function startServer(options: ServerOptions) {
       if (typeof data.id !== 'string' || !/^[a-f0-9-]{36}$/i.test(data.id) || !cliIds.includes(data.cli as Cli) ||
         typeof data.task !== 'string' || !data.task.trim() || data.task.length > 24000) throw new HttpError(400, '编排请求无效。');
       fields(data.fields);
-      if (!(data.fields as Field[]).length || !Number.isSafeInteger(data.round)) throw new HttpError(400, '编排字段或轮次无效。');
+      const requested = data.fields as Field[];
+      if (requested.length!==1||requested[0].name!=='reply'||requested[0].type!=='string')
+        throw new HttpError(422,'旧接口只支持请求文本回复，请使用规划会话生成工作流。');
+      if (!Number.isSafeInteger(data.round)) throw new HttpError(400,'编排轮次无效。');
       const plan = engine.plan({ id: data.id, cli: data.cli as Cli,
         body: { task: data.task, inputs: inputs as Data, fields: data.fields as Field[], round: Number(data.round), planning: true } });
       return send(response, 202, planResponse(plan));

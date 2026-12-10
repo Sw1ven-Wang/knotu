@@ -79,7 +79,7 @@ function renderWorkspace(){
   $('#tabs [data-view-logs]').onclick=()=>logs();
   $('#status').onclick=()=>logs();
   if(typeof refreshRecovery==='function')refreshRecovery();
-  transform();renderRunner();updateMobile();
+  paintPlanningBanner();transform();renderRunner();updateMobile();
   window.dispatchEvent(new Event('weave:workspace-render'));
 }
 function closeAndDesign(){if(dlg.open)dlg.close();mobilePane='design';updateMobile()}
@@ -96,7 +96,7 @@ function renderStepList(){
   const sorted=[...graph.nodes].sort((a,b)=>a.x-b.x||a.y-b.y);
   $('#stepList').innerHTML=sorted.map(n=>{
     const targets=graph.edges.filter(e=>e.from===n.id);
-    return '<div class="listStep"><button class="listNode" data-node="'+n.id+'">'+roleBadge(appearance(n))+'<span><b>'+esc(n.name)+'</b><small>'+esc(nodeSub(n))+'</small></span>'+I['chevron-right']+'</button><div class="listLinks">'+targets.map(e=>'<button data-route="'+e.id+'">'+esc(friendlyRule(e))+' · '+esc(find(e.to).name)+'</button>').join('')+'</div></div>';
+    return '<div class="listStep"><button class="listNode '+planningMark('nodes',n.id)+'" data-node="'+n.id+'">'+roleBadge(appearance(n))+'<span><b>'+esc(n.name)+'</b><small>'+esc(nodeSub(n))+'</small></span>'+I['chevron-right']+'</button><div class="listLinks">'+targets.map(e=>'<button class="'+planningMark('edges',e.id)+'" data-route="'+e.id+'">'+esc(friendlyRule(e))+' · '+esc(find(e.to).name)+'</button>').join('')+'</div></div>';
   }).join('');
 }
 function progressView(){

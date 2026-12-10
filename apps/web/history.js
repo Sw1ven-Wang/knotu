@@ -35,12 +35,7 @@
     const flow=id===graph.uid?graph:readDesigns().find(entry=>entry.id===id);
     if(!flow)return '';
     let text=flow.goal?.trim()||(flow.nodes||[]).filter(isTaskNode).slice(0,2).map(n=>n.name).join(' · ');
-    if(!text){
-      let chat;
-      if(id===graph.uid)chat=plannerChat;
-      else try{chat=JSON.parse(localStorage.getItem('weave.planner.v1.'+id))}catch{}
-      text=chat?.draft?.trim()||chat?.messages?.findLast(m=>m.role==='user')?.text||'';
-    }
+    if(!text&&id===graph.uid)text=planningSession?.turns?.findLast(turn=>turn.input.text)?.input.text||'';
     return text?text.replace(/\s+/g,' ').slice(0,120):flow.nodes?.length>2?flow.nodes.length+' 个节点':'空白画布';
   }
   function render(){

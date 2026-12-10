@@ -192,10 +192,36 @@ export class Engine {
     return Object.fromEntries(tools);
   }
 
+  private runNodeProgress(row: RunRow, dispatches = this.store.dispatches(row.id)) {
+    const latest = new Map<string,DispatchRow>();
+    for (const dispatch of dispatches) if(dispatch.turn_kind!=='takeover')latest.set(dispatch.node_key,dispatch);
+    const eventFor = this.store.db.prepare(`SELECT seq,payload_json FROM events WHERE dispatch_id=?
+      AND kind IN ('message','tool_call','command','error') ORDER BY seq DESC LIMIT 1`);
+    return this.store.version(row.workflow_version_id).nodes.filter(node => node.type === 'agent' || node.type === 'discussion').map(node => {
+      const dispatch = latest.get(node.id);
+      const event = dispatch && eventFor.get(dispatch.id);
+      const payload = event ? JSON.parse(String(event.payload_json)) as WeaveEvent : undefined;
+      const summary = payload?.kind === 'tool_call' ? '调用 '+payload.name :
+        payload?.kind === 'command' ? '执行命令' : payload?.kind === 'message' || payload?.kind === 'error' ? payload.text : '';
+      return { id:node.id,name:node.name,status:dispatch?.status,dispatchId:dispatch?.id,seq:event?.seq ?? 0,
+        summary:summary.replace(/\s+/g,' ').trim().slice(0,160) };
+    });
+  }
+
+  latestPlanningRun(workflowId: string) {
+    const latest = this.store.listRuns(workflowId)[0];
+    if (!latest) return null;
+    const row = this.store.run(String(latest.id)), state = this.store.state(row), released = this.artifacts.releaseView(row.id);
+    return { runId:row.id,status:row.status,reason:row.reason?.slice(0,300),failedNode:state.failedNode,
+      steps:state.count,reviewApproved:Boolean(released),artifactSha:released?.sha?.slice(0,12),
+      nodes:this.runNodeProgress(row).slice(0,20).map(({id,name,status,summary})=>({id,name,status,summary})) };
+  }
+
   view(id: string) {
     const row = this.store.run(id), state = this.store.state(row);
     const dispatches = this.store.dispatches(id), cleanup = this.blockedProcesses(row.workflow_id);
-    return { id, workflowId: row.workflow_id, versionId: row.workflow_version_id, status: row.status,
+    return { id, workflowId: row.workflow_id, versionId: row.workflow_version_id, versionNumber:this.store.versionNumber(row.workflow_id,row.workflow_version_id), status: row.status,
+      nodeProgress:this.runNodeProgress(row,dispatches),
       revision: row.revision, cleanup, waitingSharedWorkspace: row.status==='running'&&this.waitingShared.has(id), reason: cleanup[0]?.reason ?? row.reason, failedNode: state.failedNode, count: state.count, goal: state.goal, material: state.material,
       release:this.artifacts.releaseView(id), conflict:this.conflict(id),
       outputs: state.outputs, missing: summarize(this.store.version(row.workflow_version_id), state).missing,
@@ -262,6 +288,7 @@ export class Engine {
     const id = randomUUID();
     let startWarning:string|undefined;
     const version=this.store.workflow(workflowId),base=await this.worktrees.baseline();
+    if(expectedVersion!==undefined&&expectedVersion!==version.version_id)throw new HttpError(409,'只能运行当前正式版本，请重新检查。');
     const graph=worktreeDefaults(this.store.version(version.version_id),Boolean(base));
     const issues = validateGraph(graph);
     if (issues.length) throw new HttpError(422, issues.map(issue => issue.message).join('\n'));
@@ -288,7 +315,7 @@ export class Engine {
     const latest=this.store.workflow(workflowId).version_id;
     if(latest!==version.version_id||expectedVersion!==undefined&&latest!==expectedVersion)
       throw new HttpError(409,'画布已更新，请重新运行。');
-    this.planning.assertCanRun(workflowId,version.version_id,graph,Boolean(base));
+    this.planning.assertRunPolicy(version.version_id,graph,Boolean(base));
     for(const node of graph.nodes)if(node.type==='agent'){
       this.clis.assertEnabled(node.cli);
       if(node.workspace==='worktree')this.worktrees.assertPersistentAvailable({id,workflow_id:workflowId},node);
@@ -299,7 +326,7 @@ export class Engine {
     if(startWarning)this.store.log(id,[{title:'共享工作区',output:startWarning}]);
     this.changed(id);
     this.schedule();
-    return {...this.view(id),startWarning};
+    return {...this.view(id),startWarning,usingCommittedVersion:this.planning.hasPendingDraft(workflowId)};
   }
 
   pause(id: string, reason='运行已暂停') {
@@ -913,7 +940,7 @@ export class Engine {
 
   private emitTurnEvent(dispatch: DispatchRow, seq: number, event: WeaveEvent) {
     this.sessions.record(dispatch, seq, event);
-    this.publish({ type: 'output', runId: dispatch.run_id, dispatchId: dispatch.id, sessionId: dispatch.session_id, seq, event });
+    this.publish({ type: 'output', runId:dispatch.run_id, nodeId:dispatch.node_key,dispatchId:dispatch.id,sessionId:dispatch.session_id,seq,event });
   }
 
   private async executeWithBackoff(cli:Cli,body:PromptInput,signal:AbortSignal,dispatch:DispatchRow,
@@ -1304,6 +1331,8 @@ export class Engine {
       this.clis.assertEnabled(plan.cli);
       const installed=this.clis.enabled.filter(cli=>resolveCommand(cli,this.workspace));
       const output = await this.execute(plan.cli, {...plan.body,inputs:{...plan.body.inputs,installed}}, signal);
+      if (Object.keys(output).length!==1||typeof output.reply!=='string')
+        throw new HttpError(422,'旧接口禁止返回工作流补丁，仅支持文本回复。');
       if (!signal.aborted) { plan.status = 'done'; plan.output = output; }
     }, error => {
       if (plan.status === 'running') { plan.status = 'failed'; plan.error = message(error); }

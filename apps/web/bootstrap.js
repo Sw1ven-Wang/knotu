@@ -24,8 +24,9 @@ async function cliApi(path,method='GET',body){
  }catch{
   const error=Error('无法连接本机 Weave 服务。');error.connectionLost=true;throw error;
  }
- const data=await response.json().catch(()=>null);
- if(!response.ok||data===null){
+ const data=await response.json().catch(()=>undefined);
+ if(data===undefined)throw Error('Weave 服务返回了无效响应。');
+ if(!response.ok){
   const error=Error(data?.error||'Weave 服务返回了无效响应。');
   error.data=data;error.status=response.status;error.connectionLost=[401,403].includes(response.status);throw error;
  }
@@ -67,7 +68,7 @@ async function boot(){
  }
  sessionStorage.setItem(selectedWorkflowKey,graph.uid);
  for(const src of ['run.js','field-search.js','field-map.js','expressions.js','handoff.js','workspace.js','guided-editor.js',
-  'field-map-canvas.js','field-map-editor.js','agent-editor.js','providers.js','sessions.js','cli-workspace.js','agent-connections.js','planner-graph.js','planner-chat.js',
+  'field-map-canvas.js','field-map-editor.js','agent-editor.js','providers.js','sessions.js','cli-workspace.js','agent-connections.js','planner-cards.js','planner-chat.js',
   'scheduler.js','history.js'])await loadScript(src);
  openQuestionExample();
 }

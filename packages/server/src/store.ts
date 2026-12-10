@@ -206,6 +206,10 @@ export class Store {
     if (!row) throw new HttpError(404, '找不到工作流版本。');
     return JSON.parse(String(row.graph_json)) as Graph;
   }
+  versionNumber(workflowId: string, versionId: string) {
+    return Number(this.db.prepare('SELECT count(*) AS n FROM workflow_versions WHERE workflow_id=? AND rowid <= '+
+      '(SELECT rowid FROM workflow_versions WHERE id=?)').get(workflowId,versionId)!.n);
+  }
   saveWorkflow(graph: Graph, id: string, create = false, expected?: string) {
     return this.transaction(() => this.saveWorkflowInTransaction(graph, id, create, expected));
   }

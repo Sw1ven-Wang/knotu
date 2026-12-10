@@ -29,19 +29,20 @@ function applyRun(run,show=false){
  if(!show&&currentRun?.status==='running'&&currentRun.id!==run.id)return;
  if(run.workflowId!==graph.uid||currentRun?.id===run.id&&currentRun.revision>run.revision)return;
  const changed=JSON.stringify(currentRun?.conflict)!==JSON.stringify(run.conflict)||JSON.stringify(currentRun?.release)!==JSON.stringify(run.release)||currentRun?.id!==run.id||currentRun?.status!==run.status||currentRun?.cleanup?.length!==run.cleanup?.length;
+ if(currentRun?.id!==run.id)runProgress.clear();
  currentRun=run;running=run.status==='running';active=new Set(run.active);waiting=new Set(run.waiting);
  records=run.records.map(displayRecord);
  badgesDone.clear();
  for(const entry of records)if(entry.nodeId&&entry.round!==undefined)badgesDone.set(entry.nodeId,(badgesDone.get(entry.nodeId)||0)+1);
  lastResult=run.outputs.length?{items:run.outputs,goal:run.goal,material:run.material,partial:!!run.missing}:null;
- if(show){sideTab='result';mobilePane='task';panelView='run'}
+ if(show){sideTab='result';mobilePane='task'}
  const label=running?(run.waitingSharedWorkspace?'等待共享工作区 · ':run.startWarning?run.startWarning+' · ':'本机 CLI 运行 · ')+'已完成 '+run.count+' 步'
   :run.status==='paused'?(run.reason||'运行已暂停')+' · 可恢复'
   :run.outputs.length?(run.missing?'已收到部分交付 · '+run.missing:'已达成目标 · '+run.count+' 步')
   :run.missing?'本次输入已结束 · '+run.missing:'流程已结束 · 尚未到达目标';
  view.classList.toggle('running',running);
  if(changed||show){shell();window.dispatchEvent(new Event('weave:session-refresh'))}
- report(label);draw();
+ report(label);draw();paintPlannerRun();updatePlannerControls();
  const discussion=$('#discussionHistory');
  if(discussion&&find(discussion.dataset.node)){
   paintDiscussion(find(discussion.dataset.node));
@@ -67,7 +68,7 @@ function resumeRun(){
  const interrupted=run.interrupted.find(item=>!item.cleanup_error)||run.interrupted[0];
  if(interrupted?.cleanup_error){report(interrupted.cleanup_error);return}
  if(interrupted&&!confirm('重试中断的 CLI 步骤会重新执行该任务。继续吗？'))return;
- changeRun('runs/'+run.id+(interrupted?'/retry/'+interrupted.id:'/continue'),{limit:graph.limit});
+ changeRun('runs/'+run.id+(interrupted?'/retry/'+interrupted.id:'/continue'),canvasDraft?{}:{limit:graph.limit});
 }
 function renderArtifactConflict(body,run){
  const conflict=run.conflict;
@@ -76,7 +77,7 @@ function renderArtifactConflict(body,run){
  (conflict.files.length?'<ul>'+conflict.files.map(path=>'<li>'+esc(path)+'</li>').join('')+'</ul>':'<p>冲突已清除，可以继续运行。</p>');
  if(conflict.agent){box.insertAdjacentHTML('beforeend','<p>Agent 正在处理冲突。</p>')}
  else if(conflict.files.length){
-  const choices=graph.nodes.filter(node=>node.type==='agent'&&node.permission!=='read-only');
+  const choices=(canvasDraft?webState.workflow.graph:graph).nodes.filter(node=>node.type==='agent'&&node.permission!=='read-only');
   box.insertAdjacentHTML('beforeend','<p>可在此目录手动解决并暂存冲突，也可交给 Agent。</p>'+
     (choices.length?select('resolver','解决冲突的 Agent',Object.fromEntries(choices.map(node=>[node.id,node.name])),choices[0].id)+'<button type="button" id="resolveArtifact">交给 Agent</button>':''));
   const button=box.querySelector('#resolveArtifact');
@@ -116,11 +117,14 @@ function listenRuns(){
  socket.onmessage=event=>{
   const update=JSON.parse(event.data);
   if(update.type==='run')applyRun(update.run);
+  if(update.type==='planning'&&update.workflowId===graph.uid)syncPlanning();
+  if(update.type==='output')receivePlanningOutput(update);
   if(update.type==='dispatch'||update.type==='output')window.dispatchEvent(new CustomEvent('weave:turn-event',{detail:update}));
   if(update.type==='error'&&update.runId===currentRun?.id)report(update.message);
  };
  socket.onopen=async()=>{
   try{
+   await syncPlanning();
    const runs=await cliApi('workflows/'+graph.uid+'/runs');
    const run=runs.find(item=>item.status==='running')||runs[0];
    if(run)applyRun(await cliApi('runs/'+run.id));

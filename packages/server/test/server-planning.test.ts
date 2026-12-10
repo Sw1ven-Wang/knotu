@@ -57,14 +57,14 @@ test('persists clarification, both confirmations and a hand-edited version befor
   const replay = await accept(url,stated,'outline');
   expect(replay.turn.id).toBe(reply.turn.id);
   await api(url+'/confirm-intent','POST',{...revision(stated),requestKey:'outline',cli:'claude'},409);
-  await api(workflow+'/runs','POST',undefined,409);
+  await api(workflow+'/runs','POST',undefined,422);
   const proposed = await finished(url,'outline');
   expect(proposed.stage).toBe('awaiting_structure');
   expect(proposed.diff?.nodes.added).toEqual(['worker']);
   expect(proposed.draft?.nodes.find(node => node.id === 'worker')).toMatchObject({permission:'read-only'});
   expect((await api(workflow)).versionId).toBe(versionId);
-  await api(workflow+'/runs?preflight='+versionId,'POST',undefined,409);
-  await api(workflow+'/preflight','POST',undefined,409);
+  await api(workflow+'/runs?draft='+proposed.id,'POST',undefined,409);
+  expect((await api(workflow+'/preflight','POST')).versionId).toBe(versionId);
   expect(counts()).toEqual(before);
 
   const graph = { ...proposed.draft!, name:'人工修改', nodes:proposed.draft!.nodes.map(node =>
@@ -89,6 +89,14 @@ test('persists clarification, both confirmations and a hand-edited version befor
   const run = await api(workflow+'/runs?preflight='+preflight.versionId,'POST',undefined,201);
   await runStatus(run.id,'done');
   expect(app.store.run(run.id).workflow_version_id).toBe(first.versionId);
+  const next: Session = await api(url,'POST',{versionId:first.versionId},201);
+  expect(next.previousSessionId).toBe(first.session.id);
+  const followup = await say(url,next,'iteration','沿用刚才的运行结果继续调整');
+  expect(followup.baseVersionId).toBe(first.versionId);
+  await accept(url,followup,'outline-next');
+  const nextDraft = await finished(url,'outline-next');
+  expect(nextDraft.draft?.nodes.find(node => node.id === 'worker')).toMatchObject({x:87,y:35});
+  expect((await api(workflow)).versionId).toBe(first.versionId);
 },12000);
 
 test('rejects cross-stage patches, caps successful clarification at two and supports skipping', async () => {
@@ -123,7 +131,7 @@ test.each([
   expect(failed.turns.at(-1)).toMatchObject({repairCount:1,error:expect.stringContaining(reason)});
   expect(failed.draft).toBeNull();
   expect(counts()).toEqual([1,0,0]);
-  await api(workflow+'/runs','POST',undefined,409);
+  await api(workflow+'/runs','POST',undefined,422);
 });
 
 test.each(['repair-json','repair-policy'])('repairs invalid output once and rechecks policy at every boundary (%s)', async requestKey => {
@@ -243,3 +251,20 @@ test('discards a stale job and preserves manual draft edits, including across re
   await api(url+'/confirm-structure','POST',structure(restored));
   expect(counts()).toEqual([2,0,0]);
 },12000);
+
+test('runs the current saved version while a separate draft is awaiting structure confirmation', async () => {
+  const { workflow, url, session, versionId } = await begin(true);
+  const stated = await say(url,session,'restate','只读调查');
+  await accept(url,stated,'outline');
+  const draft = await finished(url,'outline');
+  expect(draft.confirmedVersionId).toBeNull();
+  await api(workflow+'/runs?version='+draft.id,'POST',undefined,409);
+  const preflight = await api(workflow+'/preflight','POST');
+  expect(preflight).toMatchObject({versionId,versionNumber:1,pendingDraft:true,blocked:false});
+  const run = await api(workflow+'/runs?preflight='+versionId,'POST',undefined,201);
+  expect(run).toMatchObject({versionId,versionNumber:1,usingCommittedVersion:true});
+  const completed = await runStatus(run.id,'done');
+  expect(completed.nodeProgress).toEqual(expect.arrayContaining([expect.objectContaining({id:'worker',status:'done'})]));
+  expect((await api(url)).draft).toEqual(draft.draft);
+  expect(counts()).toEqual([1,1,1]);
+});

@@ -1,12 +1,10 @@
-import { runInNewContext } from 'node:vm';
-import * as core from '@weave/core';
 import { once } from 'node:events';
 import { readFile, stat, writeFile } from 'node:fs/promises';
 import { request } from 'node:http';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { expect, test, vi } from 'vitest';
-import { prepare, schema } from '@weave/core';
+import { assertPlanPermissions, prepare, schema } from '@weave/core';
 import type { AgentNode, Graph, Node } from '@weave/core';
 import { startServer } from '../src/server.js';
 import { app, directory, messages, api, event, start, end, link, agent, graph, linear, tool, channel, launch, runStatus, replaceApp } from './server-fixture.js';
@@ -319,33 +317,24 @@ test('includes a delegate context summary only in the parent continuation',async
 },14000);
 
 
-test('compiles a fixed discussion and channels patch returned through the fake planner CLI',async()=>{
+test('blocks requesting or returning patches through the legacy planner',async()=>{
   const id=randomUUID();
-  await api('plans','POST',{id,cli:'codex',task:'Create discussion',inputs:{request:'[planner-discussion]'},
-    fields:[{name:'reply',type:'string'},{name:'change',type:'object'}],round:1},202);
-  const plan=await vi.waitFor(async()=>{
-    const job=await api('jobs/'+id);
-    expect(job.status).toBe('done');
-    return job;
+  const payload={id,cli:'codex',task:'Create discussion',inputs:{request:'[planner-discussion]'},round:1};
+  await api('plans','POST',{...payload,fields:[{name:'change',type:'object'}]},422);
+  await api('jobs/'+id,'GET',undefined,404);
+  await api('plans','POST',{...payload,fields:[{name:'reply',type:'string'}]},202);
+  const job=await vi.waitFor(async()=>{
+    const result=await api('jobs/'+id);
+    expect(result.status).toBe('failed');
+    return result;
   });
-  const parser=await readFile(new URL('../../../apps/web/planner-graph.js',import.meta.url),'utf8');
-  const compile=runInNewContext(parser+';compilePlan',{
-    WeaveCore:core,webState:{status:{gitWorkspace:true}},enabledCliIds:()=>['codex'],providerProfiles:[],arrange:()=>{},
-  }) as (base:Graph,patch:unknown)=>Graph;
-  const patch=plan.output.change;
-  const base=linear('Initial',agent('first','codex'));
-  const design=compile(base,patch);
-  expect(design.channels).toHaveLength(1);
-  expect(design.nodes.find(node=>node.id==='talk')).toMatchObject({participants:['a','b']});
-  const writable=structuredClone(patch);
-  writable.nodes.find((node:{id:string})=>node.id==='a').permission='workspace-write';
-  expect(compile(base,writable).nodes.find(node=>node.id==='a')).toMatchObject({workspace:'worktree'});
-  const invalid=structuredClone(patch);
-  invalid.nodes.find((node:{id:string})=>node.id==='a').providerProfile='unknown';
-  expect(()=>compile(base,invalid)).toThrow('提供方配置不存在');
-  const run=await launch(design);
-  await runStatus(run.id,'done');
-},14000);
+  expect(job.output).toBeUndefined();
+  expect(job.error).toContain('禁止返回工作流补丁');
+  expect(()=>assertPlanPermissions(linear('Draft',agent('writer','codex',{permission:'workspace-write'})),
+    {enabledClis:['codex'],gitWorkspace:false,providerProfiles:[]})).toThrow('超出已确认的意图');
+  for(const table of ['workflow_versions','runs','dispatches'])
+    expect(app.store.db.prepare('SELECT count(*) AS n FROM '+table).get()?.n).toBe(0);
+});
 
 test('discussion waits for a persistent participant session used by another Run',async()=>{
   const design=debate([agent('one','codex',{sessionPolicy:'persistent',prompt:'[node=one] [delay=900]'}),agent('two','claude')]);

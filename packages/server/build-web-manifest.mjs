@@ -8,7 +8,7 @@ const assets = [
   'agent-connections.js', 'agent-editor.js', 'agents.js', 'blueprints.js', 'cli-design.js',
   'cli-workspace.js', 'contracts.js', 'editor.js', 'expressions.js', 'field-map-canvas.js',
   'field-map-editor.js', 'field-map.js', 'field-search.js', 'guided-editor.js', 'handoff.js',
-  'history.js', 'icons.js', 'planner-chat.js', 'planner-graph.js', 'protocol.js',
+  'history.js', 'icons.js', 'planner-cards.js', 'planner-chat.js', 'protocol.js',
   'providers.js', 'run.js', 'scheduler.js', 'sessions.js', 'workspace.js',
   'cli-workspace.css', 'environment.css', 'field-map.css', 'history.css', 'planner.css',
   'protocol.css', 'sessions.css', 'studio.css', 'theme.css',

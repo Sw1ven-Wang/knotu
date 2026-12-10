@@ -39,7 +39,8 @@ view.addEventListener('focusin',event=>{
 });
 let fittedView=null;
 function canvasBounds(){
- const boxes=new Map(graph.nodes.map(n=>[n.id,canvasBox(n)])),rects=[...boxes.values()];
+ const omitted=canvasDraft?(planningSession?.removed?.nodes||[]).filter(node=>!find(node.id)):[];
+ const boxes=new Map([...graph.nodes,...omitted].map(n=>[n.id,canvasBox({...n,x:n.x||0,y:n.y||0})])),rects=[...boxes.values()];
  let lo=Math.min(...rects.map(r=>r.x)),hi=Math.max(...rects.map(r=>r.x+r.width));
  const top=Math.min(...rects.map(r=>r.y));
  let bt=Math.max(...rects.map(r=>r.y+r.height));
@@ -75,7 +76,7 @@ function draw(){
  nodes.innerHTML=graph.nodes.map(n=>{
    const terminal=['start','end'].includes(n.type),meta=appearance(n);
    const box=boxes.get(n.id),name=esc(n.name);
-   const classes=['node',terminal?'terminal':!isTaskNode(n)?'mini':'',waiting.has(n.id)?'nodeWaiting':active.has(n.id)?'active':badgesDone.has(n.id)?'done':''].join(' ');
+   const classes=['node',planningMark('nodes',n.id),terminal?'terminal':!isTaskNode(n)?'mini':'',waiting.has(n.id)?'nodeWaiting':active.has(n.id)?'active':badgesDone.has(n.id)?'done':''].join(' ');
    return '<div role="button" tabindex="0" aria-label="'+name+'" class="'+classes+'" data-id="'+esc(n.id)+'" style="left:'+box.x+'px;top:'+box.y+'px;width:'+box.width+'px;height:'+box.height+'px"><div class=nodehead>'+roleBadge(meta)+'<b dir="auto" title="'+name+'">'+name+'</b></div><div class=meta>'+esc(nodeSub(n))+'</div>'+(n.type==='start'?'':'<i class=port></i>')+(n.type==='end'?'':'<i class="port out"></i>')+
     (isTaskNode(n)?'<i class="port out channelPort" title="拖出 Agent 通道"></i>':'')+'</div>'
  }).join('')
@@ -97,18 +98,20 @@ function draw(){
    path='M '+sourceX+' '+sourceY+' H '+(targetX-sign*radius)+' Q '+targetX+' '+sourceY+' '+targetX+' '+(sourceY+down*radius)+' V '+targetY
    labelX=targetX;labelY=(sourceY+targetY)/2
  }
- const returning=a.type==='loop'||b.type==='loop';
- wires.insertAdjacentHTML('beforeend','<path class="wire'+(returning?' returnWire':'')+'" d="'+path+'" fill="none"/><path class=hit data-edge="'+esc(e.id)+'" d="'+path+'" fill="none" stroke="transparent" stroke-width="16"/>')
- tags.insertAdjacentHTML('beforeend','<button class="tag '+(returning?'loop':'')+'" data-edge="'+esc(e.id)+'" style="height:auto;left:' +labelX+'px;top:'+labelY+'px">'+esc(friendlyRule(e))+'</button>')}
+ const returning=a.type==='loop'||b.type==='loop',mark=planningMark('edges',e.id);
+ wires.insertAdjacentHTML('beforeend','<path class="wire '+mark+(returning?' returnWire':'')+'" d="'+path+'" fill="none"/><path class=hit data-edge="'+esc(e.id)+'" d="'+path+'" fill="none" stroke="transparent" stroke-width="16"/>')
+ tags.insertAdjacentHTML('beforeend','<button class="tag '+mark+' '+(returning?'loop':'')+'" data-edge="'+esc(e.id)+'" style="height:auto;left:' +labelX+'px;top:'+labelY+'px">'+esc(friendlyRule(e))+'</button>')}
  for(const channel of graph.channels||[]){
   const a=boxes.get(channel.from),b=boxes.get(channel.to);
   if(!a||!b)continue;
   const x=a.x+a.width,y=a.y+a.height*.78,X=b.x,Y=b.y+b.height*.78;
   const path='M '+x+' '+y+' C '+(x+70)+' '+(y+25)+' '+(X-70)+' '+(Y+25)+' '+X+' '+Y;
-  wires.insertAdjacentHTML('beforeend','<path class="channelWire" d="'+path+'" fill="none"/>');
-  tags.insertAdjacentHTML('beforeend','<button class="tag channelTag" data-channel="'+esc(channel.id)+'" style="left:'+
+  const mark=planningMark('channels',channel.id);
+  wires.insertAdjacentHTML('beforeend','<path class="channelWire '+mark+'" d="'+path+'" fill="none"/>');
+  tags.insertAdjacentHTML('beforeend','<button class="tag channelTag '+mark+'" data-channel="'+esc(channel.id)+'" style="left:'+
    ((x+X)/2)+'px;top:'+((y+Y)/2+18)+'px">'+(channel.kinds.map(k=>k==='delegate'?'委托':'消息').join(' / '))+'</button>');
  }
+ paintRemovedPlanningNodes();
  for(const discussion of graph.nodes.filter(node=>node.type==='discussion')){
   const a=boxes.get(discussion.id);
   for(const id of [...discussion.participants,discussion.moderator]){

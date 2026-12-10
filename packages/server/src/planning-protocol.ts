@@ -121,9 +121,9 @@ export function acceptIntent(current: Restatement, overrides: unknown, approval:
   return { restatement: updated, authorization };
 }
 
-export function assertPlanBounds(graph: Graph, intent: Intent) {
-  if (!graph.goal.trim() || !graph.nodes.some(node => node.type === 'agent') ||
-      graph.nodes.some(node => node.type === 'agent' && !node.prompt.trim()))
+export function assertPlanBounds(graph: Graph, intent: Intent, runnable = true) {
+  if (runnable && (!graph.goal.trim() || !graph.nodes.some(node => node.type === 'agent') ||
+      graph.nodes.some(node => node.type === 'agent' && !node.prompt.trim())))
     throw new HttpError(422,'草稿需要任务目标和具有独立任务的 Agent。');
   const bounds = intent.restatement.bounds;
   if (!graph.limit || graph.limit > bounds.limit ||

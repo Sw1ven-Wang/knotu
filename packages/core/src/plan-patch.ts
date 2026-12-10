@@ -33,8 +33,8 @@ export function assertPlanPermissions(graph: Graph, env: CompilePlanEnv) {
     if (node.providerProfile && !env.providerProfiles.some(profile => profile.id === node.providerProfile && profile.kind === providerKind))
       throw Error(node.name+'：提供方配置不存在或与节点 CLI 不匹配。');
     if (node.workspace === 'worktree' && !env.gitWorkspace) throw Error(node.name+'：隔离工作区需要有提交的 Git 仓库。');
-    if (!env.authorization || permission === 'read-only') continue;
-    const { scope, roles } = env.authorization;
+    if (permission === 'read-only') continue;
+    const { scope, roles } = env.authorization ?? { scope: 'read-only', roles: [] };
     const role = roles.find(item => item.id === node.id);
     if (scope === 'read-only' || !role || role.cli !== node.cli ||
       (role.permission !== permission && role.permission !== 'workspace-write') ||
@@ -135,7 +135,7 @@ function changeNode(flow: Graph, patch: Record<string, unknown>, env: CompilePla
         id: nodeId, type: 'agent', x: 0, y: 0, delivery: 'single',
         name: text(patch.name, '步骤名称', 100), cli: choice(patch.cli, env.enabledClis, '执行工具'),
         prompt: text(patch.prompt, '本步任务', 24000),
-        ...(env.authorization ? { permission: 'read-only' } : {}),
+        permission: 'read-only',
       };
     } else node = controlNode(kind, nodeId);
     flow.nodes.push(node);
@@ -234,9 +234,9 @@ function changeEdge(flow: Graph, patch: Record<string, unknown>) {
   });
 }
 
-export function validatePlan(graph: Graph, original: Graph | undefined, env: CompilePlanEnv) {
+export function validatePlan(graph: Graph, original: Graph | undefined, env: CompilePlanEnv, connected = true) {
   if (graph.nodes.length > 180 || graph.edges.length > 550 || (graph.channels?.length ?? 0) > 550) throw Error('画布超过可处理的元素数量');
-  const issues = validateGraph(graph);
+  const issues = validateGraph(graph,{connected});
   if (issues.length) throw Error(issues.slice(0,4).map(issue => issue.message).join('。'));
   const byId = new Map(graph.nodes.map(node => [node.id, node]));
   const pairs = new Set<string>();
@@ -309,6 +309,15 @@ export function compilePlan(base: Graph, change: unknown, env: CompilePlanEnv): 
       new Set(edges.map(edge => { const { from, to } = edgeReference(edge); return from+'>'+to; })).size !== edges.length)
     throw Error('一次修改中出现重复节点或连线');
   nodes.forEach(node => changeNode(next,node,env));
+  if (reset) {
+    const positions = new Map(base.nodes.map(node => [node.id,node]));
+    for (const node of next.nodes) {
+      const previous = positions.get(node.id);
+      if (previous?.type !== node.type) continue;
+      if (previous.x !== undefined) node.x = previous.x;
+      if (previous.y !== undefined) node.y = previous.y;
+    }
+  }
   edges.forEach(edge => changeEdge(next,edge));
   const removedChannels = new Set(list(patch.removeChannels ?? [],'移除通道',550).map(id));
   next.channels = next.channels.filter(channel => !removedChannels.has(channel.id));

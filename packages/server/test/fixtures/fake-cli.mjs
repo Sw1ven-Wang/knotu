@@ -123,11 +123,34 @@ if(planning&&inputs.protocol===1){
  const { allowed }=inputs.stagePolicy, key=inputs.turn.requestKey;
  const role={id:'worker',name:'分析',cli:'codex',permission:'read-only',responsibility:'交付调查结果'};
  const restatement={goal:'调查工作区',deliverable:'调查报告',acceptance:'附证据',scope:'read-only',roles:[role],bounds:{limit:40}};
+ const uiRequest='帮我梳理工作区的交付流程';
+ const browserExample=inputs.request===uiRequest||inputs.history.some(turn=>turn.text===uiRequest);
+ if(key==='iteration'&&(inputs.latest_run_digest?.status!=='done'||!inputs.latest_run_digest.nodes.some(node=>node.id==='worker'&&node.status==='done')))
+  throw Error('missing latest completed run digest');
  if(key.startsWith('write-intent')){
   role.permission='workspace-write';
   restatement.scope='current-branch';
  }
- if(allowed.includes('plan')){
+ if(browserExample&&allowed.includes('plan')){
+  const accepted=inputs.intent.restatement.roles[0];
+  data.stage='plan';
+  data.walkthrough='开始接收目标，交付检查核对工作区并写明证据，最后交付检查报告。';
+  data.change={reset:true,name:'交付流程检查',goal:restatement.goal,limit:40,nodes:[
+   {id:'start',type:'start'},{id:'worker',type:'agent',name:'交付检查',cli:accepted.cli,permission:accepted.permission,
+    prompt:'[node=worker] [delay=2000]',inputs:[],fields:[{name:'result',type:'string'}]},
+   {id:'end',type:'end',name:'交付报告'},
+  ],edges:[{from:'start',to:'worker'},{from:'worker',to:'end'}]};
+ }else if(browserExample&&inputs.request===uiRequest&&allowed.includes('clarify')){
+  data.stage='clarify';
+  data.questions=[{category:'access',text:'本次流程是否允许修改文件？',options:['只读检查并给报告','修改交付文件并复核']}];
+ }else if(browserExample){
+  const writable=inputs.request?.includes('修改交付文件');
+  data.stage='restate';
+  data.restatement={...restatement,goal:'梳理工作区的交付步骤，交付可复核的检查报告。',
+   deliverable:'交付检查报告',acceptance:'列出交付步骤与证据，标明仍需人工确认的问题。',
+   scope:writable?'current-branch':'read-only',assumptions:['检查范围为当前本机工作区。'],
+   roles:[{...role,name:'交付检查',permission:writable?'workspace-write':'read-only',responsibility:'逐项核对交付步骤并整理证据。'}]};
+ }else if(allowed.includes('plan')){
   if(!inputs.intent)throw Error('plan lacks accepted intent');
   const worker={id:'worker',type:'agent',name:'分析',cli:'codex',prompt:'[node=worker]',inputs:[],fields:[{name:'result',type:'string'}]};
   if(key.startsWith('reject-full')||(key.startsWith('repair-policy')&&!inputs.repair))worker.permission='full';
