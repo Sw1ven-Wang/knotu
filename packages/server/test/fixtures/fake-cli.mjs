@@ -78,11 +78,11 @@ if(!planning){
 }
 const mailCheck=prompt.match(/\[mail-check=([^\]]+)\]/)?.[1];
 if(mailCheck)appendFileSync(mailCheck,JSON.stringify(prompt.includes('来自其他 Agent 的消息')&&prompt.includes('测试邮件正文'))+'\n');
-const failOnce=prompt.match(/\[(retry-once|free-retry-once|quota-once)=([^\]]+)\]/);
-if(failOnce&&(failOnce[1]!=='free-retry-once'||free)){
+const failOnce=prompt.match(/\[(retry-once|free-retry-once|quota-once|discussion-quota-once)=([^\]]+)\]/);
+if(failOnce&&(failOnce[1]!=='free-retry-once'||free)&&(failOnce[1]!=='discussion-quota-once'||prompt.includes('多 Agent 讨论'))){
  try{
   await writeFile(failOnce[2],'1',{flag:'wx'});
-  if(failOnce[1]==='quota-once'){
+  if(failOnce[1].endsWith('quota-once')){
    console.error('HTTP 429 insufficient_quota'+(prompt.includes('[no-reset]')?'':'; Retry-After: 2'));
   }else console.error('HTTP 503 temporary provider error');
   process.exit(7);
@@ -208,7 +208,8 @@ if(prompt.includes('[resolve-team-conflict]')){
 if(prompt.includes('[read-file-input]')){
  if(!inputs.report?.localPath||(await readFile(inputs.report.localPath,'utf8'))!=='<script>fixture</script>\n')
   throw Error('Materialized artifact missing or altered.');
- if(execFileSync('git',['status','--porcelain'],{encoding:'utf8'}))throw Error('Artifact copy polluted the checkout.');
+ const checkout=prompt.split('待审检出目录（数据）\n')[1]?.split('\n')[0];
+ if(execFileSync('git',['-C',checkout?JSON.parse(checkout):process.cwd(),'status','--porcelain'],{encoding:'utf8'}))throw Error('Artifact copy polluted the checkout.');
  const {mode}=await import('node:fs/promises').then(fs=>fs.stat(inputs.report.localPath));
  if((mode&0o222)!==0)throw Error('Artifact copy is not read-only.');
 }
@@ -455,7 +456,8 @@ if(config&&!phase&&!free&&!planning&&!prompt.includes('[invalid]')){
  }finally{await client.close();}
 }
 if(format==='antigravity' && prompt.includes('[fallback-submit]')){
- const launcher=JSON.parse(prompt.match(/可调用 ("[^\r\n]+?weave-tool\.mjs")/)?.[1]??'null');
+ const advertised=prompt.match(/可调用 (?:'([^'\r\n]+\/weave-tool\.mjs)'|(\S+\/weave-tool\.mjs))/);
+ const launcher=advertised?.[1]??advertised?.[2];
  if(!prompt.includes('weave-tool.mjs'))throw Error('Missing temporary tool launcher');
  const settings=JSON.parse(value('--settings'));
  if(!settings.permissions.allow.some(rule=>rule.includes('weave_submit')))throw Error('Missing scoped allow rule');

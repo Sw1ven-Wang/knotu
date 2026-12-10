@@ -267,7 +267,7 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
         temp = await mkdtemp(join(tmpdir(), 'weave-step-'));
         const output = join(temp, 'last-message'), planning = options.planning ?? false;
         const neutral=planning||options.trustedReview&&id!=='claude';
-        const cwd=neutral?join(temp,'read-only'):options.cwd;
+        const cwd=neutral?join(temp,planning?'planning':'read-only'):options.cwd;
         if(neutral)await mkdir(cwd);
         signal.throwIfAborted();
         const secret = options.profile?.secret;

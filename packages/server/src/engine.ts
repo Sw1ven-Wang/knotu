@@ -1261,6 +1261,8 @@ export class Engine {
     for(let attempt=0;;attempt++){
       try{return await this.execute(cli,body,signal,options);}
       catch(error){
+        if(error instanceof TurnFailure&&error.kind==='quota_exhausted'&&!error.afterSideEffects&&dispatch?.session_id&&!before)
+          this.sessions.updateCliId(dispatch.session_id,null);
         if(!(error instanceof TurnFailure)||error.kind!=='rate_limit'||error.afterSideEffects||attempt>=this.retry.rateRetries||
           signal.aborted||dispatch&&(this.channels.pending(dispatch.id)||this.store.dispatch(dispatch.id)?.process_clean===0))throw error;
         const wait=retryDelay(this.retry.retryDelayMs,attempt,waited);
@@ -1348,7 +1350,7 @@ export class Engine {
       throw Error('无法确认宿主 Git 仓库的只读挂载边界。');
     if(node?.permission==='read-only'&&!readOnlyRoots.length)readOnlyRoots.push(this.workspace);
     const bubblewrap=(node||body.planning)&&probeBwrap();
-    const claudeShell=cli==='claude'&&(node?.permission??'workspace-write')==='workspace-write';
+    const claudeShell=cli==='claude'&&!body.planning&&(node?.permission??'workspace-write')==='workspace-write';
     const outer=bubblewrap&&bubblewrap.outer;
     const nestedUnavailable=Boolean(outer&&claudeShell&&bubblewrap&&!bubblewrap.nested);
     const mountState=Boolean(outer&&node?.permission!=='full'&&(body.planning||member||this.staticIsolation)&&!nestedUnavailable);

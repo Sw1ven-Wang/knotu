@@ -183,3 +183,20 @@ test('a suggested writable team needs affirmative approval and generates an inde
   expect(draft.nodes.at(-1).deliver).toBe('supervisor.artifact');
   expect(versions(saved.id)).toBe(1);
 },18000);
+
+test.each([false,true])('resumes the dynamic team without replacing its logical work (discussion %s)',async discussion=>{
+  await app.close();
+  await start();
+  const quota=join(fixtureRoot,'team-quota');
+  const {run}=await launch([
+    spawn('one',discussion?'':'[quota-once='+quota+']'),
+    ...(discussion?[spawn('two','[discussion-quota-once='+quota+']'),convene(['one','two'],1)]:[]),
+  ]);
+  const paused=await runStatus(run.id,'paused');
+  expect(paused.autoResumeAt).toBeGreaterThan(Date.now());
+  expect(paused.waiting).toEqual(['lead']);
+  const final=await runStatus(run.id,'done');
+  expect(app.store.dispatches(run.id).filter(row=>row.turn_kind==='workflow')).toHaveLength(1);
+  if(discussion)expect(final.meetings[0].state.transcript.map((entry:{node:string})=>entry.node)).toHaveLength(2);
+  else expect(app.store.db.prepare('SELECT status FROM delegations WHERE run_id=?').all(run.id)).toEqual([{status:'done'}]);
+},17000);

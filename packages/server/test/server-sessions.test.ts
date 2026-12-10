@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { expect, test, vi } from 'vitest';
 import { prepare } from '@weave/core';
 import type { AgentNode } from '@weave/core';
-import { app, directory, fixtureRoot, messages, api, connect, event, start, end, link, agent, graph, linear } from './server-fixture.js';
+import { app, directory, fixtureRoot, messages, api, connect, event, start, end, link, agent, graph, linear, launch, runStatus } from './server-fixture.js';
 
 test.each([['fresh',3],['run',1],['persistent',1]] as const)('streaming uses %s session policy', async (sessionPolicy,count) => {
   await connect();

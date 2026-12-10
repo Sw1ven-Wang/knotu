@@ -19,7 +19,7 @@ const reviewer=agent('judge','claude',{permission:'read-only',prompt:'[node=judg
 function artifactGraph(conflicting=false){
   const writer=(id:string,cli:Cli,file:string)=>agent(id,cli,{workspace:'worktree',prompt:'[node='+id+'] [write='+file+':'+id+']',fields:[artifactField]});
   const a=writer('a','codex',conflicting?'common.txt':'a.txt'), b=writer('b','antigravity',conflicting?'common.txt':'b.txt');
-  return graph('Artifact pipeline',[start,a,b,{id:'join',name:'join',type:'join',mergeArtifacts:true},reviewer,
+  return graph('Artifact pipeline',[start,a,b,{id:'join',name:'join',type:'join',mergeArtifacts:true},{...reviewer},
     {...end,type:'end',deliver:'join.artifact'}],
     [link('start','a'),link('start','b'),link('a','join'),link('b','join'),link('join','judge'),link('judge','end')]);
 }

@@ -1,4 +1,5 @@
-import { access, readFile, writeFile } from 'node:fs/promises';
+import { access, readFile, symlink, writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { expect, test, vi } from 'vitest';
 import { dynamicTeamGraph } from '@weave/core';
@@ -130,7 +131,7 @@ test.skipIf(!memberIsolationCommand())('a confirmed result-branch plan rejects s
     requestKey:'dynamic-suggestion-m12',text:'修改代码并用动态团队验收'},202);
   const restated=await vi.waitFor(async()=>{
     const value=await api(path);
-    expect(value.stage).toBe('awaiting_intent');
+    expect(value.stage,JSON.stringify(value.turns.at(-1))).toBe('awaiting_intent');
     return value;
   },{timeout:8000});
   const intent=(await api(path+'/confirm-intent','POST',{sessionId:restated.id,expectedRevision:restated.revision,
@@ -272,3 +273,13 @@ test.skipIf(!memberIsolationCommand())('reviews the exact SHA with acceptance, t
   expect(app.store.db.prepare('SELECT sha,approved FROM artifact_reviews WHERE run_id=? ORDER BY revision').all(run.id))
     .toEqual([{sha:first.sha,approved:0},{sha:second.sha,approved:1}]);
 },22000);
+
+test.skipIf(process.platform!=='linux')('blocks dynamic writers when a static workflow could use sandbox fallback',async()=>{
+  await initArtifactRepo();
+  const native=execFileSync('/bin/sh',['-c','command -v git'],{encoding:'utf8'}).trim();
+  await symlink(native,join(fixtureRoot,'git'));
+  vi.stubEnv('PATH',fixtureRoot);
+  const saved=await save(design(''));
+  const failure=await api('workflows/'+saved.id+'/runs','POST',undefined,422);
+  expect(failure.error).toContain('Bubblewrap');
+},12000);
