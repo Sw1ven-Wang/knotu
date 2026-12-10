@@ -48,6 +48,16 @@ export function removeLegacyWorkspaceToken(database:string) {
 }
 
 export class Store {
+  retentionDays(configured?:number) {
+    if(configured!==undefined&&(!Number.isSafeInteger(configured)||configured<0||configured>365))
+      throw Error('隔离工作区保留天数必须是 0–365 的整数。');
+    const saved=this.db.prepare("SELECT value FROM workspace_settings WHERE key='worktreeRetentionDays'").get();
+    const persisted=saved===undefined?undefined:Number(saved.value);
+    return {configured,persisted,effective:configured??persisted??7};
+  }
+  saveRetentionDays(days:number){
+    this.db.prepare("INSERT OR REPLACE INTO workspace_settings VALUES('worktreeRetentionDays',?)").run(String(days));
+  }
   databasePaths(){
     const main=this.db.prepare('PRAGMA database_list').all().find(row=>row.name==='main')?.file;
     return typeof main==='string'&&main?['','-wal','-shm','-journal','.token','.owner','.owner.lock'].map(suffix=>main+suffix):[];

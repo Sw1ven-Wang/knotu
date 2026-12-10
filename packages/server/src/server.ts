@@ -106,9 +106,6 @@ export async function startServer(options: ServerOptions) {
   for(const [value,min,max] of [[turnTimeoutSeconds,1,86400],[idleTimeoutSeconds,0,86400],[rateRetries,0,6],[retryDelayMs,1,60000],[quotaProbes,0,12],[quotaDelayMs,1,86400000]])
     if(!Number.isSafeInteger(value)||value<min||value>max)throw Error('回合超时、空闲超时或限流重试上限无效。');
   if (!Number.isSafeInteger(maxCli) || maxCli < 1) throw Error('并发上限必须为正整数。');
-  const worktreeRetentionDays=options.worktreeRetentionDays??7;
-  if(!Number.isSafeInteger(worktreeRetentionDays)||worktreeRetentionDays<0||worktreeRetentionDays>365)
-    throw Error('隔离工作区保留天数必须是 0–365 的整数。');
   const webRoot = await realpath(resolve(options.webRoot ?? defaultWeb));
   const defaultDatabase=databasePath(workspace);
   const staticPaths = [webRoot, join(webRoot, 'vendor'), join(webRoot, 'vendor', 'weave-core.js'), webManifestPath];
@@ -124,6 +121,7 @@ export async function startServer(options: ServerOptions) {
   if(database!==':memory:')prepareDatabase(database);
   const release = lockWorkspace(database);
   let store: Store;
+  let worktreeRetentionDays:number;
   let webAssets: Awaited<ReturnType<typeof loadWebAssets>>;
   try {
     store = new Store(database);
@@ -136,6 +134,8 @@ export async function startServer(options: ServerOptions) {
       }
       webAssets = await loadWebAssets(webRoot);
       removeLegacyWorkspaceToken(database);
+      worktreeRetentionDays=store.retentionDays(options.worktreeRetentionDays).effective;
+      store.saveRetentionDays(worktreeRetentionDays);
     } catch (error) { store.db.close(); throw error; }
   } catch (error) { release(); throw error; }
   const sessions=new Map<string,BrowserSession>();

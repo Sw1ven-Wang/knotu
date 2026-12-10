@@ -461,3 +461,22 @@ test.each(['codex','claude','antigravity'] as const)('isolates candidate project
   expect(app.store.db.prepare('SELECT node,approved,sha FROM artifact_reviews WHERE run_id=?').all(run.id))
     .toEqual([{node:'judge',approved:1,sha:finished.release.sha}]);
 },16000);
+
+test('offline GC honors the persisted retention window over a shorter CLI override',async()=>{
+  await app.close();
+  replaceApp(await startServer({workspace:directory,port:0,worktreeRetentionDays:30}));
+  const run=await launch(linear('离线保留',agent('file','codex',{fields:[artifactField],prompt:'[write=note.txt:retained] [file-artifact]'})));
+  const done=await runStatus(run.id,'done');
+  expect(done.files).toHaveLength(1);
+  const when=new Date(Date.now()-8*86400000).toISOString();
+  app.store.db.prepare('UPDATE dispatches SET ended_at=? WHERE run_id=?').run(when,run.id);
+  const blob=join(app.engine.artifacts.blobsRoot,done.files[0].sha);
+  await app.close();
+  const cli=new URL('../bin/weave.mjs',import.meta.url).pathname;
+  const collect=(options:string[])=>JSON.parse(execFileSync(process.execPath,[cli,'gc','--workspace',directory,...options],{encoding:'utf8',stdio:['ignore','pipe','pipe']}));
+  expect(collect([]).removedBlobs).toEqual([]);
+  expect(collect(['--worktree-retention-days','7']).removedBlobs).toEqual([]);
+  await access(blob);
+  replaceApp(await startServer({workspace:directory,port:0}));
+  expect(app.engine.worktrees.retentionDays).toBe(30);
+},12000);

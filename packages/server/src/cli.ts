@@ -20,7 +20,7 @@ async function main() {
     return;
   }
   if(command==='gc'){
-    const {values}=parseArgs({args,options:{workspace:{type:'string'},workflow:{type:'string'},'include-results':{type:'boolean',default:false}}});
+    const {values}=parseArgs({args,options:{workspace:{type:'string'},workflow:{type:'string'},'include-results':{type:'boolean',default:false},'worktree-retention-days':{type:'string'}}});
     if(!values.workspace)throw Error('请通过 --workspace 指定项目目录。');
     const workspace=await realpath(values.workspace);
     const {databasePath,lockWorkspace,Store}=await import('./store.js');
@@ -28,19 +28,27 @@ async function main() {
     const db=databasePath(workspace), unlock=lockWorkspace(db);
     try {
       const store=new Store(db);
-      try{console.log(JSON.stringify(await collectHistory(store,workspace,values.workflow,values['include-results'],{blobsRoot:db+'.work/blobs'}),null,2));}
+      try{
+        const days=values['worktree-retention-days'];
+        const {configured,persisted,effective}=store.retentionDays(days===undefined?undefined:Number(days));
+        const retentionDays=Math.max(effective,persisted??effective);
+        if(configured!==undefined&&persisted!==undefined&&configured!==persisted)
+          console.warn('离线保留期与工作区设置不同，使用较长的 '+retentionDays+' 天。');
+        console.log(JSON.stringify(await collectHistory(store,workspace,values.workflow,values['include-results'],
+          {blobsRoot:db+'.work/blobs',retentionDays}),null,2));
+      }
       finally{store.db.close();}
     }finally{unlock();}
     return;
   }
-  if (command !== 'start') throw Error('用法：weave start --workspace <目录> [--port 4777] [--max-cli 2]，或 weave gc --workspace <目录> [--workflow ID] [--include-results]');
+  if (command !== 'start') throw Error('用法：weave start --workspace <目录> [--port 4777] [--max-cli 2]，或 weave gc --workspace <目录> [--workflow ID] [--include-results] [--worktree-retention-days 天数]');
   const { values } = parseArgs({ args, options: {
     workspace: { type: 'string' }, port: { type: 'string', default: '4777' }, 'max-cli': { type: 'string', default: '2' },
     'turn-timeout':{type:'string',default:'1800'},'idle-timeout':{type:'string',default:'300'},
     'rate-retries':{type:'string',default:'2'},
     'quota-probes':{type:'string',default:'4'},
     'quota-delay-seconds':{type:'string',default:'60'},
-    'worktree-retention-days':{type:'string',default:'7'},
+    'worktree-retention-days':{type:'string'},
   } });
   const port = Number(values.port), maxCli = Number(values['max-cli']);
   if (!values.workspace) throw Error('请通过 --workspace 指定项目目录。');
@@ -48,7 +56,7 @@ async function main() {
   const server = await startServer({ workspace: values.workspace, port, maxCli,turnTimeoutSeconds:Number(values['turn-timeout']),
     idleTimeoutSeconds:Number(values['idle-timeout']),rateRetries:Number(values['rate-retries']),
     quotaProbes:Number(values['quota-probes']),quotaDelayMs:Number(values['quota-delay-seconds'])*1000,
-    worktreeRetentionDays:Number(values['worktree-retention-days']) });
+    worktreeRetentionDays:values['worktree-retention-days']===undefined?undefined:Number(values['worktree-retention-days']) });
   console.log(server.bootstrapUrl);
   const stopReading=watchBootstrapTerminal(process.stdin,console.log,server.issueBootstrapUrl);
   let shuttingDown = false;
