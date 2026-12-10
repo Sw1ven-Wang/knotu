@@ -82,13 +82,18 @@ Agent 节点（原 `type:'cli'`）新增：
 
 ## 4. 执行模型
 
-### M13.4 编排、执行与 CLI 接入边界
+### M13.4 编排与执行边界
 
-`Engine` 组装运行服务并推进调度。运行恢复、回合执行、团队与讨论、通道、产物发布和编排队列分别由 `engine/` 下的模块负责。所有回合共用一套并发槽位和取消状态；共享工作区写锁、异步控制节点栅栏保留原有作用域。团队活跃时长租约在 CLI 退出时释放，早于 Git 快照采集。
+`Engine` 组装服务，保留轮转调度、令牌预留、CLI 槽位、共享工作区写锁及异步控制节点栅栏。`engine/` 中的模块按职责处理运行生命周期与结果落库、恢复、诊断、单回合与退避、团队讨论、委托与消息、产物与发布、规划排队、运行视图和存储维护。回合工作区解析及工具分发各有独立模块。所有回合类型共享同一个槽位表和取消状态。团队活跃时长租约在事件流结束后释放，早于 Git 快照采集。
 
-`ExecutionRunner.runTurn` 以异步事件流观察一次原生 CLI 回合，使用请求中的 `AbortSignal` 取消。回合请求描述 CLI、权限、会话、工作区、提示、模型及授权工具，执行端负责本机启动细节。进程身份和清理确认由回合生命周期回调传回，供持久化与恢复使用。`LocalExecutionRunner` 是默认实现。远程实现可接入同一异步边界，并在执行机器上解析工作区和管理进程；当前实现仅在本机运行。
+`packages/server/src/execution-runner.ts` 定义执行机器的接口，`LocalExecutionRunner` 是默认实现。主要回合契约如下。
 
-CLI 注册表聚合各适配器的运行能力和各自协议行为。适配器声明可执行文件和探测方式、权限与沙箱要求、续接、MCP 或命令交付、原生 schema、提供方及用量口径。共用调度、环境检查和安装修复读取这些声明。核心 CLI 目录提供可校验的静态元数据。
+```ts
+runTurn(cli: Cli, turn: RunnerTurn): AsyncIterable<WeaveEvent>
+stopOrphanProcess(identity: ProcessIdentity): Promise<boolean>
+```
+
+`RunnerTurn` 携带提示、权限、会话、提供方、模型、超时、工作区和隔离计划，以及可选的回合工具句柄。取消通过 `AbortSignal` 传播，结束迭代也会触发底层回合清理。标准事件流报告会话、输出、用量和结果；`onProcess`、`onCleanup`、`onPrompt` 和 `onPlanningAnswer` 保留进程登记、清理确认、提示记录和规划原始答复的时序。本机 Runner 负责进程和对端身份校验、私有回合目录、产物文件物化、工具凭据及沙箱启动参数。调度器保留 Git 检出与产物发布策略。未来可通过注入另一个 Runner，在目标机器处理启动与回合事件；本里程碑只实现本机执行。
 
 ### 4.1 调度器（server 端，移植自 v24 scheduler.js / engine.js）
 - 语义与 v24 一致：队列、并行、join（all/any、按轮次和 taskId 配对）、loop 上限、stream 续传、goalReached、全局步数 `limit`。
@@ -102,17 +107,14 @@ CLI 注册表聚合各适配器的运行能力和各自协议行为。适配器�
 
 ### 4.3 CLI 适配器接口
 
-```ts
-interface CliAdapter {
-  id: 'codex' | 'claude' | 'antigravity'
-  detect(): Promise<{installed: boolean; version?: string; path?: string}>
-  capabilities(): {resume: boolean; mcp: boolean; streamJson: boolean; providerOverride: boolean}
-  startTurn(opts: {sessionId?: string; prompt: string; cwd: string; env: Record<string,string>;
-                   mcp: McpLaunchSpec; profile?: ProviderProfile; model?: string; signal: AbortSignal}):
-    AsyncIterable<WeaveEvent>   // 归一化事件；其中一个事件携带 cli_session_id
-  interrupt(): Promise<void>
-}
-```
+核心 `CLI_CATALOG` 派生 `Cli`、`CLI_IDS` 和 `isCli`，用于图、规划和团队白名单验证。服务端 `adapters/index.ts` 的注册表以这些 ID 为键，类型检查会发现缺少运行时适配器的条目。`CliAdapterSpec` 声明以下行为。
+
+- 命令及验证版本、候选安装目录、npm 安装包及入口、非计费登录检查或手动登录提示。
+- 权限和外层隔离要求、CLI 环境、续接参数及终端命令、隔离后仍须可写的会话和缓存目录。
+- MCP 与命令兜底、提供方注入、原生 schema 探测及参数、最终答复和事件解码。各适配器归一化用量，标注累计或单回合计数。
+
+新增 CLI 时，在核心目录登记静态能力，在 `adapters/` 实现该 CLI 的声明与协议，并在服务端注册表登记实例。`runner.ts` 复用进程启动、输出限制、超时、事件管道及兼容回退。当前前端的品牌、引导和常用模板仍使用原有三种 CLI 的配置。
+
 - Codex：`codex exec --json [resume <id>]`，从 JSONL 事件取 thread/session id；MCP 和提供方用 `-c` 覆盖注入（`mcp_servers.weave.*`、`model_provider`、`model_providers.<x>.*`）。不改 `~/.codex/config.toml`。
 - Claude Code：`claude -p --output-format stream-json --verbose [--resume <id> | --session-id <uuid>] --mcp-config <临时json>`；提供方在同一份回合 settings 中通过 `apiKeyHelper` 注入密钥并覆盖端点和模型。
 - Antigravity（`agy`）：支持 stream-json 与 `--conversation` 续接。M4 不改用户或项目的 MCP 配置，使用第 5 节的命令兜底。提供方沿用本机登录。

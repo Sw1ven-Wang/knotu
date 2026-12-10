@@ -13,6 +13,7 @@ export interface CliAdapterSpec {
   label: string;
   verifiedVersion: string;
   npm?: {name:string; entry:string};
+  extraHomeBins?:readonly string[];
   windowsPath?: (localAppData:string)=>string;
   resumeCommand: string;
   mcp: boolean;
@@ -35,7 +36,7 @@ export interface CliAdapterSpec {
     directory:string;
     prepare: (root:string,temp:string)=>Promise<{mounts:string[]; env:NodeJS.ProcessEnv}>;
   };
-  schema: { flag:string; helpArgs:readonly string[]; inline:boolean };
+  schema?: { flag:string; helpArgs:readonly string[]; inline:boolean };
   invocation: (prompt:string,output:string,planning:boolean,sessionId:string|undefined,modelArgs:string[],
     permission:Permission,mcpArgs:string[],trustedReview:boolean)=>{args:string[];input:string};
   providerArgs?: (profile:ProviderConfig,model:string|undefined,secretPath:string|undefined,launch:Launch)=>void;

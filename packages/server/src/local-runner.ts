@@ -17,23 +17,25 @@ import type { TurnFiles } from './turn-files.js';
 type ToolTransport = {path:string;token:string;rule?:string};
 const entry=fileURLToPath(new URL('../bin/weave.mjs',import.meta.url));
 
+export type LocalExecutionRunnerOptions = {
+  workspace:string;
+  worktreeRoot:string;
+  protectedPaths:()=>string[];
+  providerDirectory:string;
+  tools:AgentTools;
+  turnFiles:TurnFiles;
+  artifacts:Artifacts;
+  timeoutOverride?:number;
+  idleTimeoutMs:number;
+  turnTimeoutMs:number;
+};
+
 export class LocalExecutionRunner implements ExecutionRunner {
   private readonly native = new Map<Cli,CliAdapter>();
   private readonly launchers = new WeakMap<TurnIsolation,string>();
   private readonly transports = new WeakMap<TurnToolAccess,ToolTransport>();
 
-  constructor(private readonly options:{
-    workspace:string;
-    worktreeRoot:string;
-    protectedPaths:()=>string[];
-    providerDirectory:string;
-    tools:AgentTools;
-    turnFiles:TurnFiles;
-    artifacts:Artifacts;
-    timeoutOverride?:number;
-    idleTimeoutMs:number;
-    turnTimeoutMs:number;
-  }){
+  constructor(private readonly options:LocalExecutionRunnerOptions){
     const {workspace,timeoutOverride,idleTimeoutMs,turnTimeoutMs}=options;
     for(const cli of Object.keys(adapters) as Cli[])
       this.native.set(cli,makeAdapter(cli,workspace,timeoutOverride,idleTimeoutMs,turnTimeoutMs));
@@ -64,6 +66,7 @@ export class LocalExecutionRunner implements ExecutionRunner {
 
   createTurnDirectory(){return this.options.turnFiles.create();}
   removeTurnDirectory(directory:string){this.options.turnFiles.remove(directory);}
+  sweepTurnDirectories(){this.options.turnFiles.sweep();}
   materializeInputs(runId:string,inputs:Data,directory:string){
     return this.options.artifacts.materialize(runId,inputs,directory);
   }

@@ -1,0 +1,72 @@
+import { eventSummary } from '../event-log.js';
+import { classifyFailure } from '../turn-failure.js';
+import { summarize } from '@weave/core';
+import type { DiscussionState } from '../discussions.js';
+import type { WeaveEvent } from '@weave/core';
+import type { DispatchRow, RunRow } from '../store.js';
+import type { EngineRuntime } from './runtime.js';
+
+export class RunView {
+  constructor(private readonly ctx: Pick<EngineRuntime,
+    | 'artifactFlow' | 'artifacts' | 'meetings' | 'quota' | 'recovery' | 'runGraph' | 'runner'
+    | 'staticIsolation' | 'store' | 'supervisors' | 'usage' | 'waitingShared'
+  >) {}
+
+  private runNodeProgress(row: RunRow, dispatches = this.ctx.store.dispatches(row.id)) {
+    const latest = new Map<string,DispatchRow>();
+    for (const dispatch of dispatches) if(dispatch.turn_kind!=='takeover')latest.set(dispatch.node_key,dispatch);
+    const recorded=this.ctx.store.db.prepare('SELECT last_summary,last_summary_seq FROM dispatches WHERE id=?');
+    const eventFor = this.ctx.store.db.prepare(`SELECT seq,payload_json FROM events WHERE dispatch_id=?
+      AND kind IN ('message','tool_call','command','error') ORDER BY seq DESC LIMIT 1`);
+    return this.ctx.store.version(row.workflow_version_id).nodes.filter(node => node.type === 'agent' || node.type === 'discussion').map(node => {
+      const dispatch = latest.get(node.id);
+      const cached=dispatch&&recorded.get(dispatch.id);
+      const event=dispatch&&cached?.last_summary_seq==null?eventFor.get(dispatch.id):undefined;
+      const summary=cached?.last_summary??(event?eventSummary(JSON.parse(String(event.payload_json)) as WeaveEvent):'');
+      return { id:node.id,name:node.name,status:dispatch?.status,
+        isolationWarning:node.type==='agent'&&node.permission!=='full'?this.ctx.runner.isolationWarning(node.cli,node.permission,this.ctx.staticIsolation):undefined,dispatchId:dispatch?.id,seq:cached?.last_summary_seq??event?.seq??0,
+        summary:summary??'' };
+    });
+  }
+
+  latestPlanningRun(workflowId: string) {
+    const latest = this.ctx.store.listRuns(workflowId)[0];
+    if (!latest) return null;
+    const row = this.ctx.store.run(String(latest.id)), state = this.ctx.store.state(row), released = this.ctx.artifacts.releaseView(row.id);
+    return { runId:row.id,status:row.status,reason:row.reason?.slice(0,300),failedNode:state.failedNode,
+      steps:state.count,reviewApproved:Boolean(released),artifactSha:released?.sha?.slice(0,12),
+      nodes:this.runNodeProgress(row).slice(0,20).map(({id,name,status,summary})=>({id,name,status,summary})) };
+  }
+
+  view(id: string) {
+    const row = this.ctx.store.run(id), state = this.ctx.store.state(row);
+    const dispatches = this.ctx.store.dispatches(id), cleanup = this.ctx.recovery.blockedProcesses(row.workflow_id);
+    return { id, reworkExhausted:this.reworkExhausted(row), reviewRejected:row.status==='done'&&Boolean(row.reason?.startsWith('返工已达到上限')), workflowId: row.workflow_id, versionId: row.workflow_version_id, versionNumber:this.ctx.store.versionNumber(row.workflow_id,row.workflow_version_id), status: row.status,
+      autoResumeAt:row.status==='paused'?this.ctx.quota.view(id):null, quotaPaused:row.status==='paused'&&classifyFailure(row.reason??'')==='quota_exhausted',
+      nodeProgress:this.runNodeProgress(row,dispatches),
+      teams:this.ctx.supervisors.view(id),usage:this.ctx.usage.view({runId:id}),
+      members:this.ctx.supervisors.members(id),
+      meetings:this.ctx.meetings.view(id),
+      revision: row.revision, cleanup, waitingSharedWorkspace: row.status==='running'&&this.ctx.waitingShared.has(id), reason: cleanup[0]?.reason ?? row.reason, failedNode: state.failedNode, count: state.count, goal: state.goal, material: state.material,
+      release:this.ctx.artifacts.releaseView(id), conflict:this.ctx.artifactFlow.conflict(id), files:this.ctx.artifacts.listFiles(id),
+      teamMerge:this.ctx.store.db.prepare(`SELECT json_extract(payload_json,'$.output') AS output FROM orchestration_log
+        WHERE run_id=? AND kind='record' AND json_extract(payload_json,'$.title')='团队产物合并' ORDER BY id DESC LIMIT 1`).get(id)?.output,
+      rejectedReview:this.ctx.store.db.prepare(`SELECT json_extract(payload_json,'$.output') AS output FROM orchestration_log
+        WHERE run_id=? AND kind='record' AND json_extract(payload_json,'$.title')='审核驳回' ORDER BY id DESC LIMIT 1`).get(id)?.output,
+      outputs: state.outputs, missing: summarize(this.ctx.store.version(row.workflow_version_id), state).missing,
+      active: dispatches.filter(dispatch => dispatch.status === 'running' && dispatch.turn_kind !== 'takeover').map(dispatch => dispatch.node_key),
+      waiting: dispatches.filter(dispatch=>dispatch.status==='waiting').map(dispatch=>dispatch.node_key),
+      discussions:this.ctx.store.db.prepare('SELECT id,node_key,status,transcript_json,summary FROM discussions WHERE run_id=? ORDER BY rowid').all(id)
+        .map(item=>({id:item.id,nodeId:item.node_key,status:item.status,state:JSON.parse(String(item.transcript_json)) as DiscussionState})),
+      interrupted: dispatches.filter(dispatch => dispatch.status === 'interrupted' && (dispatch.turn_kind === 'workflow'||dispatch.turn_kind==='discussion'&&!dispatch.team_id)), records: this.ctx.store.logs(id) };
+  }
+
+  reworkExhausted(row:RunRow){
+    if(row.status!=='paused')return false;
+    const state=this.ctx.store.state(row);
+    if(!state.failedNode||!state.failure?.includes('次仍未通过'))return false;
+    const loop=this.ctx.runGraph(row).nodes.find(node=>node.id===state.failedNode);
+    return loop?.type==='loop'&&Boolean(loop.maxReworks)&&state.queue.some(token=>token.id===loop.id&&
+      (token.loopCounts?.[loop.id]??0)>=loop.maxReworks!);
+  }
+}

@@ -1,0 +1,83 @@
+import type { EventLogStore } from '../event-log.js';
+import type { UsageLedger } from '../usage-ledger.js';
+import type { QuotaResume } from '../quota-resume.js';
+import type { CliSettings } from '../cli-settings.js';
+import type { AgentChannels } from '../agent-channels.js';
+import type { Artifacts } from '../artifacts.js';
+import type { Worktrees } from '../worktrees.js';
+import type { AgentNode, Data, Graph } from '@weave/core';
+import type { ExecutionRunner, ProcessIdentity } from '../execution-runner.js';
+import type { Providers } from '../providers.js';
+import type { Sessions } from '../sessions.js';
+import type { Store } from '../store.js';
+import type { DispatchRow, RunRow } from '../store.js';
+import type { Planning } from '../planning.js';
+import type { Supervisor } from '../supervisor.js';
+import type { TeamMeetings } from '../team-meetings.js';
+import type { TurnExecutor } from './turn-executor.js';
+import type { Discussions } from './discussion-coordinator.js';
+import type { Channels } from './channel-coordinator.js';
+import type { RunArtifacts } from './artifact-coordinator.js';
+import type { Recovery } from './recovery.js';
+import type { RunLifecycle } from './run-lifecycle.js';
+import type { RunView } from './run-view.js';
+import type { RunCompletion } from './run-completion.js';
+import type { Maintenance } from './maintenance.js';
+
+export type Publish = (event: Record<string, unknown>) => void;
+export type DispatchResult = { output: Data; contextSummary?: string } | { error: string };
+export type Active = { controller: AbortController; done: Promise<void> };
+
+/** Shared orchestration state and callbacks. Coordinators receive the subset they use. */
+export interface EngineRuntime {
+  readonly active:Map<string,Active>;
+  readonly activeDiscussions:Set<string>;
+  readonly artifactFlow:RunArtifacts;
+  readonly artifacts:Artifacts;
+  readonly assertPermission:(node:AgentNode)=>void;
+  readonly changed:(id:string)=>void;
+  readonly channelFlow:Channels;
+  readonly channels:AgentChannels;
+  readonly clis:CliSettings;
+  readonly closed:boolean;
+  readonly completion:RunCompletion;
+  readonly controlWork:Map<string,Promise<void>>;
+  readonly crashing:boolean;
+  readonly discussionFlow:Discussions;
+  readonly dispatchEvent:(dispatch:DispatchRow,status:DispatchRow['status'])=>void;
+  readonly eventLog:EventLogStore;
+  lastLaunch:'work'|'plan';
+  readonly lifecycle:RunLifecycle;
+  readonly maintenance:Maintenance;
+  readonly managementSecrets:()=>string[];
+  readonly maxCli:number;
+  readonly mayWriteShared:(node:AgentNode,cwd?:string|null)=>boolean;
+  readonly meetings:TeamMeetings;
+  readonly planning:Planning;
+  readonly planningProcesses:Map<number,ProcessIdentity>;
+  readonly providers:Providers;
+  readonly publish:Publish;
+  readonly quota:QuotaResume;
+  readonly recovery:Recovery;
+  readonly retry:{rateRetries:number;retryDelayMs:number};
+  readonly retryWaits:Map<string,number>;
+  readonly runGraph:(row:RunRow)=>Graph;
+  readonly runView:RunView;
+  readonly runner:ExecutionRunner;
+  readonly schedule:()=>void;
+  readonly sessions:Sessions;
+  readonly sharedBusy:()=>boolean;
+  sharedWriter:string|undefined;
+  readonly staticIsolation:boolean;
+  readonly store:Store;
+  readonly supervisors:Supervisor;
+  readonly track:(id:string,operation:(signal:AbortSignal)=>Promise<void>,onError:(error:unknown)=>void,options?:{discussionId?:string;writer?:boolean})=>void;
+  readonly turn:TurnExecutor;
+  readonly usage:UsageLedger;
+  readonly waitingShared:Set<string>;
+  readonly workspace:string;
+  readonly worktrees:Worktrees;
+  readonly writesShared:(node:AgentNode,cwd?:string|null)=>boolean;
+}
+
+export function message(error: unknown): string { return (error instanceof Error ? error.message : String(error)).slice(0, 1800); }

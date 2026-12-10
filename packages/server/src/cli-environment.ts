@@ -1,14 +1,7 @@
-import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { join } from 'node:path';
 
 export const localDependencies=()=>join(homedir(),'.local','opt','weave-deps','bin');
-export function claudeEnvironment(env:NodeJS.ProcessEnv):NodeJS.ProcessEnv {
-  const path=localDependencies();
-  if(process.platform!=='linux'||!existsSync(join(path,'socat')))return env;
-  return {...env,PATH:[env.PATH,path].filter(Boolean).join(delimiter)};
-}
-
 // Child tools need the user's ordinary environment, but must not register with the parent agent.
 const parentSession = /^(?:ORCA_|CLAUDECODE$|CLAUDE_PID$|CLAUDE_SESSION(?:_|$)|CLAUDE_CODE_(?:SESSION(?:_|$)|MESSAGING(?:_|$)|CHILD_SESSION(?:_|$)|ENTRYPOINT$|EMIT_SESSION_STATE_EVENTS$|EXECPATH$|PLUGIN_DIRS$|SSE_PORT$|PARENT_SESSION(?:_|$)|IPC(?:_|$))|ENABLE_IDE_INTEGRATION$|CLAUDE_EFFORT$|AI_AGENT$|CODEX_.*(?:SESSION|THREAD)|WEAVE_.*(?:TOKEN|AUTH))/i;
 

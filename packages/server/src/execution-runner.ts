@@ -1,7 +1,8 @@
 import type { Cli, Data, Permission, WeaveEvent } from '@weave/core';
 import type { Tool } from './agent-tools.js';
 import type { DeepResult } from './environment-deep.js';
-import type { TurnOptions } from './runner.js';
+import type { ProviderConfig } from './providers.js';
+import type { PromptSection } from './turn-prompt.js';
 
 // Persisted by the orchestrator and interpreted by the runner that owns the process.
 export type ProcessIdentity = { pid: number; pgid: number | null; birth: string; platform: string; startedAt: string };
@@ -16,7 +17,30 @@ export type TurnToolAccess = {
   close():void;
 };
 
-export type RunnerTurn = Omit<TurnOptions,'env'|'mcp'|'toolRule'|'denyRead'|'denyWrite'|'launcher'|'isolatedStateRoot'> & {
+export type TurnRequest = {
+  cwd:string;
+  prompt:string;
+  signal:AbortSignal;
+  sessionId?:string;
+  permission?:Permission;
+  profile?:ProviderConfig;
+  model?:string;
+  planning?:boolean;
+  structured?:boolean;
+  trustedReview?:boolean;
+  timeoutMs?:number;
+  idleTimeoutMs?:number;
+  secrets?:string[];
+  turnDirectory?:string;
+  outputSchema?:Record<string,unknown>;
+  promptSections?:PromptSection[];
+  onPrompt?:(sections:PromptSection[],isolated:boolean)=>void;
+  onProcess?:(identity:ProcessIdentity)=>void;
+  onCleanup?:(clean:boolean)=>void;
+  onPlanningAnswer?:(text:string)=>void;
+};
+
+export type RunnerTurn = TurnRequest & {
   checkout?: string;
   readOnlyRoots: string[];
   isolation: TurnIsolation;
@@ -45,6 +69,7 @@ export interface ExecutionRunner {
   isolationWarning(cli:Cli,permission:Permission|undefined,enabled:boolean):string|undefined;
   createTurnDirectory():string;
   removeTurnDirectory(directory:string):void;
+  sweepTurnDirectories():void;
   materializeInputs(runId:string,inputs:Data,directory:string):Promise<Data>;
   openTools(directory:string,offers:Tool[],options:{
     call:(name:string,args:Record<string,unknown>,token:string)=>Data|Promise<Data>;

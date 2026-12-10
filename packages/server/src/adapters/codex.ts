@@ -33,6 +33,7 @@ export const codex: CliAdapterSpec = {
   npm:{name:'@openai/codex',entry:'@openai/codex/bin/codex.js'},
   resumeCommand:'codex resume ', mcp:true, streamJson:true, providerKind:'openai',
   providerSummary:'支持 OpenAI Responses 兼容配置。',
+  extraHomeBins:['.antigravity/bin'],
   writableHome:['.codex/sessions','.codex/tmp','.codex/log','.codex/cache','.codex/thread-writer-locks'],
   schema:{flag:'--output-schema',helpArgs:['exec','--help'],inline:false},
   isolatedState:{directory:'codex-readonly',prepare:prepareReadOnlyState},
@@ -41,7 +42,7 @@ export const codex: CliAdapterSpec = {
     if(/not logged in|not authenticated/i.test(output))return loginFail('Codex 尚未登录。',{text:'登录后重新检测。',command:'codex login'},detail);
     if(result.code===0&&/logged in/i.test(output))return loginOk('已登录（'+(/chatgpt/i.test(output)?'ChatGPT':/api key/i.test(output)?'API 密钥':'本机认证')+'）。',detail);
   }},
-  providerArgs(profile,model,secretPath,{args,env}){
+  providerArgs(profile,_model,_secretPath,{args,env}){
     args.push('-c', 'model_provider="weave"', '-c', 'model_providers.weave.name="Weave provider"',
       '-c', 'model_providers.weave.base_url=' + JSON.stringify(profile.baseUrl), '-c', 'model_providers.weave.wire_api="responses"',
       '-c', 'model_providers.weave.requires_openai_auth=false');

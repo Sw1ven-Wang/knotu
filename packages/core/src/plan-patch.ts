@@ -14,13 +14,15 @@ export type CompilePlanEnv = {
   providerProfiles: readonly { id: string; kind: string }[];
   gitWorkspace: boolean;
   claudeSandboxAvailable?: boolean;
+  workspaceWriteSandbox?: Readonly<Partial<Record<Cli, boolean>>>;
   authorization?: PlanAuthorization;
 };
 
 export function assertPlanRole(role: PlanningRole, env: CompilePlanEnv) {
   if (!env.enabledClis.includes(role.cli)) throw Error('CLI 不可用（'+role.cli+'）。');
   if (role.permission === 'workspace-write-no-shell' && !CLI_CATALOG[role.cli].noShell) throw Error('仅 Claude 支持禁用 Shell 的写入。');
-  if (role.permission === 'workspace-write' && CLI_CATALOG[role.cli].sandboxedWrite && env.claudeSandboxAvailable === false)
+  if (role.permission === 'workspace-write' && CLI_CATALOG[role.cli].sandboxedWrite &&
+      (env.workspaceWriteSandbox?.[role.cli] ?? env.claudeSandboxAvailable) === false)
     throw Error('Claude 工作区写入需要可用的 Shell 沙箱。');
 }
 

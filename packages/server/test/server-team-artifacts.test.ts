@@ -58,6 +58,15 @@ test.skipIf(!hasBwrapIsolation).each(['codex','claude','antigravity'] as const)(
   const base=await initArtifactRepo();
   await api('settings/isolation','PUT',{staticIsolation:false});
   await connect();
+  const capture=app.engine.artifacts.capture.bind(app.engine.artifacts);
+  vi.spyOn(app.engine.artifacts,'capture').mockImplementation((...args)=>{
+    const [row,dispatch]=args;
+    if(dispatch.turn_kind==='delegate'){
+      const ledger=app.store.db.prepare('SELECT active_count,active_since FROM team_ledgers WHERE run_id=?').get(row.id);
+      expect(ledger).toEqual({active_count:0,active_since:null});
+    }
+    return capture(...args);
+  });
   const resultFile=join(fixtureRoot,'member.json');
   const run=await launch(design(recruit(cli,'[node=write] [write=common.txt:member-'+cli+']',{}, {resultFile})+
     ' '+tool('weave_dismiss',{referenceFile:resultFile,referenceParam:'memberId',afterDelegation:true})));

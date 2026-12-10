@@ -8,6 +8,7 @@ export const antigravity: CliAdapterSpec = {
   resumeCommand:'agy --conversation ', mcp:false, streamJson:true,
   providerSummary:'使用 Antigravity 本机登录，无自定义提供方。',
   windowsPath:path=>join(path,'agy','bin','agy.exe'),
+  extraHomeBins:['.antigravity/bin'],
   writableHome:['.gemini/antigravity-cli/conversations','.gemini/antigravity-cli/cache','.gemini/antigravity-cli/log'],
   channelWarning:'Antigravity 命令工具在当前平台尚未实测，委托或消息依赖此工具。',
   schema:{flag:'--json-schema',helpArgs:['--help'],inline:false},

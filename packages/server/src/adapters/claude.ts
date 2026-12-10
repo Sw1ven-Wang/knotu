@@ -1,9 +1,9 @@
 import type { Json, WeaveEvent } from '@weave/core';
 import { randomUUID } from 'node:crypto';
-import { accessSync, constants, statSync } from 'node:fs';
+import { accessSync, constants, existsSync, statSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { delimiter, isAbsolute, join } from 'node:path';
-import { claudeEnvironment } from '../cli-environment.js';
+import { localDependencies } from '../cli-environment.js';
 import { probeBwrap } from '../member-isolation.js';
 import { requireProviderSecret } from '../providers.js';
 import { HttpError } from '../store.js';
@@ -11,7 +11,13 @@ import { packet, raw, text, message, usage, blocks, object, json } from './proto
 import { loginOk, loginFail } from './login.js';
 import type { CliAdapterSpec } from './types.js';
 
-export function claudeSandbox(env:NodeJS.ProcessEnv=claudeEnvironment(process.env), platform=process.platform) {
+function claudeEnvironment(env:NodeJS.ProcessEnv):NodeJS.ProcessEnv {
+  const path=localDependencies();
+  if(process.platform!=='linux'||!existsSync(join(path,'socat')))return env;
+  return {...env,PATH:[env.PATH,path].filter(Boolean).join(delimiter)};
+}
+
+function claudeSandbox(env:NodeJS.ProcessEnv=claudeEnvironment(process.env), platform=process.platform) {
   const executable=(path:string)=>{
     try{accessSync(path,constants.X_OK);return statSync(path).isFile();}catch{return false;}
   };
@@ -45,6 +51,7 @@ export const claude: CliAdapterSpec = {
   providerSummary:'支持 Anthropic 兼容配置。',
   environment:claudeEnvironment, sandbox:claudeSandbox, readDeny:true, privateProviderKey:true, reviewInCheckout:true,
   nestedWriteIssue:{static:'外层隔离不可用：Claude 工作区写入需要嵌套命名空间。',member:'Claude 可写成员需要支持嵌套挂载命名空间。'},
+  extraHomeBins:['.antigravity/bin'],
   writableHome:['.claude/projects','.claude/sessions','.claude/session-env','.claude/cache','.claude/paste-cache','.claude/transcripts'],
   schema:{flag:'--json-schema',helpArgs:['--help'],inline:true},
   planningEnvelope:()=>true,

@@ -28,4 +28,3 @@ export function usage(cumulative:boolean,value: unknown,model?:string): Extract<
     cacheWrite,thinking:number(v.reasoning_output_tokens??v.thinking_tokens??v.thinkingTokens??packet(v.output_tokens_details).thinking_tokens),
     cumulative,model};
 }
-

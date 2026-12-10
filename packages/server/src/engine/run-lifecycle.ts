@@ -1,0 +1,137 @@
+import { randomUUID } from 'node:crypto';
+import { createRun, resume, validateGraph, worktreeDefaults } from '@weave/core';
+import { cliIds } from '../runner.js';
+import { HttpError } from '../store.js';
+import { teamReleaseIssues } from '../team-release.js';
+import type { EngineRuntime } from './runtime.js';
+
+export class RunLifecycle {
+  constructor(private readonly ctx: Pick<EngineRuntime,
+    | 'active' | 'artifactFlow' | 'assertPermission' | 'changed' | 'channelFlow' | 'clis' | 'closed'
+    | 'controlWork' | 'dispatchEvent' | 'maintenance' | 'planning' | 'providers' | 'quota' | 'recovery'
+    | 'runGraph' | 'runView' | 'runner' | 'schedule' | 'sessions' | 'sharedBusy' | 'store'
+    | 'supervisors' | 'waitingShared' | 'worktrees' | 'writesShared'
+  >) {}
+
+  async start(workflowId: string, expectedVersion?:string) {
+    this.ctx.maintenance.assertWorkflowAvailable(workflowId);
+    this.ctx.recovery.assertProcessSafety(workflowId);
+    const id = randomUUID();
+    let startWarning:string|undefined;
+    const version=this.ctx.store.workflow(workflowId),base=await this.ctx.worktrees.baseline();
+    if(expectedVersion!==undefined&&expectedVersion!==version.version_id)throw new HttpError(409,'只能运行当前正式版本，请重新检查。');
+    const graph=worktreeDefaults(this.ctx.store.version(version.version_id),Boolean(base));
+    const issues = validateGraph(graph);
+    if (issues.length) throw new HttpError(422, issues.map(issue => issue.message).join('\n'));
+    const releaseIssues=teamReleaseIssues(graph,Boolean(base));
+    if(releaseIssues.length)throw new HttpError(422,releaseIssues.map(issue=>issue.summary).join('\n'));
+    if (!graph.goal.trim() || !graph.nodes.some(node => node.type === 'agent')) throw new HttpError(422, '请填写任务目标并添加 Agent。');
+    if (graph.nodes.some(node => node.type === 'agent' && (!cliIds.includes(node.cli) || !node.prompt.trim()))) {
+      throw new HttpError(422, '请为每个 Agent 选择 CLI 并填写任务。');
+    }
+    for(const node of graph.nodes)if(node.type==='agent'){
+      this.ctx.clis.assertEnabled(node.cli);
+      if(!this.ctx.runner.available(node.cli))throw new HttpError(422,node.name+'：找不到所选 CLI，请安装后重新检测。');
+      this.ctx.assertPermission(node);
+      if(node.providerProfile)this.ctx.providers.load(node.providerProfile,node.cli);
+    }
+    for(const node of graph.nodes)if(node.type==='agent'&&node.workspace==='worktree'){
+      if(!base)throw new HttpError(422,'隔离工作区需要有提交的 Git 仓库。');
+      this.ctx.worktrees.assertPersistentAvailable({id,workflow_id:workflowId},node);
+      if(node.sessionPolicy==='persistent'&&await this.ctx.worktrees.dirtyPersistent({id,workflow_id:workflowId},node))throw new HttpError(409,'持久隔离工作区有未提交改动：'+node.name);
+    }
+    if(graph.nodes.some(node=>node.type==='agent'&&this.ctx.writesShared(node))&&
+      (this.ctx.sharedBusy()||this.ctx.store.runningIds().some(runId=>
+        this.ctx.runGraph(this.ctx.store.run(runId)).nodes.some(node=>node.type==='agent'&&this.ctx.writesShared(node)))))
+      startWarning='已有运行可能写入共享工作区。共享写入会排队，可改用隔离工作区并行运行。';
+    this.ctx.maintenance.assertWorkflowAvailable(workflowId);
+    this.ctx.recovery.assertProcessSafety(workflowId);
+    const latest=this.ctx.store.workflow(workflowId).version_id;
+    if(latest!==version.version_id||expectedVersion!==undefined&&latest!==expectedVersion)
+      throw new HttpError(409,'画布已更新，请重新运行。');
+    this.ctx.planning.assertRunPolicy(version.version_id,graph,Boolean(base));
+    for(const node of graph.nodes)if(node.type==='agent'){
+      this.ctx.clis.assertEnabled(node.cli);
+      if(node.workspace==='worktree')this.ctx.worktrees.assertPersistentAvailable({id,workflow_id:workflowId},node);
+    }
+    const state = createRun(graph);
+    this.ctx.store.db.prepare("INSERT INTO runs (id,workflow_id,workflow_version_id,status,state_json,started_at,base_sha,workspace_defaults) VALUES (?,?,?,'running',?,?,?,2)")
+      .run(id, workflowId, version.version_id, JSON.stringify(state), this.ctx.store.timestamp(),base);
+    if(startWarning)this.ctx.store.log(id,[{title:'共享工作区',output:startWarning}]);
+    this.ctx.changed(id);
+    this.ctx.schedule();
+    return {...this.ctx.runView.view(id),startWarning,usingCommittedVersion:this.ctx.planning.hasPendingDraft(workflowId)};
+  }
+
+  setAutoResume(id:string,at:unknown){
+    this.ctx.maintenance.assertWorkflowAvailable(this.ctx.store.run(id).workflow_id);
+    this.ctx.quota.set(id,at);
+    return this.ctx.runView.view(id);
+  }
+
+  pause(id: string, reason='运行已暂停') {
+    if(this.ctx.quota.view(id)!==null)this.ctx.quota.cancel(id);
+    const cancelled = this.ctx.store.transaction(() => {
+      const row = this.ctx.store.run(id);
+      if (row.status !== 'running') return [];
+      const dispatches = this.ctx.store.dispatches(id).filter(item => item.status === 'running'||item.status==='waiting');
+      this.ctx.store.db.prepare("UPDATE dispatches SET status='cancelled',ended_at=? WHERE run_id=? AND status IN ('running','waiting')").run(this.ctx.store.timestamp(), id);
+      this.ctx.channelFlow.cancelChannels(id,false,true);
+      this.ctx.supervisors.suspend(id);
+      for(const dispatch of dispatches)this.ctx.sessions.idle(dispatch.session_id);
+      this.ctx.store.writeRun(id, resume(this.ctx.store.state(row)), 'paused', reason);
+      return dispatches;
+    });
+    this.ctx.waitingShared.delete(id);
+    for (const dispatch of cancelled) {
+      this.ctx.active.get(dispatch.id)?.controller.abort();
+      this.ctx.dispatchEvent(dispatch, 'cancelled');
+    }
+    this.ctx.changed(id);
+    return this.ctx.runView.view(id);
+  }
+
+  async continue(id: string, retryId?: string, limit?: number, teamBudget?:unknown, scheduledAt?:number) {
+    this.ctx.recovery.assertProcessSafety(this.ctx.store.run(id).workflow_id);
+    if(this.ctx.controlWork.has(id))throw new HttpError(409,'请等待该运行的 Git 操作结束后再继续。');
+    const conflict=await this.ctx.artifactFlow.refreshConflict(id);
+    if(conflict?.agent)throw new HttpError(409,'解决冲突的 Agent 尚在运行。');
+    if(conflict?.files.length)throw new HttpError(409,'请先解决并暂存所有冲突文件。');
+    this.ctx.store.transaction(() => {
+      const row = this.ctx.store.run(id);
+      this.ctx.maintenance.assertWorkflowAvailable(row.workflow_id);
+      if (row.status !== 'paused') throw new HttpError(409, '只有暂停的运行可以继续。');
+      if(this.ctx.runView.reworkExhausted(row))throw new HttpError(409,'返工已达到上限。可以结束运行并保留候选提交。');
+      const graph=this.ctx.runGraph(row);
+      if(limit!==undefined)graph.limit=limit;
+      const issues=validateGraph(graph);
+      if(issues.length)throw new HttpError(422,issues.map(issue=>issue.message).join('\n'));
+      const releaseIssues=teamReleaseIssues(graph,Boolean(row.base_sha));
+      if(releaseIssues.length)throw new HttpError(422,releaseIssues.map(issue=>issue.summary).join('\n'));
+      for(const node of graph.nodes)if(node.type==='agent')this.ctx.assertPermission(node);
+      const allDispatches = this.ctx.store.dispatches(id);
+      const blocked = allDispatches.find(dispatch => dispatch.cleanup_error && (!retryId || dispatch.id === retryId));
+      if (blocked) throw new HttpError(409, blocked.cleanup_error!);
+      const interrupted = allDispatches.filter(dispatch => dispatch.status === 'interrupted' && (dispatch.turn_kind === 'workflow'||dispatch.turn_kind==='discussion'&&!dispatch.team_id));
+      if (retryId) {
+        if (!interrupted.some(dispatch => dispatch.id === retryId)) throw new HttpError(409, '此派发不可重试。');
+        this.ctx.store.db.prepare("UPDATE dispatches SET status='retrying' WHERE id=?").run(retryId);
+      } else if (interrupted.length) throw new HttpError(409, '请显式重试被中断的派发。');
+      this.ctx.store.db.prepare("DELETE FROM discussions WHERE run_id=? AND status='abstained'").run(id);
+      if(teamBudget!==undefined)this.ctx.supervisors.extendBudget(id,teamBudget);
+      if (limit !== undefined) this.ctx.store.db.prepare('UPDATE runs SET budget_json=? WHERE id=?').run(JSON.stringify({ limit }), id);
+      if(this.ctx.closed)throw new HttpError(409,'Weave 正在关闭。');
+      this.ctx.quota.consume(id,scheduledAt);
+      const state=resume(this.ctx.store.state(row));
+      if(row.reason?.startsWith('额度等待 · ')){
+        const waiting=new Set(allDispatches.filter(dispatch=>dispatch.turn_kind==='workflow'&&dispatch.status==='waiting').map(dispatch=>dispatch.token_id));
+        state.running=this.ctx.store.state(row).running.filter(token=>waiting.has(token));
+      }
+      this.ctx.store.writeRun(id,state,'running');
+    });
+    this.ctx.quota.disarm(id);
+    this.ctx.changed(id);
+    this.ctx.schedule();
+    return this.ctx.runView.view(id);
+  }
+}

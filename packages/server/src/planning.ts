@@ -9,7 +9,8 @@ import { mergePlanningGraph } from './planning-merge.js';
 import { acceptIntent, assertPlanBounds, driver, parsePlanningOutput, planningInstructions, planningKeys, planningText } from './planning-protocol.js';
 import type { Intent, OutputStage, PlanningOutput, Restatement } from './planning-protocol.js';
 import type { ProcessIdentity } from './execution-runner.js';
-import { claudeSandbox, PlanningAnswerError } from './runner.js';
+import { adapters } from './adapters/index.js';
+import { cliIds, PlanningAnswerError } from './runner.js';
 import { HttpError } from './store.js';
 import { inspectTeam, staticTeamDraft } from './team-template.js';
 import { teamReleaseIssues } from './team-release.js';
@@ -274,7 +275,11 @@ export class Planning {
   private environment(gitWorkspace: boolean): CompilePlanEnv {
     return {
       enabledClis: this.engine.clis.enabled.filter(cli => this.engine.runner.available(cli)),
-      gitWorkspace, claudeSandboxAvailable: claudeSandbox().available,
+      gitWorkspace,
+      workspaceWriteSandbox: Object.fromEntries(cliIds.flatMap(id=>{
+        const sandbox=adapters[id].sandbox?.();
+        return sandbox?[[id,sandbox.available]]:[];
+      })),
       providerProfiles: this.engine.providers.list().map(({ id, name, kind }) => ({ id, name, kind })),
     };
   }
@@ -321,7 +326,13 @@ export class Planning {
         protocol: 1, turn: { id: turn.id, requestKey: turn.request_key },
         stagePolicy: { stage: session.stage, allowed, clarifyRounds: session.clarify_rounds, maxClarifyRounds: 2 },
         request: request.text ?? null, skipClarify: request.skipClarify === true,
-        environment: { ...initialEnv, workspace: this.engine.workspace, capabilities: this.engine.capabilities() },
+        // Keep the protocol 1 prompt fields while validating each CLI against its own probe.
+        environment: {
+          enabledClis: initialEnv.enabledClis, gitWorkspace,
+          claudeSandboxAvailable: initialEnv.workspaceWriteSandbox?.claude,
+          providerProfiles: initialEnv.providerProfiles,
+          workspace: this.engine.workspace, capabilities: this.engine.capabilities(),
+        },
         intent, history: this.history(session,turn), current, hasMaterial: Boolean(material),
         latest_run_digest: this.engine.latestPlanningRun(session.workflow_id),
       };
