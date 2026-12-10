@@ -14,9 +14,9 @@ const wait={timeout:8000,interval:30};
 async function start(){
   replaceApp(await startServer({workspace:directory,database:join(directory,'weave.sqlite'),port:0,maxCli:1}));
 }
-async function launch(actions:string[],maxDispatches=18){
+async function launch(actions:string[],maxDispatches=18,maxWallTimeSeconds=45){
   const design=linear('团队会议',agent('lead','codex',{permission:'read-only',prompt:'[node=lead] '+actions.join(' '),
-    team:{allowedClis:['codex'],maxConcurrent:1,maxAgents:3,budget:{maxDispatches,maxWallTimeSeconds:45}}}));
+    team:{allowedClis:['codex'],maxConcurrent:1,maxAgents:3,budget:{maxDispatches,maxWallTimeSeconds}}}));
   design.material='输入敏感材料';
   const saved=await api('workflows','POST',{graph:design},201);
   const run=await api('workflows/'+saved.id+'/runs','POST',undefined,201);
@@ -98,30 +98,65 @@ test('restarts on the missing speech, preserving already committed turns',async(
 test.each([
   {status:'abstained',flag:'[team-abstain]',max:15},
   {status:'withdrawn',flag:'[team-withdraw]',max:15},
-  {status:'budget',flag:'',max:5},
 ])('unlocks the waiting supervisor on $status',async({status,flag,max})=>{
   const {run}=await launch([spawn('one',flag),spawn('two',flag),convene(['one','two'])],max);
   const finished=await runStatus(run.id,'done');
   expect(finished.waiting).toEqual([]);
   expect(finished.meetings[0]).toMatchObject({status,state:{conclusion:expect.any(String)}});
-  if(status==='budget')expect(app.store.db.prepare('SELECT count(*) AS n FROM team_attempts').get()?.n).toBe(max);
 },19000);
 
-test('records a deadline outcome and removes the waiting dispatch without launching outside the deadline',async()=>{
-  const gate=receipt('deadline-gate');
-  const {run}=await launch([spawn('one','[meeting-hold='+gate+']'),spawn('two'),convene(['one','two'])]);
+test('pauses an in-flight speech when active time runs out and resumes the same cursor after extension',async()=>{
+  const gate=receipt('budget-gate');
+  const {run}=await launch([spawn('one'),spawn('two','[meeting-hold='+gate+']'),convene(['one','two'])],18,7);
   await vi.waitFor(()=>{
-    const speech=app.store.dispatches(run.id).find(dispatch=>dispatch.turn_kind==='discussion'&&dispatch.status==='running');
-    expect(speech?.process_json).toBeTruthy();
+    const first=app.store.db.prepare('SELECT progress_json FROM team_meetings').get();
+    expect(first&&JSON.parse(String(first.progress_json)).step).toBe(1);
   },wait);
-  app.store.db.prepare('UPDATE team_activations SET deadline=? WHERE run_id=?').run(Date.now()-1,run.id);
-  await writeFile(gate,'release');
   const stopped=await runStatus(run.id,'paused');
-  expect(stopped.waiting).toEqual([]);
-  expect(stopped.meetings[0].status).toBe('deadline');
-  expect(app.store.dispatches(run.id).filter(dispatch=>dispatch.turn_kind==='discussion')).toHaveLength(1);
-  expect(app.store.db.prepare('SELECT count(*) AS n FROM team_attempts').get()?.n).toBe(4);
-},17000);
+  expect(stopped.reason).toContain('活跃时长');
+  expect(stopped.meetings[0]).toMatchObject({status:'running',state:{step:1,transcript:[{round:1}]}});
+  await writeFile(gate,'release');
+  await api('runs/'+run.id+'/continue','POST',{teamBudget:{ownerNode:'lead',addWallTimeSeconds:15}});
+  const done=await runStatus(run.id,'done',15000);
+  expect(done.meetings[0].state.transcript).toHaveLength(4);
+},22000);
+
+test('pauses a discussion on a CLI failure without advancing its cursor, then retries that speech',async()=>{
+  const permit=receipt('provider-ready');
+  const {run}=await launch([spawn('one'),spawn('two','[discussion-fail-until='+permit+']'),convene(['one','two'])]);
+  const paused=await runStatus(run.id,'paused');
+  expect(paused.reason).toContain('fake discussion failure');
+  expect(paused.meetings[0]).toMatchObject({status:'running',state:{step:1,transcript:[{round:1}]}});
+  await writeFile(permit,'available');
+  await api('runs/'+run.id+'/continue','POST',{});
+  const done=await runStatus(run.id,'done',15000);
+  expect(done.meetings[0].state.transcript).toHaveLength(4);
+  const turns=app.store.dispatches(run.id).filter(item=>item.turn_kind==='discussion');
+  expect(turns.find(item=>item.status==='failed')?.token_id).toBe(turns.find(item=>item.attempt===2)?.token_id);
+},23000);
+
+test('reuses one attempt for up to two submission reminders and only then records abstention',async()=>{
+  const {run}=await launch([spawn('one','[discussion-remind]'),spawn('two','[abstain]'),convene(['one','two'],1)]);
+  const finished=await runStatus(run.id,'done',15000);
+  expect(finished.meetings[0].state.transcript).toMatchObject([{position:'立场 one'},{abstained:true}]);
+  const turns=app.store.dispatches(run.id).filter(item=>item.turn_kind==='discussion');
+  for(const [index,turn] of turns.entries()){
+    const events=await api('dispatches/'+turn.id+'/events');
+    expect(events.filter((item:{event:{text?:string}})=>item.event.text?.startsWith('提交提醒'))).toHaveLength(index+1);
+    expect(app.store.db.prepare('SELECT count(*) AS n FROM team_attempts WHERE dispatch_id=?').get(turn.id)?.n).toBe(1);
+  }
+},22000);
+
+test('keeps a meeting open when speech dispatches run out and continues after an audited extension',async()=>{
+  const {run}=await launch([spawn('one'),spawn('two'),convene(['one','two'],1)],5);
+  const paused=await runStatus(run.id,'paused');
+  expect(paused.reason).toContain('派发预算');
+  expect(paused.meetings[0]).toMatchObject({status:'running',state:{step:1,transcript:[{round:1}]}});
+  await api('runs/'+run.id+'/continue','POST',{teamBudget:{addDispatches:2}});
+  const done=await runStatus(run.id,'done');
+  expect(done.meetings[0].state.transcript).toHaveLength(2);
+  expect(done.records.some((row:{title:string})=>row.title==='追加团队预算')).toBe(true);
+},20000);
 
 test('a suggested writable team needs affirmative approval and generates an independent reviewer',async()=>{
   await initArtifactRepo();

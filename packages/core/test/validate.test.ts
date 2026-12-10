@@ -24,3 +24,13 @@ test('reports invalid deliveries, inputs, phase rules, bindings, overrides and e
   ]);
   expect(validateGraph(workflow([a], [])).map(issue => issue.code)).toEqual(['input', 'start', 'end']);
 });
+
+test('rejects cycles without a bounded loop while editing and running',()=>{
+  const a=agent('a'),b=agent('b');
+  const cycle=workflow([start,a,b,end],[edge('start','a'),edge('a','b'),edge('b','a'),edge('b','end')]);
+  expect(validateGraph(cycle).map(issue=>issue.code)).toContain('cycle');
+  expect(validateGraph(cycle,{connected:false}).map(issue=>issue.code)).toContain('cycle');
+  const unbounded=workflow([start,a,{id:'loop',name:'循环',type:'loop',maxReworks:0},end],
+    [edge('start','a'),edge('a','loop'),edge('loop','a'),edge('a','end')],{limit:0});
+  expect(validateGraph(unbounded,{connected:false}).map(issue=>issue.code)).toContain('unbounded-loop');
+});

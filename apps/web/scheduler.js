@@ -64,13 +64,13 @@ function confirmRunCleanup(){
  const item=currentRun?.cleanup?.[0];
  if(item)openEnvironment({focusCheck:'host.cleanup.'+item.id});
 }
-function resumeRun(){
+function resumeRun(teamBudget){
  const run=pausedRun();if(!run)return;
  if(run.cleanup?.length){confirmRunCleanup();return}
  const interrupted=run.interrupted.find(item=>!item.cleanup_error)||run.interrupted[0];
  if(interrupted?.cleanup_error){report(interrupted.cleanup_error);return}
  if(interrupted&&!confirm('重试中断的 CLI 步骤会重新执行该任务。继续吗？'))return;
- changeRun('runs/'+run.id+(interrupted?'/retry/'+interrupted.id:'/continue'),canvasDraft?{}:{limit:graph.limit});
+ changeRun('runs/'+run.id+(interrupted?'/retry/'+interrupted.id:'/continue'),teamBudget?.ownerNode?{teamBudget}:{});
 }
 function renderArtifactConflict(body,run){
  const conflict=run.conflict;

@@ -103,10 +103,6 @@ const data = Object.fromEntries(Object.entries(fields).map(([name, field]) => [n
 if(fields.summary&&prompt.includes('[team-data]'))data.data={from:task};
 const artifactWrite=prompt.match(/\[write=([a-z0-9_.-]+):([^\]]+)\]/);
 if(artifactWrite)await writeFile(artifactWrite[1],artifactWrite[2]+'\n');
-if(prompt.includes('[commit-shared]')){
- execFileSync('git',['add','--','common.txt']);
- execFileSync('git',['commit','-m','shared member change']);
-}
 const heldProbe=prompt.match(/\[wait-file=([^\]]+)\]/)?.[1];
 if(heldProbe){
  const deadline=Date.now()+12000;
@@ -126,15 +122,14 @@ if(prompt.includes('[relay-member-artifact]')&&prompt.includes('已完成的委�
  const available=results.filter(item=>item.result?.output?.artifact);
  data.artifact=available.at(prompt.includes('[relay-last]')?-1:0)?.result.output.artifact??null;
 }
-if(prompt.includes('[approve-artifact]')){
+if(prompt.includes('[approve-artifact]')||prompt.includes('[reject-artifact]')){
  if(!prompt.includes('待审查产物差异')||!inputs.artifact?.sha)throw Error('Missing exact diff');
- data.approved=true;
+ data.approved=!prompt.includes('[reject-artifact]');
 }
 if(prompt.includes('[approve-self]'))data.approved=true;
 if(prompt.includes('[file-artifact]'))data.artifact='note.txt';
 if(free&&prompt.includes('冲突文件：')){
  await writeFile('common.txt','resolved\n');
- execFileSync('git',['add','common.txt']);
 }
 if(planning&&inputs.request==='[planner-discussion]'){
  const member=id=>({id,type:'agent',name:id,cli:'codex',prompt:'[node='+id+']',inputs:[],fields:[{name:'result',type:'string'}],
@@ -245,6 +240,10 @@ const config = format==='codex' && codexSetting('command') ? {command:codexSetti
  : format==='claude' && value('--mcp-config') && !planning ? JSON.parse(await readFile(value('--mcp-config'),'utf8')).mcpServers.weave : undefined;
 if(format==='antigravity'&&prompt.includes('必须提供 context_summary'))output.context_summary='短摘要 '+task;
 const phase=prompt.match(/当前阶段 (weave_discuss_say|weave_moderate|weave_conclude)/)?.[1];
+const discussionPermit=phase&&prompt.match(/\[discussion-fail-until=([^\]]+)\]/)?.[1];
+if(discussionPermit){
+ try{await access(discussionPermit)}catch{console.error('fake discussion failure');process.exit(7)}
+}
 const meetingGate=phase&&prompt.match(/\[meeting-hold=([^\]]+)\]/)?.[1];
 if(meetingGate){
  const deadline=Date.now()+30000;
@@ -264,7 +263,7 @@ if(config&&deepCode&&process.env.FAKE_DEEP!=='none'){
   await client.callTool({name:'weave_submit',arguments:{fields:{code:process.env.FAKE_DEEP==='wrong'?'invalid':deepCode}}});
  }finally{await client.close();}
 }
-if(config&&phase&&!prompt.includes('[abstain]')){
+if(config&&phase&&!prompt.includes('[abstain]')&&(!prompt.includes('[discussion-remind]')||prompt.includes('提交提醒'))){
  const client=new Client({name:'weave-discussion-fake',version:'1'});
  try{
   await client.connect(new StdioClientTransport(config));

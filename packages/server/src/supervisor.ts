@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { samePlanValue } from '@weave/core';
 import type { AgentNode, Cli, Graph, TeamPolicy, WeaveEvent } from '@weave/core';
 import { providerForCli } from './providers.js';
+import { HttpError } from './store.js';
 import type { DispatchRow, Store } from './store.js';
 import type { Tool } from './agent-tools.js';
 import { memberIsolationCommand, memberIsolationIssue, memberSlots } from './member-isolation.js';
@@ -9,10 +10,18 @@ import { conveneTool } from './team-meetings.js';
 
 type Args = Record<string,unknown>;
 type Reply = Record<string,string>;
-type Activation = {id:string;run_id:string;owner_node:string;owner_activation:string;deadline:number;policy_json:string};
+type Activation = {id:string;run_id:string;owner_node:string;owner_activation:string;policy_json:string};
 type Member = {run_id:string;member_id:string;owner_node:string;owner_activation:string;team_id:string;node_json:string;
   status:'available'|'retiring'|'dismissed';request_key:string;request_json:string;delegation_id:string};
-export type TeamAttempt = { id:number; final:boolean; deadline:number };
+type Ledger={run_id:string;owner_node:string;max_dispatches:number;max_wall_ms:number;elapsed_ms:number;active_count:number;active_since:number|null};
+export type TeamAttempt = { id:number; final:boolean; teamId:string; remainingMs:number; epoch:number };
+export type AttemptCycle = { attempt?:TeamAttempt };
+export class TeamBudgetPauseError extends Error {
+  constructor(readonly kind:'wall_time'|'dispatches'){super(kind==='wall_time'?wallError:budgetError);}
+}
+const monotonicNow=()=>Math.floor(performance.timeOrigin+performance.now());
+const elapsed=(ledger:Ledger,now=monotonicNow())=>ledger.elapsed_ms+
+  (ledger.active_count>0&&ledger.active_since!==null?Math.max(0,now-ledger.active_since):0);
 
 export const supervisorTools:Tool[] = [
   { name:'weave_spawn',description:'招募成员并立刻排队首个委托。默认只读，可根据团队策略请求工作区可写。重发同一 requestKey 不会重新执行。',
@@ -25,7 +34,7 @@ export const supervisorTools:Tool[] = [
 ];
 
 const budgetError='主管团队派发预算已用完。';
-const deadlineError='主管团队已达到截止时间。';
+const wallError='主管团队活跃时长已用完。';
 const text = (value:unknown,max:number):value is string =>
   typeof value==='string'&&!!value.trim()&&value.length<=max;
 const inputsWithin = (value:unknown) => !!value&&typeof value==='object'&&!Array.isArray(value)&&
@@ -46,6 +55,7 @@ export function savedMember(store:Store,runId:string,nodeId:string):AgentNode|un
 }
 
 export class Supervisor {
+  private readonly leaseEpoch=new Map<string,number>();
   constructor(private readonly store:Store, private readonly usable:(cli:Cli)=>boolean,
     private readonly assertPermission:(node:AgentNode)=>void) {}
 
@@ -59,10 +69,10 @@ export class Supervisor {
       .get(runId,node.id,tokenId);
     if (previous) return String(previous.id);
     const id=randomUUID();
-    const bound=this.store.db.prepare('SELECT deadline FROM team_activations WHERE run_id=? AND owner_node=? ORDER BY rowid LIMIT 1')
-      .get(runId,node.id);
+    this.store.db.prepare('INSERT OR IGNORE INTO team_ledgers(run_id,owner_node,max_dispatches,max_wall_ms) VALUES (?,?,?,?)')
+      .run(runId,node.id,node.team.budget.maxDispatches,node.team.budget.maxWallTimeSeconds*1000);
     this.store.db.prepare('INSERT INTO team_activations VALUES (?,?,?,?,?,?)')
-      .run(id,runId,node.id,tokenId,bound?Number(bound.deadline):Date.now()+node.team.budget.maxWallTimeSeconds*1000,JSON.stringify(node.team));
+      .run(id,runId,node.id,tokenId,0,JSON.stringify(node.team));
     return id;
   }
 
@@ -96,19 +106,27 @@ export class Supervisor {
     const counts=this.store.db.prepare(`WITH teams AS (
       SELECT a.id FROM team_activations a JOIN team_activations owner ON a.run_id=owner.run_id AND a.owner_node=owner.owner_node WHERE owner.id=?
     ) SELECT (SELECT count(*) FROM team_attempts WHERE team_id IN teams) AS spent,
-      (SELECT count(*) FROM team_attempts WHERE team_id IN teams AND final=1) AS final,
       (SELECT count(*) FROM delegations WHERE team_id IN teams AND team_reserved=1) +
       (SELECT count(*) FROM mailbox WHERE team_id IN teams AND team_reserved=1) AS reserved`).get(teamId)!;
-    return {spent:Number(counts.spent),reserved:Number(counts.reserved),final:Boolean(counts.final)};
+    return {spent:Number(counts.spent),reserved:Number(counts.reserved)};
+  }
+
+  private ledger(team:Pick<Activation,'run_id'|'owner_node'>){
+    return this.store.db.prepare('SELECT * FROM team_ledgers WHERE run_id=? AND owner_node=?')
+      .get(team.run_id,team.owner_node) as Ledger;
   }
 
   reserveIssue(teamId:string) {
-    const team=this.activation(teamId), {spent,reserved}=this.budget(teamId);
-    if (Date.now()>=team.deadline) return deadlineError;
-    return spent+reserved>=this.policy(team).budget.maxDispatches-1?budgetError:'';
+    const ledger=this.ledger(this.activation(teamId)), {spent,reserved}=this.budget(teamId);
+    if(elapsed(ledger)>=ledger.max_wall_ms)return wallError;
+    return spent+reserved>=ledger.max_dispatches-1?budgetError:'';
   }
 
-  expired(teamId?:string|null) { return Boolean(teamId&&Date.now()>=this.activation(teamId).deadline); }
+  expired(teamId?:string|null) {
+    if(!teamId)return false;
+    const ledger=this.ledger(this.activation(teamId));
+    return elapsed(ledger)>=ledger.max_wall_ms;
+  }
 
   room(teamId?:string|null) {
     if (!teamId) return true;
@@ -118,29 +136,69 @@ export class Supervisor {
     return active<this.policy(this.activation(teamId)).maxConcurrent;
   }
 
-  beginAttempt(dispatch:DispatchRow):TeamAttempt|undefined {
-    if (!dispatch.team_id) return;
+  beginAttempt(dispatch:DispatchRow,cycle:AttemptCycle):TeamAttempt|undefined {
+    if(!dispatch.team_id)return;
     const teamId=dispatch.team_id;
     return this.store.transaction(()=>{
-      const team=this.activation(teamId);
-      if (Date.now()>=team.deadline) throw Error(deadlineError);
-      if(dispatch.turn_kind==='delegate')
-        this.store.db.prepare('UPDATE delegations SET team_reserved=0 WHERE child_dispatch_id=? AND team_reserved=1').run(dispatch.id);
-      else if(dispatch.team_mail_id)
-        this.store.db.prepare('UPDATE mailbox SET team_reserved=0 WHERE id=? AND team_reserved=1').run(dispatch.team_mail_id);
-      const max=this.policy(team).budget.maxDispatches, owner=this.isOwner(dispatch);
-      let {spent,reserved,final:usedFinal}=this.budget(teamId);
-      if(owner&&spent+reserved>=max-1&&reserved>0){
-        // Mail without a recipient session must not consume the supervisor's return slot.
-        this.store.db.prepare("UPDATE mailbox SET team_reserved=0 WHERE team_id=? AND status='queued'").run(teamId);
-        reserved=this.budget(teamId).reserved;
+      const team=this.activation(teamId),ledger=this.ledger(team),now=monotonicNow();
+      const used=elapsed(ledger,now),remainingMs=ledger.max_wall_ms-used;
+      if(remainingMs<=0)throw new TeamBudgetPauseError('wall_time');
+      let attempt=cycle.attempt;
+      if(!attempt){
+        if(dispatch.turn_kind==='delegate')
+          this.store.db.prepare('UPDATE delegations SET team_reserved=0 WHERE child_dispatch_id=?').run(dispatch.id);
+        else if(dispatch.team_mail_id)
+          this.store.db.prepare('UPDATE mailbox SET team_reserved=0 WHERE id=?').run(dispatch.team_mail_id);
+        const max=ledger.max_dispatches, owner=this.isOwner(dispatch);
+        let {spent,reserved}=this.budget(teamId);
+        if(owner&&spent+reserved>=max-1&&reserved>0){
+          this.store.db.prepare("UPDATE mailbox SET team_reserved=0 WHERE team_id=? AND status='queued'").run(teamId);
+          reserved=this.budget(teamId).reserved;
+        }
+        const final=spent+reserved>=max-1;
+        if(spent>=max||final&&(!owner||reserved>0))throw new TeamBudgetPauseError('dispatches');
+        const result=this.store.db.prepare('INSERT INTO team_attempts(team_id,dispatch_id,final,at) VALUES (?,?,?,?)')
+          .run(teamId,dispatch.id,Number(final),this.store.timestamp());
+        attempt={id:Number(result.lastInsertRowid),final,teamId,remainingMs,epoch:0};
       }
-      const final=spent+reserved>=max-1;
-      if (spent>=max||usedFinal||final&&(!owner||reserved>0)) throw Error(budgetError);
-      const result=this.store.db.prepare('INSERT INTO team_attempts(team_id,dispatch_id,final,at) VALUES (?,?,?,?)')
-        .run(teamId,dispatch.id,Number(final),this.store.timestamp());
-      return {id:Number(result.lastInsertRowid),final,deadline:team.deadline};
+      this.store.db.prepare('UPDATE team_ledgers SET elapsed_ms=?,active_count=active_count+1,active_since=? WHERE run_id=? AND owner_node=?')
+        .run(used,now,team.run_id,team.owner_node);
+      cycle.attempt=attempt;
+      return {...attempt,remainingMs,epoch:this.leaseEpoch.get(team.run_id)??0};
     });
+  }
+
+  endAttemptLease(attempt:TeamAttempt){
+    const ledger=this.ledger(this.activation(attempt.teamId)),now=monotonicNow();
+    if(!ledger.active_count||attempt.epoch!==(this.leaseEpoch.get(ledger.run_id)??0))return;
+    this.store.db.prepare('UPDATE team_ledgers SET elapsed_ms=?,active_count=active_count-1,active_since=? WHERE run_id=? AND owner_node=?')
+      .run(Math.min(ledger.max_wall_ms,elapsed(ledger,now)),ledger.active_count>1?now:null,ledger.run_id,ledger.owner_node);
+  }
+
+  suspend(runId:string){
+    this.leaseEpoch.set(runId,(this.leaseEpoch.get(runId)??0)+1);
+    const rows=this.store.db.prepare('SELECT * FROM team_ledgers WHERE run_id=? AND active_count>0').all(runId) as Ledger[];
+    const now=monotonicNow();
+    for(const ledger of rows)this.store.db.prepare('UPDATE team_ledgers SET elapsed_ms=?,active_count=0,active_since=NULL WHERE run_id=? AND owner_node=?')
+      .run(Math.min(ledger.max_wall_ms,elapsed(ledger,now)),runId,ledger.owner_node);
+  }
+
+  extendBudget(runId:string,value:unknown){
+    if(!value||typeof value!=='object'||Array.isArray(value))throw new HttpError(400,'团队预算扩容需要对象。');
+    const {ownerNode,addWallTimeSeconds=0,addDispatches=0}=value as Args;
+    const increment=(n:unknown,max:number):n is number=>typeof n==='number'&&Number.isSafeInteger(n)&&n>=0&&n<=max;
+    if(Object.keys(value).some(key=>!['ownerNode','addWallTimeSeconds','addDispatches'].includes(key))||
+      ownerNode!==undefined&&typeof ownerNode!=='string'||!increment(addWallTimeSeconds,14400)||
+      !increment(addDispatches,80)||!addWallTimeSeconds&&!addDispatches)throw new HttpError(400,'团队预算扩容量无效。');
+    const choices=(this.store.db.prepare('SELECT * FROM team_ledgers WHERE run_id=?').all(runId) as Ledger[])
+      .filter(row=>ownerNode===undefined||row.owner_node===ownerNode);
+    if(choices.length!==1)throw new HttpError(422,'请选择本次运行中要追加预算的主管。');
+    const ledger=choices[0];
+    const before={wallTimeSeconds:ledger.max_wall_ms/1000,dispatches:ledger.max_dispatches};
+    const after={wallTimeSeconds:before.wallTimeSeconds+addWallTimeSeconds,dispatches:before.dispatches+addDispatches};
+    this.store.db.prepare('UPDATE team_ledgers SET max_wall_ms=?,max_dispatches=? WHERE run_id=? AND owner_node=?')
+      .run(after.wallTimeSeconds*1000,after.dispatches,runId,ledger.owner_node);
+    this.store.log(runId,[{title:'追加团队预算',nodeId:ledger.owner_node,output:JSON.stringify({ownerNode:ledger.owner_node,before,after})}]);
   }
 
   usage(attempt:TeamAttempt,event:Extract<WeaveEvent,{kind:'usage'}>) {
@@ -159,7 +217,8 @@ export class Supervisor {
     const teamId=dispatch.team_id!;
     const policy=this.policy(this.activation(teamId));
     const permission=args.permission??'read-only';
-    const workspace=args.workspace??policy.defaultWorkspace??(permission==='workspace-write'?'worktree':'shared');
+    if(permission==='workspace-write'&&args.workspace==='shared')return {error:'可写成员必须使用独立 worktree，禁止共享写入。'};
+    const workspace=args.workspace??(permission==='workspace-write'?'worktree':policy.defaultWorkspace??'shared');
     if ((permission!=='read-only'&&permission!=='workspace-write')||
         (permission==='workspace-write'&&policy.permissionCeiling!=='workspace-write')||
         (workspace!=='shared'&&workspace!=='worktree'))
@@ -219,22 +278,21 @@ export class Supervisor {
   rebind(dispatch:DispatchRow) {
     if (!this.isOwner(dispatch)) return;
     this.store.db.prepare(`UPDATE delegations SET parent_dispatch_id=? WHERE team_id=? AND delivered=0`).run(dispatch.id,dispatch.team_id!);
-    const interrupted=this.store.db.prepare("SELECT id FROM delegations WHERE team_id=? AND status='interrupted' ORDER BY rowid").all(dispatch.team_id!);
-    for (const {id} of interrupted) {
-      const issue=this.reserveIssue(dispatch.team_id!);
-      if(issue)this.store.db.prepare("UPDATE delegations SET status='failed',result_json=? WHERE id=?").run(JSON.stringify({error:issue}),id);
-      else this.store.db.prepare("UPDATE delegations SET status='queued',team_reserved=1,child_dispatch_id=NULL WHERE id=?").run(id);
-    }
+    this.store.db.prepare("UPDATE delegations SET status='queued',team_reserved=0,child_dispatch_id=NULL WHERE team_id=? AND status='interrupted'")
+      .run(dispatch.team_id!);
     return !!this.store.db.prepare("SELECT 1 FROM delegations WHERE parent_dispatch_id=? AND status='queued'").get(dispatch.id);
   }
 
   view(runId:string) {
-    return this.store.db.prepare(`SELECT a.id,a.owner_node AS ownerNode,a.owner_activation AS activation,a.deadline,
-      (SELECT count(*) FROM team_attempts t WHERE t.team_id=a.id) AS dispatches,
-      (SELECT count(*) FROM team_attempts t WHERE t.team_id=a.id AND (t.input_tokens IS NOT NULL OR t.output_tokens IS NOT NULL)) AS usageReports,
-      (SELECT sum(input_tokens) FROM team_attempts t WHERE t.team_id=a.id) AS inputTokens,
-      (SELECT sum(output_tokens) FROM team_attempts t WHERE t.team_id=a.id) AS outputTokens
-      FROM team_activations a WHERE run_id=? ORDER BY rowid`).all(runId);
+    return (this.store.db.prepare('SELECT * FROM team_ledgers WHERE run_id=? ORDER BY rowid').all(runId) as Ledger[]).map(ledger=>{
+      const counts=this.store.db.prepare(`SELECT count(*) AS dispatches,count(CASE WHEN t.input_tokens IS NOT NULL OR t.output_tokens IS NOT NULL THEN 1 END) AS usageReports,
+        sum(input_tokens) AS inputTokens,sum(output_tokens) AS outputTokens
+        FROM team_attempts t JOIN team_activations a ON a.id=t.team_id WHERE a.run_id=? AND a.owner_node=?`).get(runId,ledger.owner_node)!;
+      const activeElapsedMs=Math.min(ledger.max_wall_ms,elapsed(ledger)), remainingMs=ledger.max_wall_ms-activeElapsedMs;
+      return {...counts,ownerNode:ledger.owner_node,deadline:null,maxDispatches:ledger.max_dispatches,maxWallTimeSeconds:ledger.max_wall_ms/1000,
+        activeElapsedMs,remainingMs,activeElapsedSeconds:activeElapsedMs/1000,remainingSeconds:remainingMs/1000,
+        exhausted:remainingMs===0?'wall_time':Number(counts.dispatches)>=ledger.max_dispatches-1?'dispatches':null};
+    });
   }
 
   members(runId:string){

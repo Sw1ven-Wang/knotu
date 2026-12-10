@@ -109,6 +109,21 @@ function outlineCard(turn,interactive){
 function waitingForMeeting(run,owner){
  return run?.meetings?.some(meeting=>(!owner||meeting.ownerId===owner)&&['queued','running'].includes(meeting.status));
 }
+function teamBudgetPanel(run,team){
+ const section=document.createElement('div');section.className='teamBudgetStatus';
+ const lines=document.createElement('p');
+ const owner=run.nodeProgress?.find(node=>node.id===team.ownerNode)?.name??team.ownerNode;
+ lines.textContent=owner+' · 已用 '+Math.ceil(team.activeElapsedSeconds)+' / '+team.maxWallTimeSeconds+' 秒 · '+
+  team.dispatches+' / '+team.maxDispatches+' 次派发';
+ section.append(lines);
+ if(run.status==='paused'&&!run.cleanup?.length&&team.exhausted){
+  const wall=team.exhausted==='wall_time';
+  section.append(planButton(wall?'追加 15 分钟并继续':'追加 10 次派发并继续',()=>resumeRun({
+   ownerNode:team.ownerNode,...(wall?{addWallTimeSeconds:900}:{addDispatches:10}),
+  })));
+ }
+ return section;
+}
 function runCard(run){
  const details=run.waitingSharedWorkspace?'等待共享工作区':run.reason||
   (run.waiting?.length?(waitingForMeeting(run)?'等待讨论结论':'等待委托结果'):run.status==='done'?'已完成 '+run.count+' 步':'');
@@ -124,6 +139,7 @@ function runCard(run){
   }).join('')+'</ul>'+
   (run.release?'<p class="planSha">已审核产物 <code>'+esc(run.release.sha.slice(0,12))+'</code></p>':''),'planRunCard');
  for(const meeting of run.meetings??[])card.append(teamMeetingCard(run,meeting));
+ for(const team of run.teams??[])card.append(teamBudgetPanel(run,team));
  const actions=[];
  if(run.status==='running')actions.push(planButton('暂停',stopRun));
  if(run.status==='paused')actions.push(planButton('继续',resumeRun));

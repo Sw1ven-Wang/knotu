@@ -1,6 +1,6 @@
 import { git, head } from './git-fixture.js';
 import { once } from 'node:events';
-import { writeFile, mkdtemp, rm } from 'node:fs/promises';
+import { writeFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -126,7 +126,8 @@ export async function initArtifactRepo() {
   await writeFile(join(directory,'common.txt'),'base\n');
   git(directory,['add','.']);
   git(directory,['-c','user.name=Test','-c','user.email=test@localhost','commit','-m','base']);
-  vi.stubEnv('FAKE_CLI_SESSION_ROOT',directory);
+  await mkdir(app.engine.worktrees.root,{recursive:true});
+  vi.stubEnv('FAKE_CLI_SESSION_ROOT',app.engine.worktrees.root);
   return head(directory);
 }
 

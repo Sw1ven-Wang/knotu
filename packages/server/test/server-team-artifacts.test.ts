@@ -38,7 +38,6 @@ test('blocks writable teams without a Git baseline or independent reviewer consu
   await initArtifactRepo();
   const policies=await Promise.all([
     save(linear('自审',owner(''))),
-    save(linear('主管本人写入',{...owner(''),permission:'workspace-write',team:{...team,permissionCeiling:'read-only'}})),
     save(design('',reviewer('workspace-write'))),
     save(design('',{...reviewer(),inputs:[]})),
   ]);
@@ -52,7 +51,7 @@ test.each(['codex','claude','antigravity'] as const)('captures %s member Git com
   if(!memberIsolationCommand())return;
   const base=await initArtifactRepo();
   await connect();
-  const resultFile=join(directory,'member.json');
+  const resultFile=join(app.engine.worktrees.root,'member.json');
   const run=await launch(design(recruit(cli,'[node=write] [write=common.txt:member-'+cli+']',{}, {resultFile})+
     ' '+tool('weave_dismiss',{referenceFile:resultFile,referenceParam:'memberId',afterDelegation:true})));
   const finished=await runStatus(run.id,'done',14000);
@@ -101,27 +100,55 @@ test('rejects sibling checkout reads even if that slot is created after launch',
   expect(calls).toEqual([{status:'done'},{status:'done'}]);
 },20000);
 
-test('writes opted-in shared members under the M10 lock and registers their committed Git changes',async()=>{
+test('rejects shared writing even for a saved graph with no planning session',async()=>{
   if(!memberIsolationCommand())return;
   const base=await initArtifactRepo();
-  const gate=join(directory,'finish-shared');
-  const run=await launch(design([
-    recruit('codex','[node=shared] [write=common.txt:shared] [commit-shared] [after-tools='+gate+']',{workspace:'shared'}),
-    recruit('claude','[node=shared-next] [write=common.txt:next] [commit-shared]',{workspace:'shared'}),
-  ].join(' ')));
-  await vi.waitFor(async()=>{
-    expect((await api('runs/'+run.id)).waitingSharedWorkspace).toBe(true);
-    expect(app.store.db.prepare('SELECT status FROM delegations WHERE run_id=? ORDER BY rowid').all(run.id))
-      .toEqual([{status:'running'},{status:'queued'}]);
-    expect(await readFile(join(directory,'common.txt'),'utf8')).toBe('shared\n');
-  },{timeout:8000,interval:25});
-  await writeFile(gate,'done');
+  const index=git(directory,['ls-files','--stage']);
+  const run=await launch(design(
+    recruit('codex','[node=shared]',{workspace:'shared'},{expectError:'禁止共享写入'})+' '+
+    recruit('codex','[node=isolated] [write=common.txt:isolated]')));
   const finished=await runStatus(run.id,'done');
-  expect(finished.members[0].workspace).toBe('shared');
-  expect(app.store.db.prepare('SELECT path FROM worktrees WHERE run_id=?').all(run.id)).toEqual([]);
-  expect(git(directory,['show',finished.release.sha+':common.txt']).trim()).toBe('shared');
-  expect(git(directory,['rev-parse',finished.release.sha+'^']).trim()).toBe(base);
+  expect(finished.members).toMatchObject([{workspace:'worktree'}]);
+  expect(await readFile(join(directory,'common.txt'),'utf8')).toBe('base\n');
+  expect(git(directory,['rev-parse','HEAD']).trim()).toBe(base);
+  expect(git(directory,['ls-files','--stage'])).toBe(index);
 },15000);
+
+test('a confirmed result-branch plan rejects shared writing and preserves checkout, index and HEAD on review rejection',async()=>{
+  if(!memberIsolationCommand())return;
+  const base=await initArtifactRepo(), index=git(directory,['ls-files','--stage']);
+  const workflow=await save(linear('准备规划',agent('initial','codex',{permission:'read-only'})));
+  const path='workflows/'+workflow.id+'/planning';
+  const session=await api(path,'POST',{driverCli:'codex'},201);
+  await api(path+'/turns','POST',{sessionId:session.id,expectedRevision:session.revision,
+    requestKey:'dynamic-suggestion-m12',text:'修改代码并用动态团队验收'},202);
+  const restated=await vi.waitFor(async()=>{
+    const value=await api(path);
+    expect(value.stage).toBe('awaiting_intent');
+    return value;
+  },{timeout:8000});
+  const intent=(await api(path+'/confirm-intent','POST',{sessionId:restated.id,expectedRevision:restated.revision,
+    requestKey:'choose-dynamic',overrides:{execution:'dynamic'},approval:{scope:'result-branch',roles:[],teamWriter:'supervisor'}},202)).session;
+  const graph=intent.draft as Graph;
+  const supervisor=graph.nodes.find(node=>node.id==='supervisor') as AgentNode;
+  supervisor.prompt='[node=owner] [relay-member-artifact] '+
+    recruit('codex','[node=shared]',{workspace:'shared'},{expectError:'禁止共享写入'})+' '+
+    recruit('codex','[node=isolated] [write=common.txt:isolated]');
+  const review=graph.nodes.find(node=>node.id==='review') as AgentNode;
+  review.prompt='[node=reviewer] [reject-artifact]';
+  const drafted=await api(path+'/draft','PATCH',{sessionId:intent.id,expectedRevision:intent.revision,graph});
+  await api(path+'/confirm-structure','POST',{sessionId:drafted.id,expectedRevision:drafted.revision,
+    expectedDraftRevision:drafted.draftRevision,expectedIntentRevision:drafted.acceptedIntentRevision});
+  const run=await api('workflows/'+workflow.id+'/runs','POST',undefined,201);
+  const paused=await runStatus(run.id,'paused');
+  expect(paused.reason).toContain('没有通过审核');
+  expect(paused.members).toMatchObject([{workspace:'worktree'}]);
+  expect(app.store.db.prepare('SELECT approved FROM artifact_reviews WHERE run_id=?').all(run.id)).toEqual([{approved:0}]);
+  expect(paused.release).toBeUndefined();
+  expect(await readFile(join(directory,'common.txt'),'utf8')).toBe('base\n');
+  expect(git(directory,['rev-parse','HEAD']).trim()).toBe(base);
+  expect(git(directory,['ls-files','--stage'])).toBe(index);
+},19000);
 
 test('rejects the wrong SHA even when a supervisor and dynamic member report approval',async()=>{
   if(!memberIsolationCommand())return;
@@ -142,3 +169,18 @@ test('rejects the wrong SHA even when a supervisor and dynamic member report app
   const approvals=app.store.db.prepare('SELECT node,sha,approved FROM artifact_reviews WHERE run_id=?').all(run.id);
   expect(approvals).toEqual([expect.objectContaining({node:'reviewer',approved:1})]);
 },20000);
+
+test.each(['explicit','auto-binding','auto-field-map'])('preflight and direct startup block a static shared writer on a Git delivery path (%s)',async kind=>{
+  await initArtifactRepo();
+  const writer=agent('owner','codex',{permission:'workspace-write',workspace:'shared',fields:[artifact,{name:'note',type:'string'}]});
+  const graph=linear('静态 Git 交付',writer,reviewer());
+  if(kind==='explicit')Object.assign(graph.nodes.at(-1)!,{deliver:'owner.artifact'});
+  else graph.edges.push(link('owner','end',kind==='auto-binding'?{bindings:[{source:'artifact',target:'artifact'}]}:{
+    fieldMap:{outputs:['artifact'],inputs:['artifact'],messageFields:[artifact],links:[{source:'artifact',target:'artifact'}]},
+  }));
+  const saved=await save(graph);
+  const checked=await api('workflows/'+saved.id+'/preflight','POST');
+  expect(checked.issues).toEqual(expect.arrayContaining([expect.objectContaining({nodeId:'owner',status:'fail',
+    summary:expect.stringContaining('独立 worktree')})]));
+  expect((await api('workflows/'+saved.id+'/runs','POST',undefined,422)).error).toContain('独立 worktree');
+},12000);

@@ -329,7 +329,7 @@ export async function startServer(options: ServerOptions) {
       if ((action === 'continue' && !child || action === 'retry' && child) && method === 'POST') {
         const data = await body(request), limit = data.limit;
         if (limit !== undefined && (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 0)) throw new HttpError(400, '执行上限无效。');
-        return send(response, 200, await engine.continue(id, child, limit as number | undefined));
+        return send(response, 200, await engine.continue(id, child, limit as number | undefined,data.teamBudget));
       }
     }
     if (resource === 'plans' && !id && method === 'POST') {

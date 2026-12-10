@@ -1,6 +1,7 @@
 import { ancestors, fieldTypes, inputSources, schema, validFieldName } from './contracts.js';
 import { phaseRule } from './routing.js';
 import { validateGraph } from './validate.js';
+import { teamPolicyIssue } from './team-policy.js';
 import { worktreeDefaults } from './workspace-defaults.js';
 import type { AgentNode, Channel, Cli, Condition, Edge, Field, FieldMap, Graph, Input, Node, Permission } from './types.js';
 
@@ -26,7 +27,7 @@ export function assertPlanPermissions(graph: Graph, env: CompilePlanEnv) {
   const effective = worktreeDefaults(graph, env.gitWorkspace);
   for (const node of effective.nodes) {
     if (node.type !== 'agent') continue;
-    const permission = node.permission ?? 'workspace-write';
+    const permission = node.permission ?? (node.team?'read-only':'workspace-write');
     if (permission === 'full') throw Error(node.name+'：规划工作流禁止完全访问。');
     assertPlanRole({ id: node.id, cli: node.cli, permission }, env);
     const providerKind = { codex: 'openai', claude: 'anthropic', antigravity: undefined }[node.cli];
@@ -137,7 +138,7 @@ function changeNode(flow: Graph, patch: Record<string, unknown>, env: CompilePla
   if (node && node.type !== kind) throw Error('已有节点 '+nodeId+' 的类型不同，请使用新 ID');
   const common = ['id','type','name'];
   const options = {
-    agent: ['cli','prompt','inputs','fields','delivery','permission','workspace','sessionPolicy','shareContext','summaryLimit','providerProfile'],
+    agent: ['team','cli','prompt','inputs','fields','delivery','permission','workspace','sessionPolicy','shareContext','summaryLimit','providerProfile'],
     discussion: ['topic','topicSource','inputs','participants','moderator','maxRounds','endWhen','keepRecentRounds'],
     loop: ['maxReworks'], join: ['joinMode','pairMode','mergeArtifacts'], end: ['finish','deliver'], branch: [], start: [],
   };
@@ -156,6 +157,14 @@ function changeNode(flow: Graph, patch: Record<string, unknown>, env: CompilePla
   }
   if (patch.name !== undefined) node.name = text(patch.name, '步骤名称', 100);
   if (node.type === 'agent') {
+    if(Object.hasOwn(patch,'team')){
+      if(patch.team===null)delete node.team;
+      else node.team=at(path+'.team',patch.team,()=>{
+        const issue=teamPolicyIssue(patch.team);
+        if(issue)throw Error(issue);
+        return patch.team as AgentNode['team'];
+      });
+    }
     if (patch.cli !== undefined) node.cli = choice(patch.cli, env.enabledClis, '执行工具');
     if (patch.prompt !== undefined) node.prompt = text(patch.prompt, '本步任务', 24000);
     if (patch.fields !== undefined) node.fields = at(path+'.fields',patch.fields,()=>fields(patch.fields));
@@ -286,13 +295,8 @@ export function validatePlan(graph: Graph, original: Graph | undefined, env: Com
   const issues = validateGraph(graph,{connected});
   if (issues.length) throw Error(issues.slice(0,4).map(issue => issue.message).join('。'));
   const byId = new Map(graph.nodes.map(node => [node.id, node]));
-  const pairs = new Set<string>();
   for (const edge of graph.edges) {
-    const from = byId.get(edge.from)!, to = byId.get(edge.to)!, pair = edge.from+'>'+edge.to;
-    if (from === to || from.type === 'end' || to.type === 'start' || pairs.has(pair)) throw Error('连线端点或方向无效 '+pair);
-    pairs.add(pair);
-    if (edge.bindings && new Set(edge.bindings.map(binding => binding.target)).size !== edge.bindings.length)
-      throw Error('同一条消息中接收字段重复');
+    const from = byId.get(edge.from)!, to = byId.get(edge.to)!;
     if (edge.fieldMap || to.type !== 'agent') continue;
     for (const binding of edge.bindings ?? []) {
       const field = schema(from).find(item => item.name === binding.source);
@@ -300,23 +304,8 @@ export function validatePlan(graph: Graph, original: Graph | undefined, env: Com
         throw Error('未声明消息的接收字段 '+binding.target);
     }
   }
-  const visiting = new Set<string>(), done = new Set<string>();
-  function visit(node: Node) {
-    if (node.type === 'loop' || done.has(node.id)) return;
-    if (visiting.has(node.id)) throw Error('循环回路必须经过返工节点');
-    visiting.add(node.id);
-    for (const edge of graph.edges) if (edge.from === node.id) visit(byId.get(edge.to)!);
-    visiting.delete(node.id);
-    done.add(node.id);
-  }
-  graph.nodes.forEach(visit);
-  const published = new Set(['goal','round','incoming','material']);
   for (const node of graph.nodes) {
     if (node.type !== 'agent') continue;
-    for (const field of schema(node)) if (field.publish) {
-      if (published.has(field.publish)) throw Error('重复的工作流变量 '+field.publish);
-      published.add(field.publish);
-    }
     const old = original?.nodes.find(item => item.id === node.id);
     const sources = inputSources(graph, node);
     for (const input of node.inputs ?? []) {
@@ -337,7 +326,7 @@ export function compilePlan(base: Graph, change: unknown, env: CompilePlanEnv): 
     goal: '完成流程并交付结果。', limit: 60, dispatch: 'pipeline', template: 'cli-chat',
   } : JSON.parse(JSON.stringify(base)) as Graph;
   if (patch.name !== undefined) next.name = text(patch.name,'工作流名称',100);
-  if (patch.goal !== undefined) next.goal = text(patch.goal,'工作流目标',3000);
+  if (patch.goal !== undefined) next.goal = text(patch.goal,'工作流目标',24000);
   if (patch.dispatch !== undefined) next.dispatch = choice(patch.dispatch,['pipeline','serial'],'执行方式');
   if (patch.limit !== undefined) next.limit = count(patch.limit,'总步数上限');
   const removedNodes = new Set(list(patch.removeNodes ?? [],'移除节点',180).map(id));

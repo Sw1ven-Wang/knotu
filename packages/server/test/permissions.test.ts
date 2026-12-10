@@ -27,3 +27,32 @@ test('only explicit full permissions bypass the Claude and Antigravity modes', (
   expect(invocation('antigravity','prompt','output',false,undefined,[],'full').args)
     .toContain('--dangerously-skip-permissions');
 });
+
+test('Claude passes large settings as a private temporary file and removes it after the turn',async()=>{
+  const {mkdtemp,readFile,rm,writeFile,access}=await import('node:fs/promises');
+  const {tmpdir}=await import('node:os');
+  const {join}=await import('node:path');
+  const {makeAdapter}=await import('../src/runner.js');
+  const {vi}=await import('vitest');
+  const workspace=await mkdtemp(join(tmpdir(),'weave-claude-settings-'));
+  try{
+    const executable=join(workspace,'claude.mjs');
+    await writeFile(executable,`
+      import {readFileSync,statSync,writeFileSync} from 'node:fs';
+      const path=process.argv[process.argv.indexOf('--settings')+1],settings=JSON.parse(readFileSync(path,'utf8'));
+      writeFileSync('proof.json',JSON.stringify({path,mode:statSync(path).mode&511,paths:settings.sandbox.filesystem.denyRead.length,
+        example:settings.permissions.deny[0]}));
+      console.log(JSON.stringify({type:'result',subtype:'success',result:'{}'}));
+    `);
+    vi.stubEnv('WEAVE_TEST_CLI_CLAUDE',executable);
+    const denyRead=Array.from({length:1500},(_,i)=>'C:\\work\\retained\\'+i);
+    for await(const _event of makeAdapter('claude',workspace).startTurn({cwd:workspace,prompt:'hello',env:{},
+      permission:'workspace-write',denyRead,signal:new AbortController().signal})) { /* Drain the turn. */ }
+    const proof=JSON.parse(await readFile(join(workspace,'proof.json'),'utf8'));
+    expect(proof.path).toMatch(/claude-settings\.json$/);
+    if(process.platform!=='win32')expect(proof.mode).toBe(0o600);
+    expect(proof.paths).toBe(1500);
+    expect(proof.example).toBe('Read(//C:/work/retained/0)');
+    await expect(access(proof.path)).rejects.toMatchObject({code:'ENOENT'});
+  }finally{vi.unstubAllEnvs();await rm(workspace,{recursive:true,force:true});}
+});

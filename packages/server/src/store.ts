@@ -58,7 +58,7 @@ export class Store {
     try {
       this.db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
       const version = Number(this.db.prepare('PRAGMA user_version').get()?.user_version);
-      if (version > 19) throw Error('此工作区数据库需要更新版本的 Weave。');
+      if (version > 20) throw Error('此工作区数据库需要更新版本的 Weave。');
       if (version === 0) this.transaction(() => this.db.exec(
         'CREATE TABLE workflows (id TEXT PRIMARY KEY, name TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);' +
         'CREATE TABLE workflow_versions (id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE, graph_json TEXT NOT NULL, created_at TEXT NOT NULL);' +
@@ -218,6 +218,18 @@ export class Store {
         ALTER TABLE planning_sessions ADD COLUMN template_seed_json TEXT;
         PRAGMA user_version=19;
       `));
+      if(version<20)this.transaction(()=>this.db.exec(`
+        CREATE TABLE team_ledgers (
+          run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE, owner_node TEXT NOT NULL,
+          max_dispatches INTEGER NOT NULL, max_wall_ms INTEGER NOT NULL, elapsed_ms INTEGER NOT NULL DEFAULT 0,
+          active_count INTEGER NOT NULL DEFAULT 0, active_since INTEGER, PRIMARY KEY(run_id,owner_node)
+        );
+        INSERT OR IGNORE INTO team_ledgers(run_id,owner_node,max_dispatches,max_wall_ms)
+          SELECT run_id,owner_node,json_extract(policy_json,'$.budget.maxDispatches'),
+            1000*json_extract(policy_json,'$.budget.maxWallTimeSeconds') FROM team_activations ORDER BY rowid;
+        CREATE INDEX dispatches_unclean ON dispatches(id) WHERE process_clean=0 OR cleanup_error IS NOT NULL;
+        PRAGMA user_version=20;
+      `));
     } catch (error) { this.db.close(); throw error; }
   }
   transaction<T>(fn: () => T): T {
@@ -335,10 +347,15 @@ export class Store {
   recover(reset: (state: RunState) => RunState) {
     this.transaction(() => {
       const ids = this.runningIds(), now = this.timestamp();
+      this.db.exec(`UPDATE team_ledgers AS l SET elapsed_ms=min(max_wall_ms,elapsed_ms+max(0,coalesce((
+        SELECT CAST(unixepoch(max(e.ts),'subsec')*1000 AS INTEGER)
+        FROM events e JOIN dispatches d ON d.id=e.dispatch_id JOIN team_activations a ON a.id=d.team_id
+        WHERE a.run_id=l.run_id AND a.owner_node=l.owner_node AND d.status IN ('running','waiting','retrying')
+      ),active_since)-active_since)),active_count=0,active_since=NULL WHERE active_count>0;`);
       this.db.prepare("UPDATE dispatches SET status='interrupted',ended_at=? WHERE status IN ('running','waiting','retrying')").run(now);
       this.db.exec(`UPDATE delegations SET status='cancelled',team_reserved=0 WHERE team_id IS NULL AND status IN ('queued','running');
         UPDATE delegations SET status='interrupted',team_reserved=0 WHERE team_id IS NOT NULL AND status='running';
-        UPDATE mailbox SET status='cancelled',team_reserved=0 WHERE status='queued';`);
+        UPDATE mailbox SET status='cancelled',team_reserved=0 WHERE status='queued' AND team_id IS NULL;`);
       for (const id of ids) this.writeRun(id, reset(this.state(this.run(id))), 'paused', this.dispatches(id).find(dispatch=>dispatch.cleanup_error)?.cleanup_error ?? 'Weave 已重启，请确认后重试。');
     });
   }

@@ -101,7 +101,7 @@ export function invocation(id: Cli, prompt: string, output: string, planning = f
   }
   if (id === 'claude') {
     const limits = planning ? ['--tools', '', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
-      '--no-session-persistence', '--settings', '{"disableAllHooks":true}']
+      '--no-session-persistence']
       : permission==='full'?['--dangerously-skip-permissions']
       : permission==='read-only'?['--permission-mode','dontAsk','--tools','Read,Glob,Grep,LS']
       : permission==='workspace-write-no-shell'?['--permission-mode','acceptEdits','--tools','Read,Glob,Grep,LS,Edit,Write,MultiEdit']
@@ -218,22 +218,21 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
           await writeFile(secretPath,secret,{mode:0o600,flag:'wx'});
         }
         const launch = providerLaunch(id, options.profile, options.model, secretPath);
-        if(id==='claude'&&!planning&&options.permission!=='full'){
+        if(id==='claude'){
           const index=launch.args.indexOf('--settings');
           const settings=index<0?{}:JSON.parse(launch.args[index+1]);
-          const sandbox=(options.permission??'workspace-write')==='workspace-write';
-          settings.sandbox=sandbox?{enabled:true,failIfUnavailable:true,autoAllowBashIfSandboxed:true,allowUnsandboxedCommands:false,
-            filesystem:{denyRead:options.denyRead??[],allowWrite:[]}}:{enabled:false};
-          if(options.denyRead?.length)settings.permissions={deny:options.denyRead.flatMap(path=>{
-            const target='/'+path.replaceAll('\\','/');
-            return ['Read','Edit','Write','Glob','Grep'].flatMap(tool=>[target,target+'/**'].map(rule=>tool+'('+rule+')'));
-          })};
-          let settingsArg=JSON.stringify(settings);
-          if(options.launcher){
-            const path=join(options.turnDirectory??temp,'claude-settings.json');
-            await writeFile(path,settingsArg,{mode:0o600,flag:'wx'});
-            settingsArg=path;
+          if(planning)settings.disableAllHooks=true;
+          else if(options.permission!=='full'){
+            const sandbox=(options.permission??'workspace-write')==='workspace-write';
+            settings.sandbox=sandbox?{enabled:true,failIfUnavailable:true,autoAllowBashIfSandboxed:true,allowUnsandboxedCommands:false,
+              filesystem:{denyRead:options.denyRead??[],allowWrite:[]}}:{enabled:false};
+            if(options.denyRead?.length)settings.permissions={deny:options.denyRead.flatMap(path=>{
+              const target='//'+path.replaceAll('\\','/').replace(/^\/+/, '');
+              return ['Read','Edit','Write','Glob','Grep'].flatMap(tool=>[target,target+'/**'].map(rule=>tool+'('+rule+')'));
+            })};
           }
+          const settingsArg=join(temp,'claude-settings.json');
+          await writeFile(settingsArg,JSON.stringify(settings),{mode:0o600,flag:'wx'});
           if(index<0)launch.args.push('--settings',settingsArg);
           else launch.args[index+1]=settingsArg;
         }

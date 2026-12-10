@@ -12,6 +12,8 @@ export function teamPolicyIssue(value:unknown): string {
   if (permissionCeiling!==undefined&&permissionCeiling!=='read-only'&&permissionCeiling!=='workspace-write' ||
       defaultWorkspace!==undefined&&defaultWorkspace!=='shared'&&defaultWorkspace!=='worktree')
     return '成员权限上限需为只读或工作区可写，工作区需为共享或独立。';
+  if(permissionCeiling==='workspace-write'&&defaultWorkspace==='shared')
+    return '可写团队必须使用独立 worktree，禁止共享写入。';
   if (!record(budget) || !Object.keys(budget).every(key=>['maxDispatches','maxWallTimeSeconds'].includes(key)) ||
       !within(budget.maxDispatches,1,80) || !within(budget.maxWallTimeSeconds,1,14400)) return '团队派发次数或截止时间无效。';
   return '';

@@ -103,7 +103,7 @@ test('rejects busy dismissal and counts dismissed members toward the run total',
 
 test('serializes concurrent requests for the last member and uses one submit-only final turn',async()=>{
   await singleSlot();
-  const {run}=await launchTeam(linear('预算',supervisor('lead','[parallel-tools] '+[
+  const {run}=await launchTeam(linear('预算',supervisor('lead','[parallel-tools] [remind] '+[
     recruit('one',{resultFile:receipt('one'),allowEither:true}),
     recruit('two',{resultFile:receipt('two'),allowEither:true}),
     recruit('after',{afterDelegation:true,expectError:'不允许调用'}),
@@ -112,6 +112,9 @@ test('serializes concurrent requests for the last member and uses one submit-onl
   expect(memberRows(run.id)).toHaveLength(1);
   expect(jobs(run.id)).toHaveLength(1);
   expect(attempts().map(row=>row.final)).toEqual([0,0,1]);
+  const owner=app.store.dispatches(run.id).find(item=>item.turn_kind==='workflow')!;
+  const events=await api('dispatches/'+owner.id+'/events');
+  expect(events.some((item:{event:{text?:string}})=>item.event.text?.startsWith('提交提醒 1/2'))).toBe(true);
   const outcomes=await Promise.all(['one','two'].map(id=>readFile(receipt(id),'utf8')));
   expect(outcomes.filter(outcome=>outcome.includes('delegationId'))).toHaveLength(1);
   expect(outcomes.filter(outcome=>outcome.includes('累计招募上限'))).toHaveLength(1);
@@ -145,7 +148,7 @@ test.each(['queued','result'])('recovers without repeating a completed or unstar
   if(boundary==='result')expect(executions[0].id).toBe(original.child_dispatch_id);
 },15000);
 
-test('pauses active work at the absolute deadline and rejects invalid team policies',async()=>{
+test('pauses active work when its active time is exhausted and rejects invalid team policies',async()=>{
   await singleSlot();
   const invalid=linear('不支持权限',supervisor('lead','',{...policy,permissionCeiling:'full'} as unknown as TeamPolicy));
   await api('workflows','POST',{graph:invalid},422);
@@ -153,7 +156,7 @@ test('pauses active work at the absolute deadline and rejects invalid team polic
     ...policy,budget:{...policy.budget,maxWallTimeSeconds:1},
   })));
   const state=await runStatus(run.id,'paused');
-  expect(state.reason).toContain('截止时间');
+  expect(state.reason).toContain('活跃时长');
   expect(state.teams[0].dispatches).toBe(1);
   expect(app.store.dispatches(run.id)).toHaveLength(1);
 });
@@ -205,9 +208,63 @@ test('a second loop activation cannot use the first team and does not refill its
     link('again','lead'),link('lead','end',{op:'equals',field:'ready',value:'true'})];
   const {run}=await launchTeam(design);
   const view=await runStatus(run.id,'done');
-  expect(view.teams).toHaveLength(2);
-  expect(view.teams[0].activation).not.toBe(view.teams[1].activation);
-  expect(view.teams[0].deadline).toBe(view.teams[1].deadline);
+  expect(view.teams).toHaveLength(1);
+  expect(app.store.db.prepare('SELECT id FROM team_activations WHERE run_id=?').all(run.id)).toHaveLength(2);
+  expect(view.teams[0].dispatches).toBe(4);
   expect(memberRows(run.id)).toHaveLength(1);
   expect(jobs(run.id)).toHaveLength(1);
 },15000);
+
+test('freezes active time across a long pause and a service restart',async()=>{
+  await singleSlot();
+  const gate=receipt('ready');
+  const {run}=await launchTeam(linear('暂停耗时',supervisor('lead','[delay=300] [fail-until='+gate+']',{
+    ...policy,budget:{...policy.budget,maxWallTimeSeconds:2},
+  })));
+  const paused=await runStatus(run.id,'paused');
+  const charged=paused.teams[0].activeElapsedMs;
+  expect(charged).toBeGreaterThan(250);
+  await app.close();
+  await new Promise(resolve=>setTimeout(resolve,2500));
+  await restart();
+  expect((await api('runs/'+run.id)).teams[0].activeElapsedMs).toBe(charged);
+  await writeFile(gate,'available');
+  await api('runs/'+run.id+'/continue','POST',{});
+  expect((await runStatus(run.id,'done')).teams[0].remainingMs).toBeGreaterThan(0);
+},15000);
+
+test('preserves queued jobs on active time exhaustion and audits explicit extension',async()=>{
+  await singleSlot();
+  const {run}=await launchTeam(linear('保留委托',supervisor('lead',[
+    recruit('slow',{prompt:'[node=slow] [delay=2600]'}),recruit('queued'),
+  ].join(' '),{...policy,budget:{...policy.budget,maxWallTimeSeconds:2}})));
+  const paused=await runStatus(run.id,'paused');
+  expect(paused.reason).toContain('活跃时长');
+  const before=jobs(run.id);
+  expect(before.map(job=>job.status)).toEqual(['interrupted','queued']);
+  expect(before[1].child_dispatch_id).toBeNull();
+  await api('runs/'+run.id+'/continue','POST',{teamBudget:{ownerNode:'lead',addWallTimeSeconds:8}});
+  const finished=await runStatus(run.id,'done',16000);
+  expect(jobs(run.id).map(job=>job.id)).toEqual(before.map(job=>job.id));
+  expect(jobs(run.id).map(job=>job.status)).toEqual(['done','done']);
+  expect(finished.records.find((row:{title:string})=>row.title==='追加团队预算')?.output).toContain('"wallTimeSeconds":10');
+},24000);
+
+test('charges concurrent member leases once and excludes their queue wait',async()=>{
+  const gate=receipt('parallel-finish');
+  const {run}=await launchTeam(linear('并行计时',supervisor('lead',[
+    recruit('one',{prompt:'[node=one] [wait-for='+gate+']'}),
+    recruit('two',{prompt:'[node=two] [wait-for='+gate+']'}),
+  ].join(' '),{...policy,maxConcurrent:2})));
+  const ledger=()=>app.store.db.prepare('SELECT active_count FROM team_ledgers WHERE run_id=?').get(run.id);
+  await vi.waitFor(()=>expect(ledger()?.active_count).toBe(2),waitFor());
+  const before=(await api('runs/'+run.id)).teams[0].activeElapsedMs;
+  const began=performance.now();
+  await new Promise(resolve=>setTimeout(resolve,240));
+  const during=(await api('runs/'+run.id)).teams[0].activeElapsedMs-before;
+  expect(during).toBeGreaterThan(180);
+  expect(during).toBeLessThan((performance.now()-began)*1.5);
+  await writeFile(gate,'finish');
+  await runStatus(run.id,'done');
+  expect(ledger()?.active_count).toBe(0);
+},17000);

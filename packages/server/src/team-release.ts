@@ -1,9 +1,15 @@
-import { ancestors, schema } from '@weave/core';
+import { ancestors, gitDeliveryProducers, schema, worktreeDefaults } from '@weave/core';
 import type { Graph } from '@weave/core';
 import { memberIsolationCommand, memberIsolationIssue } from './member-isolation.js';
 
 export function teamReleaseIssues(graph:Graph,hasBase:boolean){
   const issues:{nodeId:string;summary:string}[]=[];
+  const producers=gitDeliveryProducers(graph);
+  if(hasBase&&producers.size)for(const node of worktreeDefaults(graph,true).nodes){
+    if(node.type!=='agent'||!producers.has(node.id)||(node.permission??(node.team?'read-only':'workspace-write'))==='read-only')continue;
+    if(node.workspace!=='worktree')issues.push({nodeId:node.id,summary:node.name+'：Git 交付链路中的可写节点必须使用独立 worktree。'});
+    else if(!memberIsolationCommand())issues.push({nodeId:node.id,summary:'Git 交付链路需要可用的仓库只读挂载。'});
+  }
   const reachable={...graph,edges:graph.edges.filter(edge=>edge.phases?
     edge.phases.first.op!=='never'||edge.phases.rework.op!=='never':edge.op!=='never')};
   const fields=(node:Graph['nodes'][number])=>schema(node).filter(field=>field.type==='artifact')
@@ -12,7 +18,7 @@ export function teamReleaseIssues(graph:Graph,hasBase:boolean){
   for(const owner of graph.nodes){
     if(owner.type!=='agent'||!owner.team)continue;
     const writableMembers=owner.team.permissionCeiling==='workspace-write';
-    if(!writableMembers&&owner.permission!=='workspace-write'&&owner.permission!=='workspace-write-no-shell')continue;
+    if(!writableMembers)continue;
     const add=(summary:string)=>issues.push({nodeId:owner.id,summary});
     if(!hasBase)add('可写团队需要有提交的 Git 基线，请先提交项目或选择只读团队。');
     if(writableMembers&&!memberIsolationCommand())add(memberIsolationIssue);

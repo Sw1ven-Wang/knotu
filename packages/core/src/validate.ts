@@ -1,5 +1,5 @@
 import { ancestors, goalInput, hasInputSource, inputSources, schema } from './contracts.js';
-import { fieldMapIssue } from './field-map.js';
+import { edgeInputFields, fieldMapIssue } from './field-map.js';
 import { conditionIssue, phaseNames, phaseRule } from './routing.js';
 import type { Graph, Issue, Phase } from './types.js';
 import { teamPolicyIssue } from './team-policy.js';
@@ -8,9 +8,11 @@ import { teamPolicyIssue } from './team-policy.js';
 export function validateGraph(graph: Graph, { connected = true }: { connected?: boolean } = {}): Issue[] {
   const issues: Issue[] = [];
   const byId = new Map(graph.nodes.map(node => [node.id, node]));
+  if(graph.goal.length>24000||graph.limit!==undefined&&(!Number.isSafeInteger(graph.limit)||graph.limit<0))
+    issues.push({code:'configuration',message:'工作流目标或总步数上限无效。'});
   if (byId.size !== graph.nodes.length) issues.push({ code: 'duplicate-node', message: '节点 ID 重复' });
   for (const node of graph.nodes) if (node.type==='agent' && node.team!==undefined) {
-    const issue = teamPolicyIssue(node.team) || (node.permission==='full'?'主管 Agent 不支持完全访问。':'');
+    const issue = teamPolicyIssue(node.team) || ((node.permission??'read-only')!=='read-only'?'主管 Agent 必须使用只读权限。':'');
     if (issue) issues.push({code:'team',nodeId:node.id,message:node.name+'：'+issue});
   }
   if (new Set(graph.edges.map(edge => edge.id)).size !== graph.edges.length) {
@@ -30,9 +32,16 @@ export function validateGraph(graph: Graph, { connected = true }: { connected?: 
     channelIds.add(channel.id);
     for (const kind of Array.isArray(channel.kinds)?channel.kinds:[]) channelKinds.add(JSON.stringify([channel.from,channel.to,kind]));
   }
+  const published=new Set(['goal','round','incoming','material']);
   for (const node of graph.nodes) {
+    if(node.type==='agent')for(const field of schema(node)){
+      if(!field.publish)continue;
+      if(published.has(field.publish))issues.push({code:'publish',nodeId:node.id,message:'重复的工作流变量 '+field.publish});
+      published.add(field.publish);
+    }
     if (node.type === 'end' && node.deliver && node.deliver !== 'auto' &&
-      !ancestors(graph, node.id).some(prior => schema(prior).some(field => prior.id + '.' + field.name === node.deliver))) {
+      !ancestors(graph, node.id).some(prior => schema(prior).some(field => prior.id + '.' + field.name === node.deliver||
+        field.publish&&'var.'+field.publish===node.deliver))) {
       issues.push({ code: 'delivery', nodeId: node.id, message: node.name + ' 的交付字段 ' + node.deliver + ' 已失效，请重新选择交付内容' });
     }
   }
@@ -59,6 +68,7 @@ export function validateGraph(graph: Graph, { connected = true }: { connected?: 
         message: node.name + ' 的输入 ' + field.name + ' 引用了无效来源 ' + field.source });
     }
   }
+  const pairs=new Set<string>();
   for (const edge of graph.edges) {
     const from = byId.get(edge.from), to = byId.get(edge.to);
     const issue = (code: string, message: string) => issues.push({ code, edgeId: edge.id, message });
@@ -67,6 +77,10 @@ export function validateGraph(graph: Graph, { connected = true }: { connected?: 
       continue;
     }
     const prefix = from.name + ' → ' + to.name + ' · ';
+    const pair=JSON.stringify([from.id,to.id]);
+    if(from===to||from.type==='end'||to.type==='start'||pairs.has(pair))
+      issue('direction',prefix+'连线方向无效或重复');
+    pairs.add(pair);
     for (const phase of Object.keys(phaseNames) as Phase[]) {
       const reason = conditionIssue(from, phaseRule(edge, phase));
       if (reason) issue('condition', prefix + phaseNames[phase] + '：' + reason);
@@ -76,7 +90,10 @@ export function validateGraph(graph: Graph, { connected = true }: { connected?: 
       if (reason) issue('field-map', prefix + reason);
       continue;
     }
+    const targets=new Set<string>();
     for (const binding of edge.bindings ?? []) {
+      if(targets.has(binding.target))issue('binding',prefix+'同一条消息中接收字段重复');
+      targets.add(binding.target);
       if (!schema(from).some(field => field.name === binding.source)) issue('binding', prefix + '消息字段 ' + binding.source + ' 已失效');
     }
     for (const [name, source] of Object.entries(edge.inputMap ?? {})) {
@@ -85,6 +102,25 @@ export function validateGraph(graph: Graph, { connected = true }: { connected?: 
         issue('input-map', prefix + source + ' → ' + name + ' 不存在或类型不匹配');
       }
     }
+  }
+  const visiting=new Set<string>(),done=new Set<string>();
+  function cycle(id:string,skip:(id:string)=>boolean):boolean{
+    if(skip(id)||done.has(id))return false;
+    if(visiting.has(id))return true;
+    visiting.add(id);
+    if(graph.edges.some(edge=>edge.from===id&&byId.has(edge.to)&&cycle(edge.to,skip)))return true;
+    visiting.delete(id);
+    done.add(id);
+    return false;
+  }
+  if(graph.nodes.some(node=>cycle(node.id,id=>byId.get(id)?.type==='loop')))
+    issues.push({code:'cycle',message:'循环回路必须经过返工节点'});
+  else if(!graph.limit){
+    visiting.clear();done.clear();
+    if(graph.nodes.some(node=>cycle(node.id,id=>{
+      const node=byId.get(id);
+      return node?.type==='loop'&&(node.maxReworks??0)>0;
+    })))issues.push({code:'unbounded-loop',message:'循环需要正数的总步数或返工上限。'});
   }
   if (!connected) return issues;
   const starts = graph.nodes.filter(node => node.type === 'start'), ends = graph.nodes.filter(node => node.type === 'end');
@@ -122,4 +158,33 @@ export function validateGraph(graph: Graph, { connected = true }: { connected?: 
       message: '「' + node.name + '」还没有通往交付节点的路径，请连接下一步' });
   }
   return issues;
+}
+
+export function gitDeliveryProducers(graph:Graph):Set<string>{
+  const result=new Set<string>();
+  for(const end of graph.nodes){
+    if(end.type!=='end')continue;
+    const seen=new Set<string>();
+    for(const node of artifactDeliverySources(graph,end.id))for(const source of [node,...ancestors(graph,node.id)])seen.add(source.id);
+    for(const id of seen)for(const channel of graph.channels??[])
+      if(channel.from===id&&channel.kinds.includes('delegate'))seen.add(channel.to);
+    for(const node of graph.nodes)if(seen.has(node.id)&&node.type==='agent')result.add(node.id);
+  }
+  return result;
+}
+
+export function artifactDeliverySources(graph:Graph,endId:string){
+  const end=graph.nodes.find(node=>node.id===endId);
+  if(end?.type!=='end')return [];
+  if(end.deliver&&end.deliver!=='auto')return ancestors(graph,end.id).filter(node=>schema(node).some(field=>
+    field.type==='artifact'&&(end.deliver===node.id+'.'+field.name||field.publish&&end.deliver==='var.'+field.publish)));
+  return ancestors(graph,end.id).filter(node=>graph.edges.some(edge=>{
+    if(edge.from!==node.id||edge.to!==end.id)return false;
+    if(!edge.fieldMap){
+      const fields=edgeInputFields(edge,null,end,node);
+      return fields.length===1&&fields[0].type==='artifact';
+    }
+    const {links}=edge.fieldMap;
+    return links.length===1&&!links[0].key&&schema(node).some(field=>field.name===links[0].source&&field.type==='artifact');
+  }));
 }

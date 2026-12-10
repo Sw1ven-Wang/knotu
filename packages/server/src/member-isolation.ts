@@ -26,11 +26,18 @@ export function memberIsolationCommand(){
   return command;
 }
 
+const namespace=(command:string,readOnlyRoots:string[])=>[command,'--die-with-parent','--unshare-pid','--bind','/','/',
+  '--dev','/dev','--proc','/proc',...readOnlyRoots.flatMap(path=>['--ro-bind',path,path])];
+
+export function isolateRepository(command:string,cwd:string,readOnlyRoots:string[]){
+  return [...namespace(command,readOnlyRoots),'--chdir',cwd,'--'];
+}
+
 export function isolateMember(command:string, root:string, checkout:string|undefined, cwd:string,
-  blocked:string[], turnRoot:string, ownTurn?:string){
+  blocked:string[], turnRoot:string, ownTurn:string|undefined,readOnlyRoots:string[],readOnly:boolean){
   mkdirSync(root,{recursive:true,mode:0o700});
-  const mounts=[command,'--die-with-parent','--unshare-pid','--bind','/','/','--dev','/dev','--proc','/proc','--tmpfs',root];
-  if(checkout)mounts.push('--bind',checkout,checkout);
+  const mounts=[...namespace(command,readOnlyRoots),'--tmpfs',root];
+  if(checkout)mounts.push(readOnly?'--ro-bind':'--bind',checkout,checkout);
   if(existsSync(turnRoot)){
     mounts.push('--tmpfs',turnRoot);
     if(ownTurn)mounts.push('--bind',ownTurn,ownTurn);

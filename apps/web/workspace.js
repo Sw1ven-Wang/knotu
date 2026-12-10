@@ -158,6 +158,7 @@ function renderRunner(){
   if(sideTab==='result'&&currentRun?.release)renderPublishedArtifact(body,currentRun);
   if(sideTab==='result'&&currentRun){
     for(const meeting of currentRun.meetings??[])body.append(teamMeetingCard(currentRun,meeting));
+    for(const team of currentRun.teams??[])body.append(teamBudgetPanel(currentRun,team));
     if(currentRun.status==='done'&&currentRun.members?.length)body.append(planButton('提取团队模板',()=>extractTeamTemplate(currentRun)));
   }
   foot.innerHTML=running?btn('暂停运行','square','dark primary'):btn(ready?'再次运行':'运行工作流','play','dark primary');

@@ -57,14 +57,14 @@ function direct(fixture: Graph) {
 }
 
 test('creates and reopens the versioned SQLite schema with all architecture tables', () => {
-  expect(app.store.db.prepare('PRAGMA user_version').get()?.user_version).toBe(19);
+  expect(app.store.db.prepare('PRAGMA user_version').get()?.user_version).toBe(20);
   expect(app.store.db.prepare('PRAGMA foreign_keys').get()?.foreign_keys).toBe(1);
   expect(app.store.db.prepare('PRAGMA journal_mode').get()?.journal_mode).toBe('wal');
   const tables = app.store.db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(row => row.name);
   expect(tables).toEqual(expect.arrayContaining(['workflows','workflow_versions','provider_profiles','agent_sessions','runs','dispatches',
     'events','submissions','delegations','mailbox','discussions','orchestration_log','planning_sessions','planning_turns']));
   const second = new Store(join(directory, 'weave.sqlite'));
-  expect(second.db.prepare('PRAGMA user_version').get()?.user_version).toBe(19);
+  expect(second.db.prepare('PRAGMA user_version').get()?.user_version).toBe(20);
   second.db.close();
 });
 
@@ -73,7 +73,7 @@ test('upgrades a v15 store while preserving its saved graph', () => {
   const previous = new Store(database);
   const saved = previous.saveWorkflow(linear('已有工作流',agent('old','codex')),'old-workflow',true);
   previous.db.exec(`DROP TABLE planning_turns; DROP TABLE planning_sessions;
-    DROP TABLE team_meetings;
+    DROP INDEX dispatches_unclean; DROP TABLE team_ledgers; DROP TABLE team_meetings;
     DROP TABLE run_members; DROP TABLE team_attempts; DROP TABLE team_activations;
     ALTER TABLE dispatches DROP COLUMN team_id; ALTER TABLE dispatches DROP COLUMN team_mail_id;
     ALTER TABLE delegations DROP COLUMN team_id; ALTER TABLE delegations DROP COLUMN team_reserved;
@@ -82,7 +82,7 @@ test('upgrades a v15 store while preserving its saved graph', () => {
   previous.db.close();
   const upgraded = new Store(database);
   try {
-    expect(upgraded.db.prepare('PRAGMA user_version').get()?.user_version).toBe(19);
+    expect(upgraded.db.prepare('PRAGMA user_version').get()?.user_version).toBe(20);
     expect(upgraded.workflow(saved.id).version_id).toBe(saved.versionId);
     expect(upgraded.version(saved.versionId).nodes.find(node => node.id === 'old')).toMatchObject({ cli:'codex' });
     expect(upgraded.db.prepare('SELECT count(*) AS n FROM planning_turns').get()?.n).toBe(0);
@@ -347,3 +347,22 @@ test('admits queued planning before the tail of a long workflow', async () => {
   await vi.waitFor(async()=>expect(await api('jobs/'+plan)).toMatchObject({status:'done'}),{timeout:3500,interval:20});
   expect((await api('runs/'+run.id)).status).toBe('running');
 });
+
+test('rejects the same structural errors on canvas save, preflight and historical run startup',async()=>{
+  const a=agent('a','codex'),b=agent('b','codex');
+  const cases=[
+    {graph:graph('无返工环',[start,a,b,end],[link('start','a'),link('a','b'),link('b','a'),link('b','end')]),error:'循环回路'},
+    {graph:{...graph('无界返工',[start,a,{...loop,maxReworks:0},end],
+      [link('start','a'),link('a','loop'),link('loop','a'),link('a','end')]),limit:0},error:'返工上限'},
+    {graph:linear('可写主管',{...a,permission:'workspace-write',team:{allowedClis:['codex'],maxConcurrent:1,maxAgents:1,
+      budget:{maxWallTimeSeconds:10,maxDispatches:5}}}),error:'必须使用只读权限'},
+  ];
+  for(const item of cases){
+    expect((await api('workflows','POST',{graph:item.graph},422)).error).toContain(item.error);
+    const saved=app.store.saveWorkflow(item.graph,randomUUID(),true);
+    const checked=await api('workflows/'+saved.id+'/preflight','POST');
+    expect(checked.blocked).toBe(true);
+    expect(checked.issues.some((issue:{summary:string})=>issue.summary.includes(item.error))).toBe(true);
+    expect((await api('workflows/'+saved.id+'/runs','POST',undefined,422)).error).toContain(item.error);
+  }
+},16000);

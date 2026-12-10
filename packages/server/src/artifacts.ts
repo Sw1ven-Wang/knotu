@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { constants, closeSync, fstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { constants, closeSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import type { AgentNode, Data } from '@weave/core';
 import { schema } from '@weave/core';
@@ -40,8 +40,8 @@ export class Artifacts {
     visit(value,0);
     return [...result.values()];
   }
-  private async commitRef(row:RunRow,node:string,dispatch:string|null,cwd:string,parent:string,commitSha?:string):Promise<Artifact> {
-    const sha=commitSha??await head(cwd);
+  private async commitRef(row:RunRow,node:string,dispatch:string|null,cwd:string,parent:string):Promise<Artifact> {
+    const sha=await head(cwd);
     const tree=(await git(cwd,['rev-parse',sha+'^{tree}'])).trim();
     const artifact=this.record(row.id,node,dispatch,{kind:'git-commit',sha,tree,parent});
     await git(this.trees.workspace,['update-ref','refs/weave/artifacts/'+artifact.id,sha,'0'.repeat(sha.length)]);
@@ -103,17 +103,6 @@ export class Artifacts {
       output:snapshot?JSON.stringify(snapshot):'本回合没有 Git 改动。'}]);
     return stream?{...output,item:fields}:fields;
   }
-  async captureSharedMember(row:RunRow,dispatch:DispatchRow,cwd:string,output:Data,initialHead:string,currentHead:string){
-    if(currentHead===initialHead)return {...output,artifact:null};
-    for(const base of [row.base_sha,initialHead]){
-      try{await git(cwd,['merge-base','--is-ancestor',base!,currentHead]);}
-      catch{throw Error('共享成员的提交必须基于本次运行及回合起始的 Git 提交。');}
-    }
-    const raw=await git(cwd,['diff','--raw','--no-renames','--ignore-submodules=none','-z',row.base_sha!,currentHead,'--']);
-    if(raw.split('\0').some((part,index)=>index%2===0&&/^:(?:160000 [0-7]+|[0-7]+ 160000) /.test(part)))
-      throw Error('产物包含 Git 子模块或嵌套仓库变更，拒绝登记。');
-    return {...output,artifact:await this.commitRef(row,dispatch.node_key,dispatch.id,cwd,initialHead,currentHead)};
-  }
   async diff(row:RunRow,sha:string,stat=false){
     if(!row.base_sha)throw new HttpError(409,'运行没有 Git 基准。');
     const args=['diff','--no-ext-diff','--no-textconv',stat?'--stat':'--patch',row.base_sha,sha,'--'];
@@ -124,6 +113,20 @@ export class Artifacts {
       if(['ENOBUFS','ERR_CHILD_PROCESS_STDIO_MAXBUFFER'].includes((error as NodeJS.ErrnoException).code??''))return '差异超过显示上限。';
       throw error;
     }
+  }
+  async stageResolved(cwd:string,original:string[]){
+    const root=realpathSync(cwd), allowed=new Set(original);
+    const resolved=(await conflictFiles(cwd)).filter(file=>{
+      if(!allowed.has(file))return false;
+      const path=join(root,file);
+      if(!path.startsWith(root+sep))return false;
+      try{
+        const entry=lstatSync(path);
+        if(!entry.isFile()||entry.size>16*1024*1024||realpathSync(path)!==path)return false;
+        return !/^(?:<{7,}|={7,}|>{7,}|\|{7,})(?:[ \t]|$)/m.test(readFileSync(path,'utf8'));
+      }catch(error){return (error as NodeJS.ErrnoException).code==='ENOENT';}
+    });
+    if(resolved.length)await git(cwd,['--literal-pathspecs','add','-A','--',...resolved]);
   }
   async mergeArtifacts(row:RunRow,node:{id:string;name:string},cwd:string,refs:Artifact[],finish=false){
     const base=refs[0].sha;
