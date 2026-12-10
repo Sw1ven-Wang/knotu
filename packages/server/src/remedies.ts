@@ -334,8 +334,9 @@ export class Remedies {
       for(const task of tasks){
         const failure=this.recentFailure(task);
         if(failure){
-          const remedy=this.manualFailure(task,failure);
-          maintenanceChecks.push({...task.check,summary:remedy.title,remedy,remedies:[remedy]});
+          const failureRemedy=this.manualFailure(task,failure);
+          const remedy={...failureRemedy,title:'手动检查'};
+          maintenanceChecks.push({...task.check,summary:failureRemedy.title,remedy,remedies:[remedy]});
           continue;
         }
         const outcome=await (this.running.get(this.runningKey(task))??this.execute(task,'auto'));
