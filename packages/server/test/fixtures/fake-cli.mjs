@@ -549,6 +549,16 @@ if(pausedConsultation){
  }catch(error){if(error.code!=='EEXIST')throw error;}
 }
 const initialAskJson=/\[ask-json-to=([^\]]+)\]/.exec(prompt)?.[1];
+if(prompt.includes('[git-pair]')){
+ const file=resume?'second.txt':'first.txt';
+ if(resume&&!existsSync('first.txt'))throw Error('First subturn Git commit was reset');
+ await writeFile(file,file);
+ execFileSync('git',['add','--',file]);
+ execFileSync('git',['-c','user.name=Fixture','-c','user.email=fixture@example.test','commit','-m','fixture '+file]);
+ if(format==='codex')console.log(JSON.stringify({type:'item.completed',item:{
+  id:'commit',type:'command_execution',command:'git commit',aggregated_output:'',exit_code:0,status:'completed',
+ }}));
+}
 const finalAsk=!consultation&&!answered&&initialAskJson?{weave_ask:{to:initialAskJson,question:'请建议检查范围',context:{scope:'tests'}}}:undefined;
 let finalConsultation;
 if(answered&&fields.result&&prompt.includes('[consult-result]'))data.result=JSON.stringify(answered);

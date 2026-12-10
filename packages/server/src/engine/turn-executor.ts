@@ -99,7 +99,7 @@ export class TurnExecutor {
     const poolItem=dispatch?.turn_kind==='pool_item'?this.ctx.pool.assignment(dispatch.id):undefined;
     if(dispatch?.turn_kind==='pool_item'&&!poolItem)throw Error('池项派发已失效。');
     const {node,session,row,inbound,knownCwd,member,writableMember,reviewing,memberRefs,isolated,cwd,initialHead,memberConflicts}=
-      await resolveTurnWorkspace(this.ctx,{node:options.node,dispatch,overrideCwd,inputs:body.inputs,consultation,poolWorker:Boolean(poolItem)});
+      await resolveTurnWorkspace(this.ctx,{node:options.node,dispatch,overrideCwd,inputs:body.inputs,round:body.round,consultation,poolWorker:Boolean(poolItem)});
     const profile = node?.providerProfile ? this.ctx.providers.load(node.providerProfile, cli) : undefined;
     const useTools=Boolean(dispatch&&node&&freeText===undefined);
     const lockPath=isolated?this.ctx.worktrees.pathFor(row!,isolated):cwd;
@@ -114,7 +114,8 @@ export class TurnExecutor {
             throw error;
           }
         }
-        return this.ctx.artifacts.capture(row,dispatch,node,cwd,result,initialHead);
+        return this.ctx.artifacts.capture(row,dispatch,node,cwd,result,initialHead,
+          body.round>1?inbound.find(ref=>ref.sha===initialHead):undefined);
       }):result;
     const useMcp=useTools&&cliCapabilities(cli).mcp;
     const mailbox=useTools&&!discussion&&!consultation&&!poolItem&&dispatch&&node?this.ctx.channels.inbox(dispatch.run_id,node.id):[];
@@ -145,7 +146,7 @@ export class TurnExecutor {
     const turnSignal=budgetSignal?AbortSignal.any([signal,budgetSignal]):signal;
     let leaseOpen=Boolean(teamAttempt), fallbackVerified=false;
     let durableEffects=Boolean(dispatch&&this.ctx.store.dispatch(dispatch.id)?.side_effects);
-    let sideEffects=durableEffects;
+    let sideEffects=false;
     const markSideEffects=(persist=true)=>{
       if(persist&&!durableEffects&&dispatch&&node&&node.permission!=='read-only'){
         this.ctx.store.recordDispatchSideEffects(dispatch.id);
@@ -259,6 +260,8 @@ export class TurnExecutor {
       const resumedSession=node?.reviewTests||neutralRestriction||knownCwd&&knownCwd!==cwd?undefined:session?.cli_session_id??undefined;
       if(dispatch&&!resumedSession&&this.ctx.humanRequests.resumeData(dispatch.id))
         throw Error('原会话无法在当前工作区权限下恢复。请检查工作区后显式重试。');
+      if(dispatch&&durableEffects&&!resumedSession&&session?.cli_session_id)
+        throw Error('原会话无法在当前工作区权限下恢复。'+manualReplayNotice);
       const turn = this.ctx.runner.runTurn(cli,{ prompt:promptText(sections),promptSections:sections,
         onPrompt:dispatch?(parts,isolated)=>this.ctx.eventLog.prompt(dispatch.id,parts,isolated):undefined, tools:credential, useMcp, permission:node?.reviewTests?'workspace-write':node?.permission,
         isolation,checkout:effectiveCheckout,readOnlyRoots,outputSchema,reviewTests:node?.reviewTests,projectConfigRestricted,trustedReview:Boolean(reviewing||effectiveCheckout&&node?.permission==='read-only'),
@@ -580,7 +583,7 @@ export class TurnExecutor {
             this.ctx.changed(dispatch.run_id);
             return;
           }
-          if(error instanceof TurnFailure&&error.kind==='quota_exhausted'&&!persistedEffects&&current.process_clean===1){
+          if(error instanceof TurnFailure&&error.kind==='quota_exhausted'&&!error.afterSideEffects&&current.process_clean===1){
             this.ctx.store.db.prepare("UPDATE dispatches SET status='waiting',wait_reason='human' WHERE id=?").run(dispatch.id);
             this.ctx.lifecycle.pause(dispatch.run_id,error.message, true);
             this.ctx.quota.failure(dispatch.run_id,error,true);
@@ -602,13 +605,15 @@ export class TurnExecutor {
           this.ctx.changed(dispatch.run_id);
           return;
         }
-        if(error instanceof TurnFailure&&error.kind==='quota_exhausted'&&!persistedEffects){
-          if(dispatch.turn_kind==='delegate'){this.ctx.channelFlow.pauseAuxQuota(dispatch,error);return;}
+        if(error instanceof TurnFailure&&error.kind==='quota_exhausted'&&!error.afterSideEffects){
           if(dispatch.turn_kind==='workflow'&&this.ctx.channels.results(dispatch.id,'ask').length){
             this.ctx.channelFlow.pauseAuxQuota(dispatch,error,true);
             return;
           }
-          quotaError=error;
+          if(!persistedEffects){
+            if(dispatch.turn_kind==='delegate'){this.ctx.channelFlow.pauseAuxQuota(dispatch,error);return;}
+            quotaError=error;
+          }
         }
         const hasEffects=persistedEffects||error instanceof TurnFailure&&error.afterSideEffects&&
           (error.kind==='quota_exhausted'||error.kind==='rate_limit');

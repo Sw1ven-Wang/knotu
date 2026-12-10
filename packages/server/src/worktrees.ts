@@ -214,6 +214,12 @@ export class Worktrees {
       return cwd;
     });
   }
+  async reuse(row:RunRow,node:AgentNode){
+    const path=this.pathFor(row,node);
+    if(this.tree(path)?.run_id!==row.id)throw new HttpError(409,'原隔离工作区不可用，请检查后重试。');
+    checkedWorktree(path);
+    return this.cwd(path,true);
+  }
   private async prepare(row:RunRow,node:Pick<AgentNode,'id'|'name'|'sessionPolicy'>,requested:string|null|undefined,path:string,exact:boolean){
     this.assertPersistentAvailable(row,node);
     const persistent=node.sessionPolicy==='persistent';

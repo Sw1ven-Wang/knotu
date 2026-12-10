@@ -9,7 +9,7 @@ import type { EngineRuntime } from './runtime.js';
 type WorkspaceServices = Pick<EngineRuntime,'store'|'sessions'|'artifacts'|'supervisors'|'worktrees'|'workspace'>;
 
 export async function resolveTurnWorkspace(ctx:WorkspaceServices,options:{
-  node?:AgentNode; dispatch?:DispatchRow; overrideCwd?:string; inputs:Data; consultation?:boolean; poolWorker?:boolean;
+  node?:AgentNode; dispatch?:DispatchRow; overrideCwd?:string; inputs:Data; round:number; consultation?:boolean; poolWorker?:boolean;
 }){
   let {node}=options;
   const {dispatch,overrideCwd,inputs,consultation}=options;
@@ -44,11 +44,22 @@ export async function resolveTurnWorkspace(ctx:WorkspaceServices,options:{
     "SELECT 1 FROM dispatches d JOIN agent_sessions s ON s.id=d.session_id WHERE s.cwd=? AND d.id!=? AND (d.status IN ('running','waiting') OR d.process_clean=0) LIMIT 1"
   ).get(plannedCwd,dispatch!.id))throw Error('隔离工作区正在被其他派发使用。');
   const base=member?memberRefs[0]?.sha:inbound[0]?.sha;
-  const cwd=isolated&&!overrideCwd&&!retained?await ctx.worktrees.cwd(await ctx.worktrees.use(row!,isolated,base,reviewing,node?.reviewTests?"audit":reviewing?"review":undefined),true):plannedCwd;
+  const persistedHead=dispatch&&ctx.store.dispatch(dispatch.id)?.initial_head;
+  const savedHead=persistedHead??(dispatch?.turn_kind==='workflow'&&session?.cli_session_id?
+    ctx.store.db.prepare(`SELECT initial_head FROM dispatches WHERE run_id=? AND token_id=? AND node_key=?
+      AND session_id=? AND id<>? AND initial_head IS NOT NULL ORDER BY attempt DESC LIMIT 1`)
+      .get(dispatch.run_id,dispatch.token_id,dispatch.node_key,session.id,dispatch.id)?.initial_head as string|undefined:undefined);
+  const writable=Boolean(isolated&&!reviewing&&!overrideCwd&&!retained&&node?.permission!=='read-only');
+  const reuse=Boolean(writable&&savedHead);
+  const cwd=isolated&&!overrideCwd&&!retained?(reuse?await ctx.worktrees.reuse(row!,isolated):
+    await ctx.worktrees.cwd(await ctx.worktrees.use(row!,isolated,base,reviewing,node?.reviewTests?"audit":reviewing?"review":undefined),true)):plannedCwd;
   if(isolated&&retained&&retained!==await ctx.worktrees.cwd(ctx.worktrees.pathFor(row!,isolated)))
     throw new HttpError(422,'旧会话的工作区不是成员独立 checkout。');
-  const initialHead=isolated&&!overrideCwd?(memberRefs.length>1?memberRefs[0].sha:await head(cwd)):null;
-  const memberConflicts=memberRefs.length>1?await ctx.artifacts.prepareMemberMerge(cwd,node!,memberRefs):[];
+  const initialHead=isolated&&!overrideCwd?(reuse?savedHead!:
+    (memberRefs.length>1||writable&&options.round>1?base??row!.base_sha??await head(cwd):await head(cwd))):null;
+  const memberConflicts=memberRefs.length>1&&!reuse?await ctx.artifacts.prepareMemberMerge(cwd,node!,memberRefs):[];
+  if(writable&&dispatch&&initialHead&&!persistedHead)
+    ctx.store.db.prepare('UPDATE dispatches SET initial_head=? WHERE id=?').run(initialHead,dispatch.id);
   if(knownCwd&&knownCwd!==cwd&&session)ctx.sessions.updateCliId(session.id,null);
   if(session)ctx.store.db.prepare('UPDATE agent_sessions SET cwd=? WHERE id=?').run(cwd,session.id);
   return {node,session,row,inbound,knownCwd,member,writableMember,reviewing,memberRefs,isolated,cwd,initialHead,memberConflicts};

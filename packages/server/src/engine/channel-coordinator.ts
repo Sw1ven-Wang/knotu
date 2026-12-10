@@ -73,7 +73,7 @@ export class Channels {
       if(dispatch.status!=='waiting'||dispatch.wait_reason!=='human'||dispatch.process_clean!==1||dispatch.cleanup_error||
         this.ctx.active.has(dispatch.id)||!state.running.includes(dispatch.token_id)||!this.ctx.humanRequests.resumeData(dispatch.id))continue;
       const node=graph.nodes.find(node=>node.id===dispatch.node_key);
-      if(node?.type!=='agent')continue;
+      if(node?.type!=='agent'||!this.ctx.mayWriteShared(node))continue;
       if(!this.ctx.clis.enabled.includes(node.cli)){
         this.ctx.lifecycle.pause(row.id,node.name+' 使用的 CLI 已停用（'+node.cli+'）。重新启用后可继续运行。');
         return true;

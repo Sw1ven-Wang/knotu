@@ -12,7 +12,7 @@ type Question = {title:string;question:string;options:string[];round:number;task
 export const maxQuestions=3;
 
 export function canAskUser(node:AgentNode,dispatch:DispatchRow) {
-  return node.allowAskUser===true&&node.permission==='read-only'&&!node.team&&!node.reviewTests&&
+  return node.allowAskUser===true&&(node.permission==='read-only'||node.permission==='workspace-write'&&node.workspace==='worktree')&&!node.team&&!node.reviewTests&&
     dispatch.turn_kind==='workflow'&&!dispatch.team_id&&Boolean(dispatch.session_id);
 }
 

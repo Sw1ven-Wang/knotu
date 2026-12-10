@@ -26,7 +26,7 @@ function editCliStep(n){
     field('name','步骤名称',n.name)+
     select('permission','权限级别',{'read-only':'只读','workspace-write':'工作区内可写','workspace-write-no-shell':'可改工作区（无终端沙箱）',full:'完全访问'},n.permission||defaultCliPermission(n.cli))+
     select('reviewTests','审核模式',{off:'常规回合',on:'运行测试后审核'},n.reviewTests?'on':'off')+
-    select('allowAskUser','运行中向人提问',{off:'关闭',on:'允许只读 Agent 提问'},n.allowAskUser?'on':'off')+
+    select('allowAskUser','运行中向人提问',{off:'关闭',on:'允许提问'},n.allowAskUser?'on':'off')+
     select('workspace','执行工作区',{auto:'按流程默认',shared:'共享项目目录',worktree:'独立 Git worktree'},n.workspace||'auto')+
     '<small id="worktreeHint"></small>'+
     '<details class="settingsDetails" '+(n.team?'open':'')+'><summary>主管团队</summary>'+
@@ -84,10 +84,10 @@ function editCliStep(n){
     warning.textContent=permission.value==='workspace-write-no-shell'?'文件编辑由 Claude 文件工具控制，该档禁用终端工具。':
       claude&&permission.value==='workspace-write'?cliHost?.capabilities?.claude?.sandbox?.reason||'':'';
     warning.hidden=!warning.textContent;
-    controls.allowAskUser.disabled=permission.value!=='read-only'||controls.team.value!=='off'||controls.reviewTests.value==='on';
+    controls.allowAskUser.disabled=!(permission.value==='read-only'||permission.value==='workspace-write'&&controls.workspace.value==='worktree')||controls.team.value!=='off'||controls.reviewTests.value==='on';
     $('.fullPermissionWarning').hidden=permission.value!=='full';
   }
-  controls.permission.onchange=controls.team.onchange=controls.reviewTests.onchange=paintPermission;
+  controls.permission.onchange=controls.team.onchange=controls.reviewTests.onchange=controls.workspace.onchange=paintPermission;
   paintPermission();
   updateAgentCapabilities();
   let previousCli=controls.cli.value;
@@ -114,7 +114,7 @@ function editCliStep(n){
     const team=v.team==='off'?undefined:{...(n.team??{allowedClis:enabledCliIds(),maxConcurrent:2,maxAgents:4,
       budget:{maxDispatches:20,maxWallTimeSeconds:1800}}),permissionCeiling:v.team};
     if(team?.permissionCeiling==='workspace-write'&&team.defaultWorkspace==='shared')delete team.defaultWorkspace;
-    return applyNodeChanges(n,{team,allowAskUser:!team&&v.permission==='read-only'&&v.reviewTests!=='on'&&v.allowAskUser==='on'||undefined,reviewTests:v.reviewTests==='on'||undefined,timeoutSeconds,idleTimeoutSeconds,workspace:v.workspace==='auto'?undefined:v.workspace??n.workspace,shareContext:v.shareContext,summaryLimit,cli:v.cli,name:v.name.trim(),prompt:v.task.trim(),delivery:v.delivery,permission:team||v.reviewTests==='on'?'read-only':v.permission,sessionPolicy:v.reviewTests==='on'?'fresh':v.sessionPolicy||'fresh',resumeFailure:v.resumeFailure||'fail',providerProfile:v.providerProfile||'',model:v.model.trim(),inputs:declared,fields});
+    return applyNodeChanges(n,{team,allowAskUser:!team&&(v.permission==='read-only'||v.permission==='workspace-write'&&v.workspace==='worktree')&&v.reviewTests!=='on'&&v.allowAskUser==='on'||undefined,reviewTests:v.reviewTests==='on'||undefined,timeoutSeconds,idleTimeoutSeconds,workspace:v.workspace==='auto'?undefined:v.workspace??n.workspace,shareContext:v.shareContext,summaryLimit,cli:v.cli,name:v.name.trim(),prompt:v.task.trim(),delivery:v.delivery,permission:team||v.reviewTests==='on'?'read-only':v.permission,sessionPolicy:v.reviewTests==='on'?'fresh':v.sessionPolicy||'fresh',resumeFailure:v.resumeFailure||'fail',providerProfile:v.providerProfile||'',model:v.model.trim(),inputs:declared,fields});
   }
   if($('#connectStep'))$('#connectStep').onclick=()=>{const v=Object.fromEntries(new FormData(dlg.querySelector('form')));if(apply(v)){save();connectNodes(n,find(v.connectTo))}};
 }

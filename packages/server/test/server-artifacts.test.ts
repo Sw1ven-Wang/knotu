@@ -13,7 +13,7 @@ import type { Cli } from '@weave/core';
 import { startServer } from '../src/server.js';
 import { Store } from '../src/store.js';
 import { probeBwrap } from '../src/member-isolation.js';
-import { app, directory, fixtureRoot, api, browserAuth, start, end, link, agent, graph, linear, channel, launch, runStatus, initArtifactRepo, replaceApp } from './server-fixture.js';
+import { app, directory, fixtureRoot, api, browserAuth, start, end, link, agent, graph, linear, channel, launch, runStatus, initArtifactRepo, replaceApp, tool } from './server-fixture.js';
 
 const artifactField={name:'artifact',type:'artifact'} as const;
 const reviewer=agent('judge','claude',{permission:'read-only',prompt:'[node=judge] [approve-artifact]',
@@ -575,6 +575,49 @@ test('records the operator explicitly trusting a changed shared project configur
   await api('runs/'+run.id+'/continue','POST',{});
   await runStatus(run.id,'done');
 });
+
+test.each(['ask','human','delegate'] as const)('keeps both native Git commits across a writable %s handoff',async mode=>{
+  await initArtifactRepo();
+  const probe=app.engine.runner.probeIsolation.bind(app.engine.runner);
+  const override=vi.spyOn(app.engine.runner,'probeIsolation').mockImplementation((cli,turn)=>turn.permission==='workspace-write'?
+    {outerAvailable:false,nestedUnavailable:false,mountState:false}:probe(cli,turn));
+  try{
+  const target=agent('expert','codex',{permission:'read-only'});
+  const seed=agent('seed','codex',{permission:'workspace-write',workspace:'worktree',prompt:'[write=seed.txt:seed]',fields:[artifactField]});
+  const gate=join(fixtureRoot,'quota-once');
+  const trigger=mode==='ask'?'[ask-json-to=expert] [consult-quota='+gate+']':
+    mode==='human'?'[ask-user=mcp]':tool('weave_delegate',{to:'expert',task:'分析'});
+  const writer=agent('writer','codex',{permission:'workspace-write',workspace:'worktree',sessionPolicy:'fresh',
+    prompt:'[git-pair] '+trigger,allowAskUser:mode==='human',fields:[artifactField,{name:'result',type:'string'}],
+    inputs:[{...artifactField,source:'seed.artifact',first:true,rework:true}]});
+  const flow=linear('Git 子回合 '+mode,seed,writer);
+  if(mode!=='human'){flow.nodes.push(target);flow.channels=[channel('writer','expert',[mode])];}
+  const run=await launch(flow);
+  if(mode==='human'){
+    const request=await vi.waitFor(()=>{
+      const view=app.engine.view(run.id);
+      const pending=view.interactions.find(item=>item.kind==='question'&&item.status==='open');
+      expect(pending).toBeDefined();
+      return pending!;
+    },{timeout:8000});
+    await api('runs/'+run.id+'/interactions/'+request.id,'POST',{expectedRevision:request.revision,answer:'继续'});
+  }
+  if(mode==='ask'){
+    const paused=await runStatus(run.id,'paused');
+    expect(paused.reason).toContain('额度等待');
+    expect(app.store.dispatches(run.id).find(item=>item.node_key==='writer')).toMatchObject({status:'waiting',wait_reason:'ask'});
+    await api('runs/'+run.id+'/continue','POST',{});
+  }
+  await runStatus(run.id,'done');
+  const writerDispatch=app.store.dispatches(run.id).filter(item=>item.node_key==='writer');
+  expect(writerDispatch).toHaveLength(1);
+  expect(writerDispatch[0].initial_head).toBeTruthy();
+  const candidate=app.store.db.prepare('SELECT sha FROM artifacts WHERE run_id=? AND node=?').get(run.id,'writer')?.sha;
+  expect(typeof candidate).toBe('string');
+  const history=git(directory,['log','--format=%s',writerDispatch[0].initial_head+'..'+candidate]).trim();
+  expect(history.split('\n')).toEqual(['fixture second.txt','fixture first.txt']);
+  }finally{override.mockRestore();}
+},20000);
 
 test.skipIf(!hasBwrapIsolation||!hasClaudeSandbox||!probeBwrap().nested)('runs tests in a disposable audit tree without publishing audit writes',async()=>{
   await initArtifactRepo();

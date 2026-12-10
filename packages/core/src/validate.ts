@@ -81,8 +81,8 @@ export function validateGraph(graph: Graph, { connected = true }: { connected?: 
         issues.push({code:'pool-worker',nodeId:node.id,message:node.name+'：任务池需要支持单次交付的静态只读 Agent 模板，输出不含产物。'});
     }
     if (node.type !== 'agent'&&node.type!=='discussion'&&node.type!=='approval') continue;
-    if(node.type==='agent'&&node.allowAskUser&&(node.permission!=='read-only'||node.team||node.reviewTests))
-      issues.push({code:'ask-user',nodeId:node.id,message:node.name+'：向人提问仅适用于不招募成员的常规只读 Agent。'});
+    if(node.type==='agent'&&node.allowAskUser&&(!(node.permission==='read-only'||node.permission==='workspace-write'&&node.workspace==='worktree')||node.team||node.reviewTests))
+      issues.push({code:'ask-user',nodeId:node.id,message:node.name+'：向人提问需要常规只读 Agent 或显式隔离的可写 worktree。'});
     const catalog = inputSources(graph, node);
     if(node.type==='discussion'&&node.topicSource&&catalog.get(node.topicSource)?.type!=='string'&&
       !node.inputs?.some(input=>input.name===node.topicSource&&input.type==='string')){

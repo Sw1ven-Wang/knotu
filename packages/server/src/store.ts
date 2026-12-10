@@ -15,6 +15,7 @@ export type DispatchRow = {
   process_json: string | null; process_clean: number; cleanup_error: string | null;
   team_id?: string | null; team_mail_id?: string | null;
   side_effects?:number;
+  initial_head?:string|null;
   wait_reason?:'delegation'|'meeting'|'human'|'ask'|null;
   status: 'running' | 'waiting' | 'interrupted' | 'retrying' | 'retried' | 'cancelled' | 'done' | 'failed';
 };
@@ -74,7 +75,7 @@ export class Store {
     try {
       this.db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
       const version = Number(this.db.prepare('PRAGMA user_version').get()?.user_version);
-      if (version > 31) throw Error('此工作区数据库需要更新版本的 Weave。');
+      if (version > 32) throw Error('此工作区数据库需要更新版本的 Weave。');
       if (version === 0) this.db.exec('PRAGMA auto_vacuum=INCREMENTAL');
       if (version === 0) this.transaction(() => this.db.exec(
         'CREATE TABLE workflows (id TEXT PRIMARY KEY, name TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);' +
@@ -348,6 +349,7 @@ export class Store {
         PRAGMA user_version=30;
       `));
       if(version<31)this.transaction(()=>this.db.exec("ALTER TABLE runs ADD COLUMN project_config TEXT; PRAGMA user_version=31;"));
+      if(version<32)this.transaction(()=>this.db.exec("ALTER TABLE dispatches ADD COLUMN initial_head TEXT; PRAGMA user_version=32;"));
     } catch (error) { this.db.close(); throw error; }
   }
   transaction<T>(fn: () => T): T {

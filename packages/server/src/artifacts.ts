@@ -215,7 +215,7 @@ export class Artifacts {
       if(markers.length)throw new HttpError(409,'还有未清除的冲突标记：'+markers.slice(0,12).join('；'));
     }
   }
-  async capture(row:RunRow,dispatch:DispatchRow,node:AgentNode,cwd:string,output:Data,initialHead:string|null):Promise<Data> {
+  async capture(row:RunRow,dispatch:DispatchRow,node:AgentNode,cwd:string,output:Data,initialHead:string|null,retainedCandidate?:Artifact):Promise<Data> {
     const stream=node.delivery==='stream'&&dispatch.turn_kind==='workflow';
     const fields={...(stream?output.item as Data:output)};
     const declared=schema(node).filter(field=>field.type==='artifact');
@@ -238,6 +238,7 @@ export class Artifacts {
         throw Error('产物包含 Git 子模块或嵌套仓库变更，拒绝快照。');
       if(staged)await git(cwd,[...identity(node.name),'commit','-m','Weave run '+row.id+' node '+node.id+' dispatch '+dispatch.id]);
       if(await head(cwd)!==initialHead)snapshot=await this.commitRef(row,node.id,dispatch.id,cwd,initialHead);
+      else if(retainedCandidate?.sha===initialHead)snapshot=retainedCandidate;
     }
     for(const field of declared){
       const resolved=incoming.get(field.name)??snapshot;
