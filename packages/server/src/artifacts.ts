@@ -33,7 +33,15 @@ export async function sweepOrphanBlobs(store:Store,root:string){
 }
 
 export class Artifacts {
-  constructor(private store:Store, private trees:Worktrees) {}
+  readonly blobsRoot:string;
+  private readonly legacyBlobsRoot:string;
+
+  constructor(private store:Store, private trees:Worktrees) {
+    const database=store.databasePaths()[0];
+    const owner=database?createHash('sha256').update(realpathSync(database)).digest('hex'):randomUUID();
+    this.blobsRoot=join(trees.root,'database-blobs',owner);
+    this.legacyBlobsRoot=join(trees.root,'blobs');
+  }
   private record(run:string,node:string,dispatch:string|null, details: Omit<Artifact,'id'>):Artifact {
     const id=randomUUID();
     this.store.db.prepare('INSERT INTO artifacts(id,run_id,node,dispatch,kind,sha,tree,parent,path,bytes,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)')
@@ -72,7 +80,6 @@ export class Artifacts {
       await git(this.trees.workspace,['update-ref',ref,sha]);
     return artifact;
   }
-  get blobsRoot(){return join(this.trees.root,'blobs');}
   private async readFile(path:string) {
     const file=await open(path,constants.O_RDONLY | (process.platform==='win32'?0:constants.O_NOFOLLOW|constants.O_NONBLOCK));
     try {
@@ -115,8 +122,15 @@ export class Artifacts {
     const ref=this.store.db.prepare("SELECT path,sha FROM artifacts WHERE id=? AND run_id=? AND kind='file'").get(id,run);
     if(!ref||!/^[a-f0-9]{64}$/.test(String(ref.sha)))throw new HttpError(404,'找不到文件产物。');
     let content:Buffer;
-    try{content=await this.readFile(join(this.blobsRoot,String(ref.sha)));}
-    catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')throw new HttpError(404,'文件产物已清理。');throw error;}
+    try{
+      content=await this.readFile(join(this.blobsRoot,String(ref.sha))).catch(error=>{
+        if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;
+        return this.readFile(join(this.legacyBlobsRoot,String(ref.sha)));
+      });
+    }catch(error){
+      if((error as NodeJS.ErrnoException).code==='ENOENT')throw new HttpError(404,'文件产物已清理。');
+      throw error;
+    }
     if(createHash('sha256').update(content).digest('hex')!==ref.sha)throw new HttpError(409,'文件产物的内容校验失败。');
     return {content,name:basename(String(ref.path))};
   }

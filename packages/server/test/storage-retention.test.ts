@@ -1,7 +1,8 @@
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { access } from 'node:fs/promises';
+import { access, mkdir, rename } from 'node:fs/promises';
+import { join } from 'node:path';
 import { expect,test,vi } from 'vitest';
 import { startServer } from '../src/server.js';
 import { api,app,agent,directory,initArtifactRepo,launch,linear,replaceApp,runStatus } from './server-fixture.js';
@@ -77,4 +78,30 @@ test('uses a hot-updated file retention window for workflow cleanup',async()=>{
   age(31);
   expect((await cleanup()).removedBlobs).toContain(done.files[0].sha);
   expect((await api('runs/'+run.id)).files).toEqual([]);
+});
+
+test.each([false,true])('switching databases preserves other database contents (legacy=%s)',async legacy=>{
+  const run=await launch(linear('切换数据库',agent('file','codex',{
+    fields:[{name:'artifact',type:'artifact',artifactKind:'file'}],
+    prompt:'[write=note.txt:owned-by-a] [file-artifact]',
+  })));
+  const done=await runStatus(run.id,'done');
+  const {sha,id}=done.files[0];
+  const databaseA=app.store.databasePaths()[0];
+  const rootA=app.engine.artifacts.blobsRoot;
+  let blob=join(rootA,sha);
+  if(legacy){
+    const shared=join(app.engine.worktrees.root,'blobs');
+    await mkdir(shared,{recursive:true});
+    await rename(blob,join(shared,sha));
+    blob=join(shared,sha);
+  }
+  await app.close();
+  replaceApp(await startServer({workspace:directory,database:join(directory,'other.sqlite'),port:0}));
+  expect(app.engine.artifacts.blobsRoot).not.toBe(rootA);
+  await api('environment/gc','POST',{});
+  await expect(access(blob)).resolves.toBeUndefined();
+  await app.close();
+  replaceApp(await startServer({workspace:directory,database:databaseA,port:0}));
+  expect((await app.engine.artifacts.content(run.id,id)).content.toString()).toBe('owned-by-a\n');
 });

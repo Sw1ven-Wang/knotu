@@ -121,7 +121,7 @@ test('snapshots a non-Git file by content and rejects worktree mode without Git'
   const ref=JSON.parse(finished.outputs[0]);
   expect(ref).toMatchObject({kind:'file',path:'note.txt',bytes:5});
   await writeFile(join(directory,'note.txt'),'modified');
-  expect(await readFile(join(app.engine.worktrees.root,'blobs',ref.sha),'utf8')).toBe('file\n');
+  expect(await readFile(join(app.engine.artifacts.blobsRoot,ref.sha),'utf8')).toBe('file\n');
 },15000);
 
 test.each(['codex','claude'] as const)('keeps the persistent %s checkout path and session ID while switching baselines',async cli=>{

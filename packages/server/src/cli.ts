@@ -26,6 +26,7 @@ async function main() {
     const {databasePath,lockWorkspace,Store}=await import('./store.js');
     const {collectHistory,deleteStoredRun,maintainStorage}=await import('./git-history.js');
     const {Worktrees}=await import('./worktrees.js');
+    const {Artifacts}=await import('./artifacts.js');
     const db=databasePath(workspace), unlock=lockWorkspace(db);
     try {
       const store=new Store(db);
@@ -39,7 +40,7 @@ async function main() {
         await worktrees.recover();
         if(values.workflow)store.workflow(values.workflow);
         const refs=values['include-results']?await collectHistory(store,workspace,values.workflow,true):{removed:[],skipped:[]};
-        const result=await maintainStorage(store,worktrees,db+'.work/blobs',id=>deleteStoredRun(store,workspace,id),values.workflow);
+        const result=await maintainStorage(store,worktrees,new Artifacts(store,worktrees).blobsRoot,id=>deleteStoredRun(store,workspace,id),values.workflow);
         console.log(JSON.stringify({...refs,...result},null,2));
       }
       finally{store.db.close();}
