@@ -29,7 +29,7 @@ test('state audit only reports demonstrable orphan candidates and preserves ever
   const workspace=join(temp,'weave-test-'+randomBytes(3).toString('hex'));
   const identity=process.platform==='win32'?workspace.toLowerCase():workspace;
   const filename=createHash('sha256').update(identity).digest('hex')+'.sqlite';
-  const file=join(state,filename), unknown='0'.repeat(64)+'.sqlite';
+  const file=join(state,filename), unknown='0'.repeat(64)+'.sqlite', paired='f'.repeat(64)+'.sqlite';
   try{
     const db=new DatabaseSync(file);
     db.exec('CREATE TABLE agent_sessions(cwd TEXT)');
@@ -37,11 +37,15 @@ test('state audit only reports demonstrable orphan candidates and preserves ever
     db.close();
     await writeFile(file+'.token','mock-token');
     await writeFile(join(state,unknown),'');
+    await writeFile(join(state,paired),'');
+    await writeFile(join(state,paired+'.owner'),'mock companion');
     const script=fileURLToPath(new URL('../../../scripts/weave-state-audit.mjs',import.meta.url));
     const {stdout}=await promisify(execFile)(process.execPath,[script,'--dry-run','--state-dir',state]);
-    expect(JSON.parse(stdout)).toMatchObject({dryRun:true,scanned:2,unproven:1,candidates:1,files:2,examples:[{
+    expect(JSON.parse(stdout)).toMatchObject({
+      dryRun:true,scanned:3,unproven:1,candidates:1,files:2,
+      emptyUnattributed:{count:1,examples:[join(state,unknown)]},examples:[{
       workspace,files:[file,file+'.token'],
     }]});
-    expect((await readdir(state)).sort()).toEqual([filename,filename+'.token',unknown].sort());
+    expect((await readdir(state)).sort()).toEqual([filename,filename+'.token',unknown,paired,paired+'.owner'].sort());
   }finally{await rm(state,{recursive:true,force:true});}
 });

@@ -12,14 +12,23 @@ const state=resolve(values['state-dir']??(process.platform==='win32'?
 const temp=realpathSync(tmpdir());
 const reader=mkdtempSync(join(temp,'weave-state-audit-'));
 const companions=['.token','.owner','.turns','.secrets','.work','-wal','-shm','-journal'];
-const candidates=[];
+const candidates=[], emptyUnattributed=[];
+const entries=existsSync(state)?readdirSync(state,{withFileTypes:true}):[];
+const paired=new Set(entries.flatMap(entry=>{
+  const match=/^([a-f0-9]{64}\.sqlite)[.-]/.exec(entry.name);
+  return match?[match[1]]:[];
+}));
 let scanned=0,unproven=0;
 try{
-  for(const entry of existsSync(state)?readdirSync(state,{withFileTypes:true}):[]){
+  for(const entry of entries){
     if(!entry.isFile()||!/^[a-f0-9]{64}\.sqlite$/.test(entry.name))continue;
     scanned++;
     const path=join(state,entry.name);
-    if(lstatSync(path).size<4096||existsSync(path+'-wal')||existsSync(path+'-journal')){
+    const size=lstatSync(path).size;
+    if(size===0&&!paired.has(entry.name)){
+      emptyUnattributed.push(path);continue;
+    }
+    if(size<4096||existsSync(path+'-wal')||existsSync(path+'-journal')){
       unproven++;continue;
     }
     let workspace;
@@ -43,4 +52,5 @@ try{
     }else unproven++;
   }
 }finally{rmSync(reader,{recursive:true,force:true});}
-console.log(JSON.stringify({dryRun:true,state,scanned,unproven,candidates:candidates.length,files:candidates.flatMap(item=>item.files).length,examples:candidates.slice(0,10)},null,2));
+console.log(JSON.stringify({dryRun:true,state,scanned,unproven,candidates:candidates.length,files:candidates.flatMap(item=>item.files).length,examples:candidates.slice(0,10),
+  emptyUnattributed:{count:emptyUnattributed.length,examples:emptyUnattributed.slice(0,10)}},null,2));
