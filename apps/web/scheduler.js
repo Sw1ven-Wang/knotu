@@ -4,12 +4,18 @@ function refreshRecovery(){
  $('#recovery')?.remove();
  $('#runDiagnosis')?.remove();
  if(currentRun?.cleanup?.length&&!running){
-  $('#toolbar').insertAdjacentHTML('beforeend','<button id="recovery" onclick="confirmRunCleanup()">我已确认残留进程已结束</button>');
+  $('#toolbar').insertAdjacentHTML('beforeend','<button id="recovery">我已确认残留进程已结束</button>');
+  $('#recovery').onclick=confirmRunCleanup;
   return;
  }
- if(pausedRun()&&!running&&/CLI 认证失败|CLI 无法连接提供方/.test(currentRun.reason||''))
-  $('#toolbar').insertAdjacentHTML('beforeend','<button id="runDiagnosis" onclick="openEnvironment()">检查登录与连接</button>');
- if(pausedRun()&&!running)$('#toolbar').insertAdjacentHTML('beforeend','<button id=recovery onclick="resumeRun()">'+(pausedRun().interrupted.some(item=>item.cleanup_error)?'进程未停止':pausedRun().interrupted.length?'重试中断步骤':'继续运行')+'</button>');
+ if(pausedRun()&&!running){
+  if(/CLI 认证失败|CLI 无法连接提供方/.test(currentRun.reason||'')){
+  $('#toolbar').insertAdjacentHTML('beforeend','<button id="runDiagnosis">检查登录与连接</button>');
+   $('#runDiagnosis').onclick=openEnvironment;
+  }
+  $('#toolbar').insertAdjacentHTML('beforeend','<button id=recovery>'+(pausedRun().interrupted.some(item=>item.cleanup_error)?'进程未停止':pausedRun().interrupted.length?'重试中断步骤':'继续运行')+'</button>');
+  $('#recovery').onclick=()=>resumeRun();
+ }
 }
 function displayRecord(entry){
  if(!entry.nodeId)return entry;

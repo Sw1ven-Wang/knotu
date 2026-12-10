@@ -14,7 +14,7 @@ function canvasBox(n){
  const [width,height]=dims(n);
  return {type:n.type,x:n.x*layoutScale.x,y:n.y*layoutScale.y,width:width*layoutScale.x,height:height*layoutScale.y};
 }
-const btn=(label,icon,fn,cls='')=>'<button class="'+cls+'" onclick="'+fn+'" title="'+label+'">'+I[icon]+(cls==='round'?'':label)+'</button>'
+const btn=(label,icon,cls='')=>'<button class="'+cls+'" title="'+label+'">'+I[icon]+(cls==='round'?'':label)+'</button>'
 function shell(){renderWorkspace()}
 function transform(){
  view.style.setProperty('--view-x',pan.x+'px');
@@ -196,7 +196,8 @@ const area=(name,title,value)=>'<label>'+title+'<textarea name="'+name+'">'+esc(
 const select=(name,title,choices,value)=>'<label>'+title+'<select name="'+name+'">'+Object.entries(choices).map(([k,v])=>'<option value="'+k+'" '+(k===value?'selected':'')+'>'+esc(v)+'</option>').join('')+'</select></label>'
 function form(title,body,onSave,onDelete){
  dlg.scrollTop=0;
- dlg.innerHTML='<form><div class=flex><h2 class=grow>'+title+'</h2><button type=button class=round aria-label="关闭" onclick="dlg.close()">'+I.x+'</button></div>'+body+'<footer>'+(onDelete?'<button type=button id=del>'+I['trash-2']+'删除</button>':'')+'<span class=grow></span><button class=dark>保存</button></footer></form>';
+ dlg.innerHTML='<form><div class=flex><h2 class=grow>'+title+'</h2><button type=button class=round aria-label="关闭" data-close-dialog>'+I.x+'</button></div>'+body+'<footer>'+(onDelete?'<button type=button id=del>'+I['trash-2']+'删除</button>':'')+'<span class=grow></span><button class=dark>保存</button></footer></form>';
+ dlg.querySelector('[data-close-dialog]').onclick=()=>dlg.close();
  if(!dlg.open)dlg.showModal();
  const finish=async()=>{try{await save();dlg.close();shell();draw()}catch{/* Save feedback is shown in the status line. */}};
  dlg.querySelector('form').onsubmit=e=>{

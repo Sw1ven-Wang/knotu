@@ -371,6 +371,18 @@ export async function startServer(options: ServerOptions) {
       catch { throw new HttpError(400, '请求路径编码无效。'); }
       const asset = webAssets.get(decoded);
       if (!asset) throw new HttpError(404, '资源不存在。');
+      response.setHeader('Content-Security-Policy', [
+        "default-src 'self'",
+        "script-src 'self'",
+        "script-src-attr 'none'",
+        "style-src 'self' 'unsafe-inline'",
+        "img-src 'self' data:",
+        "object-src 'none'",
+        "base-uri 'none'",
+        "frame-ancestors 'none'",
+        "form-action 'self'",
+        'connect-src ' + origin + ' ' + origin.replace(/^http:/, 'ws:'),
+      ].join('; '));
       response.writeHead(200, { 'Content-Type': asset.contentType, 'Content-Length': asset.contents.length });
       response.end(request.method === 'HEAD' ? undefined : asset.contents);
     } catch (error) {

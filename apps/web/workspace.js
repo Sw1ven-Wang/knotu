@@ -16,7 +16,8 @@ function undoDesign(){
   graph=previousDesigns.pop();save();shell();draw();refitViewport();
 }
 function openDialog(title,body){
-  dlg.innerHTML='<div class="dialogTitle"><h2>'+esc(title)+'</h2><button type="button" class="round" aria-label="关闭" onclick="dlg.close()">'+I.x+'</button></div>'+body;
+  dlg.innerHTML='<div class="dialogTitle"><h2>'+esc(title)+'</h2><button type="button" class="round" aria-label="关闭" data-close-dialog>'+I.x+'</button></div>'+body;
+  dlg.querySelector('[data-close-dialog]').onclick=()=>dlg.close();
   if(!dlg.open)dlg.showModal();dlg.scrollTop=0;
 }
 function engineName(){
@@ -50,18 +51,33 @@ function paintQuickRoles(){
 }
 function renderWorkspace(){
   $('.logo').innerHTML='<span class="appMark">'+I.layers+'</span><span>Weave</span>';
-  $('#tabs').innerHTML='<button class="navTab current" onclick="closeAndDesign()">'+I.workflow+'工作台</button><button class="navTab" onclick="logs()">'+I.history+'运行记录</button>';
-  $('#headerTools').innerHTML='<button class="quiet" aria-label="我的工作流" onclick="library()">'+I['folder-open']+'<span>我的工作流</span></button><button class="quiet" aria-label="设置" onclick="cliSettings()" '+(running?'disabled':'')+'>'+I['sliders-horizontal']+'<span>设置</span></button>';
+  $('#tabs').innerHTML='<button class="navTab current" id="workspaceTab">'+I.workflow+'工作台</button><button class="navTab" data-view-logs>'+I.history+'运行记录</button>';
+  $('#headerTools').innerHTML='<button class="quiet" aria-label="我的工作流" id="workspaceLibrary">'+I['folder-open']+'<span>我的工作流</span></button><button class="quiet" aria-label="设置" id="workspaceSettings" '+(running?'disabled':'')+'>'+I['sliders-horizontal']+'<span>设置</span></button>';
   const team=graph.nodes.filter(isTaskNode);
-  $('#toolbar').innerHTML='<div class="crumb">工作空间 <span>/</span> CLI 编排</div><div class="teamStrip">'+team.slice(0,4).map(n=>roleBadge(appearance(n))).join('')+'<span>'+team.length+' 个 CLI 步骤'+'</span></div><button type="button" class="outline" onclick="openPreflight()">运行前检查</button><button id="newFlow" class="outline" onclick="templates()" '+(running?'disabled':'')+'>'+I.plus+'新建工作流</button>';
-  const toggle='<div class="segmented"><button aria-label="流程画布" class="'+(canvasMode==='map'?'on':'')+'" onclick="switchCanvas(\'map\')">'+I.workflow+'</button><button aria-label="步骤清单" class="'+(canvasMode==='list'?'on':'')+'" onclick="switchCanvas(\'list\')">'+I['layout-list']+'</button></div>';
+  $('#toolbar').innerHTML='<div class="crumb">工作空间 <span>/</span> CLI 编排</div><div class="teamStrip">'+team.slice(0,4).map(n=>roleBadge(appearance(n))).join('')+'<span>'+team.length+' 个 CLI 步骤'+'</span></div><button type="button" class="outline" id="workspacePreflight">运行前检查</button><button id="newFlow" class="outline" '+(running?'disabled':'')+'>'+I.plus+'新建工作流</button>';
+  const toggle='<div class="segmented"><button aria-label="流程画布" class="'+(canvasMode==='map'?'on':'')+'" id="canvasMap">'+I.workflow+'</button><button aria-label="步骤清单" class="'+(canvasMode==='list'?'on':'')+'" id="canvasList">'+I['layout-list']+'</button></div>';
   const name=esc(graph.name||'未命名工作流');
-  const title='<h1 class="workflowTitle" aria-labelledby="workflowName"><button type="button" class="titleBtn" onclick="projectInfo()" title="'+name+'" aria-label="重命名工作流，'+name+'" '+(running?'disabled':'')+'><span id="workflowName" dir="auto">'+name+'</span>'+I['pencil-line']+'</button></h1>';
-  palette.innerHTML='<div class="canvasHeading"><div class="paneHeading">'+I.workflow+'协作流程</div>'+title+'</div><div class="canvasActions">'+toggle+'<button class="addStep" onclick="cliStepLibrary()" '+(running?'disabled':'')+'>'+I.plus+'添加步骤</button></div>';
-  bottom.innerHTML='<button class="undo" title="撤销最近一次结构修改" aria-label="撤销最近一次结构修改" onclick="undoDesign()" '+(!previousDesigns.length||running?'disabled':'')+'>'+I['undo-2']+'</button><span class="footHint">'+(canvasMode==='map'?'拖空白处平移，点节点或连线编辑':'按步骤查看输入、交付和走向')+'</span><span class=grow></span><div class="zoomTools">'+btn('缩小','minus','scaleBy(.85)','round')+'<span id=percent></span>'+btn('放大','plus','scaleBy(1.18)','round')+'<button class="fitView" aria-label="适应画布" title="显示完整工作流" onclick="fit()">'+I.maximize+'<span>全图</span></button>'+'</div>';
+  const title='<h1 class="workflowTitle" aria-labelledby="workflowName"><button type="button" class="titleBtn" id="renameWorkflow" title="'+name+'" aria-label="重命名工作流，'+name+'" '+(running?'disabled':'')+'><span id="workflowName" dir="auto">'+name+'</span>'+I['pencil-line']+'</button></h1>';
+  palette.innerHTML='<div class="canvasHeading"><div class="paneHeading">'+I.workflow+'协作流程</div>'+title+'</div><div class="canvasActions">'+toggle+'<button class="addStep" id="workspaceAddStep" '+(running?'disabled':'')+'>'+I.plus+'添加步骤</button></div>';
+  bottom.innerHTML='<button class="undo" title="撤销最近一次结构修改" aria-label="撤销最近一次结构修改" id="workspaceUndo" '+(!previousDesigns.length||running?'disabled':'')+'>'+I['undo-2']+'</button><span class="footHint">'+(canvasMode==='map'?'拖空白处平移，点节点或连线编辑':'按步骤查看输入、交付和走向')+'</span><span class=grow></span><div class="zoomTools">'+btn('缩小','minus','round')+'<span id=percent></span>'+btn('放大','plus','round')+'<button class="fitView" aria-label="适应画布" title="显示完整工作流" id="workspaceFit">'+I.maximize+'<span>全图</span></button>'+'</div>';
   view.hidden=canvasMode!=='map';$('#stepList').hidden=canvasMode!=='list';$('.zoomTools').hidden=canvasMode!=='map';
   paintQuickRoles();
-  $('#statusLine').innerHTML='<button id=status onclick="logs()">'+I['circle-dot']+esc(message)+'</button>';
+  $('#statusLine').innerHTML='<button id=status data-view-logs>'+I['circle-dot']+esc(message)+'</button>';
+  $('#workspaceTab').onclick=closeAndDesign;
+  $('#workspaceLibrary').onclick=()=>library();
+  $('#workspaceSettings').onclick=()=>cliSettings();
+  $('#workspacePreflight').onclick=openPreflight;
+  $('#newFlow').onclick=()=>templates();
+  $('#canvasMap').onclick=()=>switchCanvas('map');
+  $('#canvasList').onclick=()=>switchCanvas('list');
+  $('#renameWorkflow').onclick=projectInfo;
+  $('#workspaceAddStep').onclick=cliStepLibrary;
+  $('#workspaceUndo').onclick=undoDesign;
+  $('#workspaceFit').onclick=fit;
+  const [zoomOut,zoomIn]=$('.zoomTools').querySelectorAll('.round');
+  zoomOut.onclick=()=>scaleBy(.85);zoomIn.onclick=()=>scaleBy(1.18);
+  $('#tabs [data-view-logs]').onclick=()=>logs();
+  $('#status').onclick=()=>logs();
   if(typeof refreshRecovery==='function')refreshRecovery();
   transform();renderRunner();updateMobile();
   window.dispatchEvent(new Event('weave:workspace-render'));
@@ -71,7 +87,9 @@ function switchCanvas(next){canvasMode=next;renderWorkspace();draw();requestAnim
 function updateMobile(){
   document.body.dataset.pane=mobilePane;
   const right=panelView==='chat'?'编排对话':'试运行';
-  $('#mobileTabs').innerHTML='<button class="'+(mobilePane==='design'?'on':'')+'" onclick="mobilePane=\'design\';updateMobile();requestAnimationFrame(refitViewport)">协作流程</button><button class="'+(mobilePane==='task'?'on':'')+'" onclick="mobilePane=\'task\';updateMobile()">'+right+'</button>';
+  $('#mobileTabs').innerHTML='<button class="'+(mobilePane==='design'?'on':'')+'" id="mobileDesign">协作流程</button><button class="'+(mobilePane==='task'?'on':'')+'" id="mobileTask">'+right+'</button>';
+  $('#mobileDesign').onclick=()=>{mobilePane='design';updateMobile();requestAnimationFrame(refitViewport)};
+  $('#mobileTask').onclick=()=>{mobilePane='task';updateMobile()};
 }
 function renderStepList(){
   if(canvasMode!=='list')return;
@@ -99,14 +117,16 @@ function renderRunner(){
   if(panelView==='chat')return renderPlannerPanel();
   panel.classList.remove('chatPanel');panel.setAttribute('aria-label','任务与结果');
   const ready=!!lastResult, paused=pausedRun();
-  panel.innerHTML='<div class="runnerHead"><span class="paneHeading">'+I['clipboard-list']+'运行面板</span><button class="engineLabel" onclick="cliSettings()" '+(running?'disabled':'')+'><i></i>'+esc(engineName())+'</button></div><div class="runnerTabs"><button data-pane="task" class="'+(sideTab==='task'?'on':'')+'">任务</button><button data-pane="result" class="'+(sideTab==='result'?'on':'')+'">结果'+(ready?' <i></i>':'')+'</button></div><div class="runnerBody" id="runnerBody"></div><div class="runnerFoot" id="runnerFoot"></div>';
+  panel.innerHTML='<div class="runnerHead"><span class="paneHeading">'+I['clipboard-list']+'运行面板</span><button class="engineLabel" '+(running?'disabled':'')+'><i></i>'+esc(engineName())+'</button></div><div class="runnerTabs"><button data-pane="task" class="'+(sideTab==='task'?'on':'')+'">任务</button><button data-pane="result" class="'+(sideTab==='result'?'on':'')+'">结果'+(ready?' <i></i>':'')+'</button></div><div class="runnerBody" id="runnerBody"></div><div class="runnerFoot" id="runnerFoot"></div>';
   for(const tab of panel.querySelectorAll('[data-pane]'))tab.onclick=()=>{sideTab=tab.dataset.pane;renderRunner()};
   const head=panel.querySelector('.runnerHead .paneHeading');
   head.innerHTML='<button id="returnChat" class="tryFlow">'+I['chevron-right']+'编排对话</button><span class="runCrumb">/</span>试运行';
   $('#returnChat').onclick=()=>openPanel('chat');
+  panel.querySelector('.engineLabel').onclick=()=>cliSettings();
   const body=$('#runnerBody'),foot=$('#runnerFoot');
   if(sideTab==='task'){
     body.innerHTML=cliConnectionCard()+'<label for="taskGoal">希望完成什么？</label><textarea id="taskGoal" maxlength="3000" '+(running?'readonly':'')+'></textarea><div class="materialLabel"><label for="taskMaterial">任务输入</label><small id="charCount"></small></div><textarea id="taskMaterial" maxlength="24000" placeholder="填入这次要处理的任务内容" '+(running?'readonly':'')+'></textarea><div class="privacy">'+I['arrow-right']+'使用项目电脑上各 CLI 的登录与权限。运行时请保持此页打开。'+'</div>';
+    body.querySelector('.workspaceLink').onclick=()=>cliSettings();
     $('#taskGoal').value=graph.goal;$('#taskMaterial').value=graph.material??'';
     const sync=()=>{
       graph.goal=$('#taskGoal').value;graph.material=$('#taskMaterial').value;
@@ -118,17 +138,22 @@ function renderRunner(){
   }else if(ready&&!paused){
     const outputs=lastResult.items??[lastResult.output];
     const older=lastResult.goal!==undefined&&(lastResult.goal!==graph.goal||lastResult.material!==graph.material);
-    body.innerHTML='<div class="resultTop"><span class="success">'+I['circle-check']+(older?'上次任务的交付':lastResult.partial?'已收到部分交付':'已交付')+'</span><button class="quiet" id="copyOutput">'+I.copy+'复制</button></div>'+(outputs.length>1?'<label>交付结果<select id="deliverySelect">'+outputs.map((_,i)=>'<option value="'+i+'">第 '+(i+1)+' 份</option>').join('')+'</select></label>':'')+'<article class="report" id="report"></article><button class="traceLink" onclick="logs()">'+I.activity+'查看工作过程</button>';
+    body.innerHTML='<div class="resultTop"><span class="success">'+I['circle-check']+(older?'上次任务的交付':lastResult.partial?'已收到部分交付':'已交付')+'</span><button class="quiet" id="copyOutput">'+I.copy+'复制</button></div>'+(outputs.length>1?'<label>交付结果<select id="deliverySelect">'+outputs.map((_,i)=>'<option value="'+i+'">第 '+(i+1)+' 份</option>').join('')+'</select></label>':'')+'<article class="report" id="report"></article><button class="traceLink" data-view-logs>'+I.activity+'查看工作过程</button>';
+    body.querySelector('[data-view-logs]').onclick=()=>logs();
     let current=0;
     function paint(){ $('#report').innerHTML=reportMarkup(outputs[current]) }
     paint();if($('#deliverySelect'))$('#deliverySelect').onchange=e=>{current=Number(e.target.value);paint()};
     $('#copyOutput').onclick=async()=>{try{await navigator.clipboard.writeText(String(outputs[current]));$('#copyOutput').textContent='已复制'}catch{openDialog('复制交付结果','<textarea readonly>'+esc(outputs[current])+'</textarea>')}};
   }else{
-    body.innerHTML='<div class="emptyResult">'+I[paused?'octagon-pause':'file-text']+'<h3>'+ (paused?'运行已暂停':'这里接收团队的交付')+'</h3><p>'+esc(paused?.reason||(message==='就绪'?'在任务页填入输入，运行后可在这里查看结果。':message))+'</p>'+(paused?'<button onclick="resumeRun()">'+(paused.interrupted.length?'重试中断步骤':'继续运行')+'</button>'+(find(paused.failedNode)?'<button onclick="editNode(find(paused.failedNode))">查看暂停的步骤</button>':''):'<button onclick="sideTab=\'task\';renderRunner()">查看任务</button>')+'</div>';
+    body.innerHTML='<div class="emptyResult">'+I[paused?'octagon-pause':'file-text']+'<h3>'+ (paused?'运行已暂停':'这里接收团队的交付')+'</h3><p>'+esc(paused?.reason||(message==='就绪'?'在任务页填入输入，运行后可在这里查看结果。':message))+'</p>'+(paused?'<button id="resultResume">'+(paused.interrupted.length?'重试中断步骤':'继续运行')+'</button>'+(find(paused.failedNode)?'<button id="viewPausedNode">查看暂停的步骤</button>':''):'<button id="showRunnerTask">查看任务</button>')+'</div>';
+    if($('#resultResume'))$('#resultResume').onclick=()=>resumeRun();
+    if($('#viewPausedNode'))$('#viewPausedNode').onclick=()=>editNode(find(paused.failedNode));
+    if($('#showRunnerTask'))$('#showRunnerTask').onclick=()=>{sideTab='task';renderRunner()};
   }
   if(currentRun?.conflict)renderArtifactConflict(body,currentRun);
   if(sideTab==='result'&&currentRun?.release)renderPublishedArtifact(body,currentRun);
-  foot.innerHTML=running?btn('暂停运行','square','stopRun()','dark primary'):btn(ready?'再次运行':'运行工作流','play','launch()','dark primary');
+  foot.innerHTML=running?btn('暂停运行','square','dark primary'):btn(ready?'再次运行':'运行工作流','play','dark primary');
+  foot.querySelector('button').onclick=running?stopRun:launch;
   $('.engineLabel').classList.toggle('offline',!cliHost);
 }
 function projectInfo(){
@@ -137,10 +162,11 @@ function projectInfo(){
 }
 function library(recent=false){
  const entries=readDesigns().map(d=>'<button data-design="'+esc(d.id)+'">'+I[recent?'history':'folder-open']+'<b>'+esc(d.name||'未命名工作流')+'</b><small>'+(d.id===graph.uid?'当前':'继续')+'</small></button>').join('');
- const footer=recent?'':'<footer>'+btn('新建工作流','plus','templates()')+'<button id="deleteWorkflow" '+(running?'disabled':'')+'>删除当前工作流</button></footer>';
+ const footer=recent?'':'<footer><button id="libraryNew">'+I.plus+'新建工作流</button><button id="deleteWorkflow" '+(running?'disabled':'')+'>删除当前工作流</button></footer>';
  const collect=!recent&&cliHost?.gitWorkspace&&!running?'<button type="button" id="collectHistory">清理本工作流的历史运行引用</button>':'';
  openDialog(recent?'最近使用':'我的工作流','<div class="libraryList">'+entries+'</div>'+collect+footer);
  for(const b of dlg.querySelectorAll('[data-design]'))b.onclick=()=>openSavedDesign(b.dataset.design);
+ if($('#libraryNew'))$('#libraryNew').onclick=()=>templates();
  if($('#deleteWorkflow'))$('#deleteWorkflow').onclick=()=>deleteWorkflow(graph.uid);
  if($('#collectHistory'))$('#collectHistory').onclick=()=>{
    openDialog('清理本工作流的历史运行引用',

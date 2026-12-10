@@ -82,3 +82,26 @@ it('rejects assets that differ from their build manifest on startup', async () =
   await expect(startServer({workspace, webRoot, database:':memory:', port:0}))
     .rejects.toThrow('请在可信安装目录运行 npm run build');
 });
+
+it('restricts scripts, embedding and connections to the expected Web policy', async () => {
+  const app = await startServer({workspace, database:':memory:', port:0});
+  try {
+    const response = await fetch(app.url);
+    expect(response.status).toBe(200);
+    const policy = Object.fromEntries(response.headers.get('content-security-policy')!.split('; ').map(value => {
+      const [directive, ...sources] = value.split(' ');
+      return [directive, sources];
+    }));
+    expect(policy['script-src']).toEqual(["'self'"]);
+    expect(policy['script-src-attr']).toEqual(["'none'"]);
+    expect(policy['frame-ancestors']).toEqual(["'none'"]);
+    const origin = new URL(app.url).origin;
+    expect(policy['connect-src']).toEqual([origin, origin.replace('http:', 'ws:')]);
+
+    expect(await response.text()).not.toMatch(/<script(?![^>]*\bsrc=)[^>]*>/i);
+    for (const file of ['index.html', 'editor.js', 'workspace.js', 'cli-workspace.js', 'scheduler.js']) {
+      const source = await (await fetch(app.url + file)).text();
+      expect(source, file).not.toMatch(/\son[a-z]+\s*=["']/i);
+    }
+  } finally { await app.close(); }
+});

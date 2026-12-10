@@ -4,12 +4,15 @@ function enabledCliIds(){return cliHost?.enabledClis??[];}
 function enabledCliEntries(){return enabledCliIds().map(cli=>[cli,cliTools[cli]]);}
 function cliConnectionCard(){
   const pending=graph.nodes.filter(n=>n.type==='agent'&&!cliTools[n.cli]).length;
-  return '<button class="workspaceLink '+(cliHost?'connected':'')+'" onclick="cliSettings()" '+(running?'disabled':'')+'>'+I['folder-open']+'<span><b>'+esc(cliHost?cliHost.workspace.split(/[\\/]/).filter(Boolean).at(-1)||cliHost.workspace:'连接本机工作区')+'</b><small>'+esc(cliHost?cliHost.workspace:pending?'有 '+pending+' 个步骤待选择 CLI':'选择保存项目的电脑目录')+'</small></span>'+I['chevron-right']+'</button>';
+  return '<button class="workspaceLink '+(cliHost?'connected':'')+'" '+(running?'disabled':'')+'>'+I['folder-open']+'<span><b>'+esc(cliHost?cliHost.workspace.split(/[\\/]/).filter(Boolean).at(-1)||cliHost.workspace:'连接本机工作区')+'</b><small>'+esc(cliHost?cliHost.workspace:pending?'有 '+pending+' 个步骤待选择 CLI':'选择保存项目的电脑目录')+'</small></span>'+I['chevron-right']+'</button>';
 }
 function paintCliConnection(){
   window.dispatchEvent(new Event('weave:cli-status'));
   const link=document.querySelector('.workspaceLink');
-  if(link)link.outerHTML=cliConnectionCard();
+  if(link){
+    link.outerHTML=cliConnectionCard();
+    $('.workspaceLink').onclick=()=>cliSettings();
+  }
   const badge=$('.engineLabel');
   if(badge){badge.classList.toggle('offline',!cliHost);badge.innerHTML='<i></i>'+esc(engineName())}
   if(typeof paintQuickRoles==='function')paintQuickRoles();
