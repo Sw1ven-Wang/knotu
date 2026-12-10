@@ -37,12 +37,14 @@ async function main() {
     workspace: { type: 'string' }, port: { type: 'string', default: '4777' }, 'max-cli': { type: 'string', default: '2' },
     'turn-timeout':{type:'string',default:'1800'},'idle-timeout':{type:'string',default:'300'},
     'rate-retries':{type:'string',default:'2'},
+    'worktree-retention-days':{type:'string',default:'7'},
   } });
   const port = Number(values.port), maxCli = Number(values['max-cli']);
   if (!values.workspace) throw Error('请通过 --workspace 指定项目目录。');
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw Error('端口必须是 1 到 65535。');
   const server = await startServer({ workspace: values.workspace, port, maxCli,turnTimeoutSeconds:Number(values['turn-timeout']),
-    idleTimeoutSeconds:Number(values['idle-timeout']),rateRetries:Number(values['rate-retries']) });
+    idleTimeoutSeconds:Number(values['idle-timeout']),rateRetries:Number(values['rate-retries']),
+    worktreeRetentionDays:Number(values['worktree-retention-days']) });
   console.log(server.bootstrapUrl);
   let shuttingDown = false;
   const stop = () => {

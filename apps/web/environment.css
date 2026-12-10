@@ -63,3 +63,7 @@
 .envBatchGroups h3{margin:0 0 8px}
 .envBatchStep label{display:flex;align-items:center;gap:8px;margin:4px 0}
 .envBatchStep input[type=checkbox]{width:auto;height:auto;flex:none;margin:0;accent-color:var(--blue)}
+
+[data-worktree-maintenance] { margin-top: 12px; }
+[data-worktree-usage] p { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+[data-worktree-usage] span { overflow-wrap: anywhere; }

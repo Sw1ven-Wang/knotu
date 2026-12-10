@@ -61,9 +61,9 @@ export class Engine {
   private crashing = false;
 
   constructor(readonly store: Store, readonly workspace: string, readonly maxCli: number,
-    private readonly publish: Publish, readonly providers: Providers, readonly turnFiles: TurnFiles, timeoutOverride?: number, stateRoot = turnFiles.root+'.state', private protectedPaths:string[]=[], private controlToken='', private retry={turnTimeoutMs:1800000,idleTimeoutMs:300000,rateRetries:2,retryDelayMs:1000}) {
+    private readonly publish: Publish, readonly providers: Providers, readonly turnFiles: TurnFiles, timeoutOverride?: number, stateRoot = turnFiles.root+'.state', private protectedPaths:string[]=[], private controlToken='', private retry={turnTimeoutMs:1800000,idleTimeoutMs:300000,rateRetries:2,retryDelayMs:1000}, worktreeRetentionDays=7) {
     this.clis = new CliSettings(store,workspace);
-    this.worktrees = new Worktrees(store,workspace,stateRoot);
+    this.worktrees = new Worktrees(store,workspace,stateRoot,worktreeRetentionDays);
     this.artifacts = new Artifacts(store,this.worktrees);
     this.channels = new AgentChannels(store);
     this.sessions = new Sessions(store, workspace);
@@ -1103,6 +1103,7 @@ export class Engine {
     if (this.active.size >= this.maxCli) throw new HttpError(409,'本机 CLI 并发槽位已满，请稍后继续。');
     const { dispatch, node, writer } = this.store.transaction(() => {
       const session = this.sessions.get(id);
+      if(session.cwd&&this.worktrees.isRemoving(session.cwd))throw new HttpError(409,'正在回收此会话的隔离工作区。');
       if (!this.sessions.canTakeOver(session)) throw new HttpError(409,'任务执行中不可接管，或此会话尚无可恢复的 CLI ID。');
       const row = this.store.run(session.run_id), graph = this.runGraph(row), node = getNode(graph,session.node_key);
       if (node.type!=='agent') throw new HttpError(409,'此节点没有可恢复的 Agent。');

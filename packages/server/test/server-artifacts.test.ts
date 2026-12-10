@@ -325,3 +325,33 @@ test.skipIf(process.platform!=='linux')('Claude denies private sibling worktrees
   const session=app.engine.sessions.get(app.store.dispatches(run.id)[0].session_id!);
   expect(await readFile(join(session.cwd!,'probe.txt'),'utf8')).toBe('fixture\n');
 },20000);
+
+
+test('reports retained worktree usage and requires confirmation before early reclaim',async()=>{
+  await initArtifactRepo();
+  const run=await launch(linear('Retained workspace',agent('write','codex',{
+    workspace:'worktree',prompt:'[node=write] [write=probe.txt:disk-usage]',
+  })));
+  await runStatus(run.id,'done');
+  const session=app.engine.sessions.get(app.store.dispatches(run.id)[0].session_id!);
+  const report=await api('environment/worktrees');
+  expect(report).toMatchObject({retentionDays:7,count:1,bytes:expect.any(Number),
+    trees:[{path:session.cwd,retained:true,reclaimable:true}]});
+  expect(report.bytes).toBeGreaterThan(0);
+  await api('environment/worktrees','POST',{path:session.cwd,confirmed:false},400);
+  await api('environment/worktrees','POST',{path:directory,confirmed:true},409);
+  expect(app.engine.sessions.canTakeOver(session)).toBe(true);
+  await api('environment/worktrees','POST',{path:session.cwd,confirmed:true});
+  expect(app.engine.sessions.canTakeOver(session)).toBe(false);
+  expect((await api('environment/worktrees')).count).toBe(0);
+},20000);
+
+test('honors zero retention on startup recovery',async()=>{
+  await initArtifactRepo();
+  const run=await launch(linear('Disable retention',agent('write','codex',{workspace:'worktree'})));
+  await runStatus(run.id,'done');
+  expect((await api('environment/worktrees')).count).toBe(1);
+  await app.close();
+  replaceApp(await startServer({workspace:directory,database:join(directory,'weave.sqlite'),port:0,worktreeRetentionDays:0}));
+  expect(await api('environment/worktrees')).toMatchObject({retentionDays:0,count:0,bytes:0,trees:[]});
+},20000);

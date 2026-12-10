@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { lstat, opendir } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { AgentNode } from '@weave/core';
 import { cliEnvironment } from './cli-environment.js';
@@ -61,7 +62,43 @@ type Tree = {path:string; run_id:string; base:string; persistent:number; branch:
 export class Worktrees {
   private readonly locks=new Map<string,Promise<unknown>>();
 
-  constructor(private store: Store, readonly workspace: string, readonly root: string) {}
+  private readonly removing=new Set<string>();
+  constructor(private store: Store, readonly workspace: string, readonly root: string, readonly retentionDays=7) {}
+
+  isRemoving(cwd:string){
+    return [...this.removing].some(path=>inside(path,cwd));
+  }
+
+  async maintenance(){
+    const reclaimable=new Set(this.completedTrees(true).map(row=>row.path));
+    const expired=new Set(this.completedTrees().map(row=>row.path));
+    let partial=false;
+    async function bytes(path:string):Promise<number>{
+      try{
+        const info=await lstat(path);
+        if(info.isFile())return Number.isFinite(info.blocks)?info.blocks*512:info.size;
+        if(!info.isDirectory())return 0;
+        let total=0;
+        for await(const entry of await opendir(path))total+=await bytes(join(path,entry.name));
+        return total;
+      }catch(error){
+        if((error as NodeJS.ErrnoException).code!=='ENOENT')partial=true;
+        return 0;
+      }
+    }
+    const rows=this.store.db.prepare('SELECT path,persistent FROM worktrees ORDER BY path').all();
+    const trees=[];
+    for(const row of rows){
+      const path=String(row.path);
+      if(path===this.root||!inside(this.root,path))continue;
+      // A replaced worktree root must never redirect a size scan outside Weave's state.
+      try{if(realpathSync(path)!==path){partial=true;continue;}}
+      catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')partial=true;continue;}
+      trees.push({path,bytes:await bytes(path),reclaimable:reclaimable.has(path),
+        retained:reclaimable.has(path)&&!expired.has(path),persistent:Boolean(row.persistent)});
+    }
+    return {retentionDays:this.retentionDays,count:trees.length,bytes:trees.reduce((sum,tree)=>sum+tree.bytes,0),partial,trees};
+  }
 
   async withPath<T>(path:string,operation:()=>Promise<T>):Promise<T>{
     const previous=this.locks.get(path);
@@ -186,17 +223,17 @@ export class Worktrees {
     this.store.db.prepare('UPDATE worktrees SET run_id=?,base=?,branch=? WHERE path=?').run(row.id,base,branch,path);
     return path;
   }
-  private completedTrees() {
-    const cutoff=new Date(Date.now()-7*86400000).toISOString();
+  private completedTrees(includeRetained=false) {
+    const cutoff=new Date(Date.now()-this.retentionDays*86400000).toISOString();
     return this.store.db.prepare(
       "SELECT w.* FROM worktrees w LEFT JOIN runs r ON r.id=w.run_id "+
       "WHERE (r.id IS NULL OR (r.status='done' AND w.persistent=0)) "+
       "AND NOT EXISTS (SELECT 1 FROM dispatches d WHERE d.run_id=w.run_id AND "+
       "(d.process_clean=0 OR d.cleanup_error IS NOT NULL OR d.status IN ('running','waiting'))) "+
-      "AND NOT EXISTS (SELECT 1 FROM agent_sessions s JOIN dispatches d ON d.session_id=s.id "+
+      "AND (? OR NOT EXISTS (SELECT 1 FROM agent_sessions s JOIN dispatches d ON d.session_id=s.id "+
       "WHERE r.id IS NOT NULL AND d.run_id=r.id AND s.cli_session_id IS NOT NULL "+
-      "AND (s.cwd=w.path OR instr(s.cwd,w.path||?)=1) AND d.ended_at>=?)"
-    ).all(sep,cutoff) as Tree[];
+      "AND (s.cwd=w.path OR instr(s.cwd,w.path||?)=1) AND d.ended_at>=?))"
+    ).all(Number(includeRetained||this.retentionDays===0),sep,cutoff) as Tree[];
   }
   private async owns(row:Tree) {
     if(row.path===this.root||!inside(this.root,row.path)||!row.gitdir||!row.marker)return false;
@@ -223,11 +260,13 @@ export class Worktrees {
     this.store.db.prepare('DELETE FROM worktrees WHERE path=?').run(row.path);
     registrations.delete(row.path);
   }
-  cleanupOne(path:string){return this.withPath(path,()=>this.cleanPath(path));}
-  private async cleanPath(path:string){
-    const row=this.completedTrees().find(row=>row.path===path);
+  cleanupOne(path:string,manual=false){return this.withPath(path,()=>this.cleanPath(path,manual));}
+  private async cleanPath(path:string,manual:boolean){
+    const row=this.completedTrees(manual).find(row=>row.path===path);
     if(!row)throw new HttpError(409,'此工作区已回收或仍被派发引用。');
-    await this.removeCompleted(row);
+    this.removing.add(path);
+    try{await this.removeCompleted(row);}
+    finally{this.removing.delete(path);}
   }
   async cleanup() {
     let removed=0;

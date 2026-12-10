@@ -23,7 +23,7 @@ const contentTypes: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml', '.png': 'image/png', '.txt': 'text/plain; charset=utf-8', '.ico': 'image/x-icon',
 };
-export type ServerOptions = { workspace: string; port?: number; maxCli?: number; database?: string; webRoot?: string; timeoutOverride?: number; environmentTimeout?: number; turnTimeoutSeconds?:number; idleTimeoutSeconds?:number; rateRetries?:number; retryDelayMs?:number; bootstrapTtlMs?:number };
+export type ServerOptions = { workspace: string; port?: number; maxCli?: number; database?: string; webRoot?: string; timeoutOverride?: number; environmentTimeout?: number; turnTimeoutSeconds?:number; idleTimeoutSeconds?:number; rateRetries?:number; retryDelayMs?:number; bootstrapTtlMs?:number; worktreeRetentionDays?:number };
 
 function secured(response: ServerResponse) {
   response.setHeader('Cache-Control', 'no-store');
@@ -91,6 +91,9 @@ export async function startServer(options: ServerOptions) {
   for(const [value,min,max] of [[turnTimeoutSeconds,1,86400],[idleTimeoutSeconds,0,86400],[rateRetries,0,6],[retryDelayMs,1,60000]])
     if(!Number.isSafeInteger(value)||value<min||value>max)throw Error('回合超时、空闲超时或限流重试上限无效。');
   if (!Number.isSafeInteger(maxCli) || maxCli < 1) throw Error('并发上限必须为正整数。');
+  const worktreeRetentionDays=options.worktreeRetentionDays??7;
+  if(!Number.isSafeInteger(worktreeRetentionDays)||worktreeRetentionDays<0||worktreeRetentionDays>365)
+    throw Error('隔离工作区保留天数必须是 0–365 的整数。');
   const webRoot = await realpath(resolve(options.webRoot ?? defaultWeb));
   const defaultDatabase=databasePath(workspace);
   const database = options.database ?? defaultDatabase;
@@ -117,7 +120,7 @@ export async function startServer(options: ServerOptions) {
       if (socket.bufferedAmount > 8 * 1024 * 1024) socket.terminate();
       else socket.send(payload);
     }
-  }, providers, turnFiles, options.timeoutOverride,defaultDatabase+'.work',protectedPaths,session,{turnTimeoutMs:turnTimeoutSeconds*1000,idleTimeoutMs:idleTimeoutSeconds*1000,rateRetries,retryDelayMs});
+  }, providers, turnFiles, options.timeoutOverride,defaultDatabase+'.work',protectedPaths,session,{turnTimeoutMs:turnTimeoutSeconds*1000,idleTimeoutMs:idleTimeoutSeconds*1000,rateRetries,retryDelayMs},worktreeRetentionDays);
   const environment=new Environment(workspace,dirname(database===':memory:'?defaultDatabase:resolve(database)),providers,maxCli,
     options.environmentTimeout,()=>engine.clis.enabled);
   const remedies=new Remedies(environment,engine,database,options.database===undefined?dirname(database):undefined);
@@ -147,6 +150,15 @@ export async function startServer(options: ServerOptions) {
       if(method==='GET'||method==='PUT')return send(response,200,{enabledClis:engine.clis.enabled});
     }
     if(resource==='environment'){
+      if(id==='worktrees'&&!action){
+        if(method==='GET')return send(response,200,await engine.worktrees.maintenance());
+        if(method==='POST'){
+          const data=await body(request);
+          if(data.confirmed!==true||typeof data.path!=='string')throw new HttpError(400,'请确认回收隔离工作区。');
+          await engine.worktrees.cleanupOne(data.path,true);
+          return send(response,200,{ok:true});
+        }
+      }
       if(!id&&method==='GET'){
         const force=query.get('refresh')==='1';
         if(query.get('stream')==='1'){

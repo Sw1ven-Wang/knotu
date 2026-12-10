@@ -208,11 +208,43 @@ function openEnvironment({fresh=false,notice,focusCheck}={}){
  openDialog('环境检测','<section id="environment" class="envView"><div class="envIntro"><div><p>查看本机 CLI、Git 工作区与提供方配置。</p>'+
   '<small id="envTime" role="status">正在读取检测项…</small></div><button type="button" id="envRefresh">重新检测</button><button type="button" id="envHistoryOpen">修复记录</button><button type="button" id="envRepairAll" disabled>修复全部</button><button type="button" id="envShowAll" aria-pressed="false">显示全部</button></div>'+
   '<div id="envAuto"></div>'+envRepairNotice(notice)+'<div id="envOverview" class="envOverview" role="status"></div><nav class="envJumpList" aria-label="跳到 CLI 检测卡片"></nav>'+identities+
-  '<section class="envCard" data-env-group="host"><h3>主机与工作区</h3><div data-env-items></div></section>'+
+  '<section class="envCard" data-env-group="host"><h3>主机与工作区</h3><div data-env-items></div>'+
+  '<details data-worktree-maintenance><summary>隔离工作区维护</summary><div data-worktree-usage role="status"></div></details></section>'+
   '<section class="envCard" data-env-group="provider"><h3>提供方</h3><div data-env-items></div></section>'+
   '<details id="envDisabled" class="envDisabled" hidden><summary></summary><div></div></details></section>');
  const root=$('#environment'),back=result=>openEnvironment({fresh:false,notice:result,focusCheck}),current=()=>root.isConnected&&dlg.open, checklist=new Map(), groups=Object.keys(cliTools);
  const shortcuts=root.querySelector('.envJumpList'),disabledGroup=root.querySelector('#envDisabled');
+ const maintenance=root.querySelector('[data-worktree-maintenance]');
+ const usage=maintenance.querySelector('[data-worktree-usage]');
+ async function loadWorktrees(){
+  usage.textContent='正在读取隔离工作区…';
+  try{
+   const data=await cliApi('environment/worktrees');
+   if(!current())return;
+   const mib=bytes=>(bytes/1048576).toLocaleString('zh-CN',{maximumFractionDigits:2})+' MiB';
+   usage.replaceChildren();
+   const summary=document.createElement('p');
+   summary.textContent=data.count+' 个隔离工作区 · '+mib(data.bytes)+(data.partial?'（部分目录无法统计）':'')+' · 保留 '+data.retentionDays+' 天';
+   usage.append(summary);
+   for(const tree of data.trees){
+    const details=document.createElement('p'), label=document.createElement('span');
+    label.textContent=tree.path+' · '+mib(tree.bytes)+(tree.retained?' · 保留期内':tree.persistent?' · 持久会话':'');
+    details.append(label);
+    if(tree.reclaimable){
+     const button=document.createElement('button');button.type='button';button.textContent='回收';
+     button.onclick=async()=>{
+      if(!confirm('回收后将无法接管使用此目录的会话。确认回收此隔离工作区？'))return;
+      button.disabled=true;
+      try{await cliApi('environment/worktrees','POST',{path:tree.path,confirmed:true});await loadWorktrees();}
+      catch(error){button.disabled=false;summary.textContent=error.message;}
+     };
+     details.append(button);
+    }
+    usage.append(details);
+   }
+  }catch(error){if(current())usage.textContent=error.message;}
+ }
+ maintenance.ontoggle=()=>{if(maintenance.open)void loadWorktrees();};
  let enabled=new Set(enabledCliIds());
  function paintEnabled(){
   const disabled=groups.filter(cli=>!enabled.has(cli));
