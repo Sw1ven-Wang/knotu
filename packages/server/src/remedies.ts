@@ -14,11 +14,12 @@ import { git } from './worktrees.js';
 type Remedy = {id:string;title:string;effect:string;nonce?:string;cost?:string;command?:string;alternatives?:{label:string;command:string}[]}
   & ({tier:'confirm';undo:string}|{tier:'manual'|'auto';undo?:string});
 type Scope = {id:string;versionId:string};
-type Result = {id:string;title:string;status:'done'|'failed';summary:string;output?:string;next?:Remedy};
+type Result = {id:string;title:string;status:'done'|'failed'|'skipped';summary:string;output?:string;next?:Remedy};
 type Task = {check:Check;remedy:Remedy;target?:string;manualCommand?:string;scope?:Scope;recheck?:string[];run:()=>string|Promise<string>};
 type Permit = {until:number;task:Task};
 type Issue = Check & {nodeId?:string;remedy?:Remedy;remedies?:Remedy[];autoRepair?:{remedy:Remedy;outcome:Result}};
 type Scan = {checkedAt:string;checks:Issue[]};
+class NoRepairNeeded extends Error {}
 const nonceLifetime=5*60*1000, retryAfter=24*60*60*1000;
 const confirm=(id:string,title:string,effect:string,undo:string,cost?:string):Remedy=>({id,tier:'confirm',title,effect,undo,cost});
 const manual=(title:string,effect:string,command?:string):Remedy=>({id:'manual-guide',tier:'manual',title,effect,command});
@@ -124,7 +125,7 @@ export class Remedies {
           'npm 将 '+pkg+' 安装到 ~/.local。若期间出现 PATH 优先级更高的安装，Weave 会使用该路径，并在重测中显示。',
           '在终端运行 npm uninstall -g --prefix ~/.local '+packages[cli]+'。'),async()=>{
           if(resolveCommand(cli,this.engine.workspace))
-            throw new HttpError(409,'已找到 CLI，安装已取消。请查看重测显示的实际命令位置。');
+            throw new NoRepairNeeded('已找到 CLI，无需安装。');
           await installCli(cli);
           if(!resolveCommand(cli,this.engine.workspace))throw new HttpError(422,'npm 已运行，但仍未找到 CLI。请在终端检查 ~/.local 中的安装。');
           return '已安装 '+pkg+'，请检查登录和版本。';
@@ -276,6 +277,7 @@ export class Remedies {
       return {id:remedy.id,title:remedy.title,status,summary,output,next};
     };
     const promise=Promise.resolve().then(task.run).then(summary=>result('done',summary),async error=>{
+      if(error instanceof NoRepairNeeded)return result('skipped',error.message);
       const {summary,output,next}=await this.errorDetails(error);return result('failed',summary,output,next);
     }).finally(()=>this.running.delete(key));
     this.running.set(key,promise);

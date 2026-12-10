@@ -340,6 +340,19 @@ test('renders CLI card headings outside the site header styles',async()=>{
   expect(markup).toMatch(/<div class="envCardHead">.*?<code data-env-path><\/code>.*?<div data-env-items>/s);
 });
 
+test('shows skipped repair outcomes as no repair needed in the notice and history badge',async()=>{
+  const source=await readFile(new URL('../../../apps/web/agent-connections.js',import.meta.url),'utf8');
+  const {notice,badge}=runInNewContext(source+'\n({notice:envRepairNotice,badge:envRepairBadge})',{esc:String}) as {
+    notice:(entry:unknown)=>string;badge:(status:string,done:string,fail:string)=>string;
+  };
+  const result=notice({outcome:{status:'skipped',title:'CLI',summary:'已找到 CLI，无需安装。'},
+    before:{summary:'找不到 CLI'},after:{summary:'Weave 实际使用：/tmp/codex'}});
+  expect(result).toContain('无需修复');
+  expect(result).toContain('Weave 实际使用：/tmp/codex');
+  expect(result).not.toContain('修复失败');
+  expect(badge('skipped','完成','失败')).toContain('data-state="skip"');
+});
+
 test('summarizes only operational checks and explains alternative provider login',async()=>{
   const code=await readFile(new URL('../../../apps/web/agent-connections.js',import.meta.url),'utf8');
   const status=runInNewContext(code+'\nenvironmentCardStatus') as (checks:{id:string;status:string}[])=>{status:string;label:string};

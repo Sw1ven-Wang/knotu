@@ -30,13 +30,17 @@ function envRepairSummary(repairs){
  '</summary><ul>'+repairs.map(item=>'<li>'+envBadge(item.status==='done'?'ok':'warn',item.status==='done'?'已自动修复':'自动修复失败')+
  ' <strong>'+esc(item.title)+'</strong><p>'+esc(item.summary)+'</p>'+(item.next?'<p>'+esc(item.next.title)+'</p>':'')+(item.output?'<pre>'+esc(item.output)+'</pre>':'')+'</li>').join('')+'</ul></details>';
 }
+function envRepairBadge(status,done,failed){
+ if(status==='skipped')return envBadge('skip','无需修复');
+ return status==='done'?envBadge('ok',done):envBadge('fail',failed);
+}
 function envRepairNotice(value){
  if(!value)return '';
  const {outcome,before,after}=value;
- return '<div class="envRepairLog" role="status">'+envBadge(outcome.status==='done'?'ok':'fail',outcome.status==='done'?'修复完成':'修复失败')+
+ return '<div class="envRepairLog" role="status">'+envRepairBadge(outcome.status,'修复完成','修复失败')+
   '<strong>'+esc(outcome.title)+'</strong><p>'+esc(outcome.summary)+'</p>'+
   '<dl><dt>修复前</dt><dd>'+esc(before.summary)+'</dd><dt>修复后</dt><dd>'+
-  esc(after?.summary??(outcome.status==='done'?'请查看检测结果。':'可返回检测项查看手动操作说明。'))+'</dd></dl>'+
+  esc(after?.summary??(outcome.status==='failed'?'可返回检测项查看手动操作说明。':'请查看检测结果。'))+'</dd></dl>'+
   (outcome.output?'<details open><summary>命令输出</summary><pre>'+esc(outcome.output)+'</pre></details>':'')+
   (outcome.next?'<p>'+esc(outcome.next.effect)+'</p>'+envCommandMarkup(outcome.next.command):'')+'</div>';
 }
@@ -66,7 +70,7 @@ async function showEnvironmentHistory(back){
  try{
   const entries=await cliApi('environment/repairs');
   root.innerHTML=entries.length?'<ol class="envHistory">'+entries.map(entry=>'<li>'+
-    envBadge(entry.result==='done'?'ok':'fail',entry.result==='done'?'完成':'失败')+' <b>'+esc(envActionLabels[entry.action]??entry.action)+
+    envRepairBadge(entry.result,'完成','失败')+' <b>'+esc(envActionLabels[entry.action]??entry.action)+
     '</b><small>'+esc(new Date(entry.at).toLocaleString('zh-CN'))+' · '+(entry.trigger==='auto'?'自动':'用户确认')+(entry.occurrences>1?' · '+entry.occurrences+' 次':'')+'</small>'+(entry.target?'<small class="envAuditTarget">目标 · '+esc(entry.target)+'</small>':'')+'<p>'+esc(entry.summary)+'</p></li>').join('')+'</ol>':'<p>暂无修复记录。</p>';
  }catch(error){root.textContent=error.message;}
 }

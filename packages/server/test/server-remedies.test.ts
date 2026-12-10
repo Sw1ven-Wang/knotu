@@ -226,7 +226,11 @@ test.skipIf(process.platform==='win32')('offers pinned installs only for missing
   expect(missing.find((item:Item)=>item.id==='codex.install').remedy.effect).toContain('@openai/codex@0.172.0');
   vi.stubEnv('WEAVE_TEST_CLI_CODEX',fake);
   const result=await api('environment/repair','POST',request);
-  expect(result.outcome).toMatchObject({status:'failed',summary:expect.stringContaining('安装已取消')});
+  expect(result.outcome).toMatchObject({status:'skipped',summary:expect.stringContaining('无需安装')});
+  expect(result.outcome.next).toBeUndefined();
+  expect(await api('environment/repairs')).toContainEqual(expect.objectContaining({
+    action:'install-cli',target:'@openai/codex@0.172.0',result:'skipped',
+  }));
   expect(result.after.summary).toContain(fake);
   expect(result.after.summary).toContain('Weave 实际使用');
 },15000);
