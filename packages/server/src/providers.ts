@@ -54,6 +54,9 @@ export class Providers {
       (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopbackHost(url.hostname)))) {
       throw new HttpError(400, '提供方使用 HTTPS 地址，本机服务可使用 HTTP。地址不能包含凭据、查询参数或片段。');
     }
+    if(previous&&previous.secret_ref&&secret===undefined&&
+      (previous.kind!==kind||new URL(previous.base_url).origin!==url.origin))
+      throw new HttpError(422,'接口类型或地址来源已更改，请重新填写密钥，或明确移除旧密钥。');
     const old = previous ? previous.secret_ref : null, replacement = typeof secret === 'string' && secret ? randomUUID() : null;
     const reference = secret === undefined ? old : replacement, profileId = id ?? randomUUID();
     if (replacement) {

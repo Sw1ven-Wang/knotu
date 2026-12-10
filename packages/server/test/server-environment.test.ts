@@ -236,6 +236,38 @@ test.skipIf(process.platform==='win32')('force stops timed-out probes that ignor
   }
 },10000);
 
+test('requires a new or removed provider secret before changing its origin or kind',async()=>{
+  const first=createServer((_request,response)=>response.writeHead(200).end());
+  const headers:string[]=[];
+  const second=createServer((request,response)=>{
+    headers.push(String(request.headers.authorization??request.headers['x-api-key']??''));
+    response.writeHead(200).end();
+  });
+  for(const server of [first,second])await new Promise<void>(done=>server.listen(0,'127.0.0.1',done));
+  const url=(server:typeof first)=>'http://127.0.0.1:'+(server.address() as {port:number}).port;
+  const config={name:'Origin',kind:'openai',baseUrl:url(first),model:'fixture'};
+  try{
+    const profile=await api('providers','POST',{...config,secret:'old-fixture-secret'},201);
+    const endpoint='providers/'+profile.id;
+    await api(endpoint,'PUT',{...config,baseUrl:url(first)+'/same-origin'});
+    await api(endpoint,'PUT',{...config,baseUrl:url(second)},422);
+    await api(endpoint,'PUT',{...config,kind:'anthropic'},422);
+    await api('environment?refresh=1');
+    expect(headers).toEqual([]);
+    await api(endpoint,'PUT',{...config,baseUrl:url(second),secret:''});
+    await api('environment?refresh=1');
+    expect(headers).toEqual(['']);
+    await api(endpoint,'PUT',{...config,kind:'anthropic',baseUrl:url(second),secret:'replacement-fixture'});
+    await api('environment?refresh=1');
+    expect(headers).toEqual(['','Bearer replacement-fixture']);
+  }finally{
+    for(const server of [first,second]){
+      server.closeAllConnections();
+      await new Promise<void>(done=>server.close(()=>done()));
+    }
+  }
+},20000);
+
 test('checks an Anthropic model list under its configured base path using both auth headers',async()=>{
   const secret='anthropic-fixture-key-not-for-output';
   let seen=false;
