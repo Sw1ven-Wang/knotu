@@ -65,7 +65,7 @@ export class Store {
     try {
       this.db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
       const version = Number(this.db.prepare('PRAGMA user_version').get()?.user_version);
-      if (version > 11) throw Error('此工作区数据库需要更新版本的 Weave。');
+      if (version > 12) throw Error('此工作区数据库需要更新版本的 Weave。');
       if (version === 0) this.transaction(() => this.db.exec(
         'CREATE TABLE workflows (id TEXT PRIMARY KEY, name TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);' +
         'CREATE TABLE workflow_versions (id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE, graph_json TEXT NOT NULL, created_at TEXT NOT NULL);' +
@@ -144,6 +144,14 @@ export class Store {
       if(version<11)this.transaction(()=>this.db.exec(
         'CREATE TABLE remedy_audit (row_id INTEGER PRIMARY KEY, at TEXT NOT NULL, action TEXT NOT NULL, tier TEXT NOT NULL, result TEXT NOT NULL, summary TEXT NOT NULL, trigger TEXT NOT NULL);'+
         'CREATE TABLE workspace_writer (slot INTEGER PRIMARY KEY CHECK(slot=1), pid INTEGER NOT NULL, started_at TEXT NOT NULL); PRAGMA user_version=11;'
+      ));
+      if(version<12)this.transaction(()=>this.db.exec(
+        "ALTER TABLE remedy_audit ADD COLUMN target TEXT NOT NULL DEFAULT '';"+
+        'ALTER TABLE remedy_audit ADD COLUMN occurrences INTEGER NOT NULL DEFAULT 1;'+
+        'CREATE INDEX remedy_audit_target ON remedy_audit(action,target,trigger,row_id);'+
+        'CREATE TABLE remedy_backoff (action TEXT NOT NULL, target TEXT NOT NULL, failed_at INTEGER NOT NULL, summary TEXT NOT NULL, PRIMARY KEY(action,target));'+
+        'DELETE FROM remedy_audit WHERE row_id IN (SELECT row_id FROM remedy_audit ORDER BY row_id DESC LIMIT -1 OFFSET 1000);'+
+        'PRAGMA user_version=12;'
       ));
     } catch (error) { this.db.close(); throw error; }
   }

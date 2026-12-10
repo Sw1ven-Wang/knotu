@@ -1,4 +1,4 @@
-import { chmod, mkdir, readFile, stat, symlink, utimes, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { expect, test, vi } from 'vitest';
@@ -263,3 +263,54 @@ test('collects a completed registered tree and preserves a user worktree',async(
   expect(await stat(otherTree)).toBeTruthy();
   expect(git(directory,['worktree','list','--porcelain'])).toContain(otherTree);
 },15000);
+
+
+test('backs off an unsafe worktree per path across restarts and merges repeated failures',async()=>{
+  const options={workspace:directory,database:join(directory,'weave.sqlite'),port:0};
+  const base=await initArtifactRepo();
+  const failure=join(app.engine.worktrees.root,'first');
+  const second=join(app.engine.worktrees.root,'second');
+  const insert=async(path:string)=>{
+    await mkdir(path,{recursive:true});
+    await writeFile(join(path,'keep'),'user file');
+    app.store.db.prepare('INSERT INTO worktrees(path,run_id,base,persistent,branch) VALUES(?,?,?,?,?)')
+      .run(path,'absent',base,0,'refs/weave/test');
+  };
+  await insert(failure);
+  try{
+    const failed=await api('environment?refresh=1');
+    expect(failed.repairs).toContainEqual(expect.objectContaining({id:'collect-worktrees',status:'failed'}));
+    expect(failed.checks.find((check:{detail?:string})=>check.detail===failure).remedy.title).toContain('需要手动处理');
+    await app.close();
+    replaceApp(await startServer(options));
+    const later=await api('environment?refresh=1');
+    expect(later.repairs.map((item:{id:string})=>item.id)).not.toContain('collect-worktrees');
+    expect(later.checks.find((check:{detail?:string})=>check.detail===failure)).toMatchObject({
+      status:'warn',summary:'自动修复未成功，需要手动处理',
+      remedy:{tier:'manual',command:'git worktree list',effect:expect.stringContaining('无法验证 Git 工作区登记')},
+    });
+    const audit=()=>app.store.db.prepare("SELECT target,occurrences FROM remedy_audit WHERE action='collect-worktrees' ORDER BY target").all();
+    expect(audit()).toEqual([{target:failure,occurrences:1}]);
+    await insert(second);
+    await api('environment?refresh=1');
+    expect(audit()).toEqual([{target:failure,occurrences:1},{target:second,occurrences:1}]);
+    app.store.db.prepare('UPDATE remedy_backoff SET failed_at=0 WHERE target=?').run(failure);
+    await api('environment?refresh=1');
+    expect(audit()).toEqual([{target:failure,occurrences:2},{target:second,occurrences:1}]);
+    expect(await readFile(join(failure,'keep'),'utf8')).toBe('user file');
+  }finally{
+    for(const path of [failure,second])await rm(path,{recursive:true,force:true});
+  }
+},20000);
+
+test('caps the persisted audit history while keeping the newest repair',async()=>{
+  app.store.db.exec("WITH RECURSIVE entries(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM entries WHERE n<1004) "+
+    "INSERT INTO remedy_audit(at,action,tier,result,summary,trigger) SELECT '2000-01-01','old','auto','done','old','auto' FROM entries;");
+  const old=app.engine.turnFiles.create();
+  await utimes(old,0,0);
+  await api('environment?refresh=1');
+  expect(app.store.db.prepare('SELECT count(*) n FROM remedy_audit').get()?.n).toBe(1000);
+  const latest=await api('environment/repairs');
+  expect(latest).toHaveLength(100);
+  expect(latest[0].action).toBe('clear-expired-turns');
+});

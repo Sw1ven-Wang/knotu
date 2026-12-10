@@ -181,20 +181,33 @@ export class Worktrees {
       readFileSync(join(row.gitdir,'gitdir'),'utf8').trim()===join(row.path,'.git')&&
       (checkedWorktree(row.path).length>0);
   }
-  pendingCleanup(){return this.completedTrees().length;}
+  pendingCleanup(){return this.completedTrees().map(row=>row.path);}
+  private removeCompleted(row:Tree) {
+    if(row.path===this.root||!inside(this.root,row.path))
+      throw new HttpError(409,'路径不在 Weave 登记的工作区根目录中。');
+    if(existsSync(row.path)){
+      let owned=false;
+      try{owned=this.owns(row);}catch{ /* No authority to remove this path. */ }
+      if(!owned)throw new HttpError(409,'无法验证 Git 工作区登记。');
+      if(!clean(row.path))throw new HttpError(409,'工作区包含未提交改动。');
+    }else if(row.gitdir&&existsSync(row.gitdir)){
+      throw new HttpError(409,'工作区目录已不存在，Git 登记仍在。');
+    }
+    try {git(this.workspace,['worktree','remove',row.path]);}
+    catch (error) {if(existsSync(row.path) || git(this.workspace,['worktree','list','--porcelain']).includes('worktree '+row.path)) throw error;}
+    this.store.db.prepare('DELETE FROM worktrees WHERE path=?').run(row.path);
+    registrations.delete(row.path);
+  }
+  cleanupOne(path:string){
+    const row=this.completedTrees().find(row=>row.path===path);
+    if(!row)throw new HttpError(409,'此工作区已回收或仍被派发引用。');
+    this.removeCompleted(row);
+  }
   cleanup() {
     let removed=0;
     for(const row of this.completedTrees()) {
-      try {
-        if(row.path===this.root||!inside(this.root,row.path))continue;
-        if(existsSync(row.path) && (!this.owns(row)||!clean(row.path))) continue;
-        if(!existsSync(row.path)&&row.gitdir&&existsSync(row.gitdir))continue;
-        try {git(this.workspace,['worktree','remove',row.path]);}
-        catch (error) {if(existsSync(row.path) || git(this.workspace,['worktree','list','--porcelain']).includes('worktree '+row.path)) throw error;}
-        this.store.db.prepare('DELETE FROM worktrees WHERE path=?').run(row.path);
-        registrations.delete(row.path);
-        removed++;
-      } catch { /* Keep the record for recovery or inspection. */ }
+      try{this.removeCompleted(row);removed++;}
+      catch{ /* Keep the record for recovery or inspection. */ }
     }
     return removed;
   }

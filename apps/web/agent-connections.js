@@ -28,7 +28,7 @@ function envRepairSummary(repairs){
  const failed=repairs.length-done;
  return '<details class="envRepairLog" '+(failed?'open':'')+'><summary>已自动修复 '+done+' 项'+(failed?' · 自动修复失败 '+failed+' 项':'')+
  '</summary><ul>'+repairs.map(item=>'<li>'+envBadge(item.status==='done'?'ok':'warn',item.status==='done'?'已自动修复':'自动修复失败')+
- ' <strong>'+esc(item.title)+'</strong><p>'+esc(item.summary)+'</p>'+(item.output?'<pre>'+esc(item.output)+'</pre>':'')+'</li>').join('')+'</ul></details>';
+ ' <strong>'+esc(item.title)+'</strong><p>'+esc(item.summary)+'</p>'+(item.next?'<p>'+esc(item.next.title)+'</p>':'')+(item.output?'<pre>'+esc(item.output)+'</pre>':'')+'</li>').join('')+'</ul></details>';
 }
 function envRepairNotice(value){
  if(!value)return '';
@@ -67,7 +67,7 @@ async function showEnvironmentHistory(back){
   const entries=await cliApi('environment/repairs');
   root.innerHTML=entries.length?'<ol class="envHistory">'+entries.map(entry=>'<li>'+
     envBadge(entry.result==='done'?'ok':'fail',entry.result==='done'?'完成':'失败')+' <b>'+esc(envActionLabels[entry.action]??entry.action)+
-    '</b><small>'+esc(new Date(entry.at).toLocaleString('zh-CN'))+' · '+(entry.trigger==='auto'?'自动':'用户确认')+'</small><p>'+esc(entry.summary)+'</p></li>').join('')+'</ol>':'<p>暂无修复记录。</p>';
+    '</b><small>'+esc(new Date(entry.at).toLocaleString('zh-CN'))+' · '+(entry.trigger==='auto'?'自动':'用户确认')+(entry.occurrences>1?' · '+entry.occurrences+' 次':'')+'</small><p>'+esc(entry.summary)+'</p></li>').join('')+'</ol>':'<p>暂无修复记录。</p>';
  }catch(error){root.textContent=error.message;}
 }
 const envActionLabels={

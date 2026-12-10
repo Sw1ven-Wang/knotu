@@ -15,11 +15,11 @@ type Remedy = {id:string;title:string;effect:string;nonce?:string;cost?:string;c
   & ({tier:'confirm';undo:string}|{tier:'manual'|'auto';undo?:string});
 type Scope = {id:string;versionId:string};
 type Result = {id:string;title:string;status:'done'|'failed';summary:string;output?:string;next?:Remedy};
-type Task = {check:Check;remedy:Remedy;scope?:Scope;recheck?:string[];run:()=>string|Promise<string>};
+type Task = {check:Check;remedy:Remedy;target?:string;manualCommand?:string;scope?:Scope;recheck?:string[];run:()=>string|Promise<string>};
 type Permit = {until:number;task:Task};
-type Issue = Check & {nodeId?:string;autoRepair?:{remedy:Remedy;outcome:Result}};
+type Issue = Check & {nodeId?:string;remedy?:Remedy;remedies?:Remedy[];autoRepair?:{remedy:Remedy;outcome:Result}};
 type Scan = {checkedAt:string;checks:Issue[]};
-const nonceLifetime=5*60*1000;
+const nonceLifetime=5*60*1000, retryAfter=24*60*60*1000;
 const confirm=(id:string,title:string,effect:string,undo:string,cost?:string):Remedy=>({id,tier:'confirm',title,effect,undo,cost});
 const manual=(title:string,effect:string,command?:string):Remedy=>({id:'manual-guide',tier:'manual',title,effect,command});
 const auto=(id:string,title:string,effect:string):Remedy=>({id,tier:'auto',title,effect});
@@ -35,7 +35,7 @@ export class Remedies {
     private now=()=>Date.now()) {}
 
   private get store(){return this.engine.store;}
-  history(){return this.store.db.prepare('SELECT at,action,tier,result,summary,trigger FROM remedy_audit ORDER BY row_id DESC LIMIT 100').all();}
+  history(){return this.store.db.prepare('SELECT at,action,tier,result,summary,trigger,occurrences FROM remedy_audit ORDER BY at DESC,row_id DESC LIMIT 100').all();}
   async settle(){await Promise.allSettled(this.running.values());}
 
   recoveredWriter(){
@@ -82,11 +82,13 @@ export class Remedies {
     });
     add(()=>this.engine.staleSessions(),'reset-busy-sessions','恢复空闲会话','恢复没有在途派发的忙碌会话。',()=> '已恢复 '+this.engine.resetIdleSessions()+' 个会话。');
     add(()=>this.environment.stuckProbes().length,'release-probe-slots','释放超时检测槽位','终止超过期限仍未退出的免费检测命令。',()=> '已重置 '+this.environment.stopStuckProbes()+' 个免费检测槽位。');
-    add(()=>this.engine.worktrees.pendingCleanup(),'collect-worktrees','回收已结束的隔离工作区','仅回收已登记、干净且没有在途派发的隔离工作区。',()=>{
-      const removed=this.engine.worktrees.cleanup();
-      if(!removed&&this.engine.worktrees.pendingCleanup())throw new HttpError(409,'有工作区仍包含改动或无法验证登记，请在终端检查 git worktree list。');
-      return '已回收 '+removed+' 个隔离工作区。';
-    });
+    for(const [index,path] of this.engine.worktrees.pendingCleanup().entries()){
+      const title='回收已结束的隔离工作区';
+      const effect='仅回收已登记、干净且没有在途派发的隔离工作区。';
+      tasks.push({check:{id:'host.collect-worktrees.'+index,label:title,status:'warn',summary:effect,detail:path,durationMs:0},
+        target:path,remedy:auto('collect-worktrees',title,effect),manualCommand:'git worktree list',
+        run:()=>{this.engine.worktrees.cleanupOne(path);return '已回收隔离工作区。';}});
+    }
     add(()=>this.modes().length,'fix-state-permissions','修正 Weave 状态权限','将 Weave 所有的状态目录设为 0700，状态文件和密钥设为 0600。',()=>{
       const count=this.modes().filter(fixMode).length;
       if(this.modes().length)throw new HttpError(409,'有状态目录或文件无法安全修复，请在终端核对文件归属和链接。');
@@ -208,7 +210,7 @@ export class Remedies {
 
   private async decorate(check:Issue,scope?:Scope,extra:Task[]=[]){
     const tasks=[...await this.checkTasks(check,scope),...extra];
-    if(!tasks.length)return check.autoRepair?{...check,remedy:check.autoRepair.remedy}:check;
+    if(!tasks.length)return !check.remedy&&check.autoRepair?{...check,remedy:check.autoRepair.remedy}:check;
     const remedies=tasks.map(task=>this.remember(task));
     return {...check,remedy:remedies[0],remedies};
   }
@@ -228,22 +230,52 @@ export class Remedies {
     return {summary:'修复执行失败'+(typeof err.code==='number'?'（退出码 '+err.code+'）':'')+'。',output:output||undefined};
   }
 
-  private audit(id:string,tier:Remedy['tier'],status:Result['status'],summary:string,trigger:'auto'|'confirmed'){
-    this.store.db.prepare('INSERT INTO remedy_audit(at,action,tier,result,summary,trigger) VALUES(?,?,?,?,?,?)')
-      .run(this.store.timestamp(),id,tier,status,summary,trigger);
+  private taskTarget(task:Task){return task.target??task.check.id;}
+  private runningKey(task:Task){
+    return task.remedy.tier==='auto'?JSON.stringify([task.remedy.id,this.taskTarget(task)]):task.remedy.id;
+  }
+  private recentFailure(task:Task){
+    const row=this.store.db.prepare('SELECT summary FROM remedy_backoff WHERE action=? AND target=? AND failed_at>?')
+      .get(task.remedy.id,this.taskTarget(task),this.now()-retryAfter);
+    return row?String(row.summary):undefined;
+  }
+  private manualFailure(task:Task,summary:string){
+    return manual('自动修复未成功，需要手动处理',summary+
+      (task.check.detail?' 路径：'+task.check.detail:'')+'。请检查后重新检测。',task.manualCommand);
+  }
+  private audit(id:string,tier:Remedy['tier'],status:Result['status'],summary:string,trigger:'auto'|'confirmed',target=''){
+    const at=this.store.timestamp();
+    this.store.transaction(()=>{
+      const previous=this.store.db.prepare(
+        'SELECT row_id,result,summary FROM remedy_audit WHERE action=? AND target=? AND trigger=? ORDER BY at DESC,row_id DESC LIMIT 1'
+      ).get(id,target,trigger);
+      if(status==='failed'&&previous?.result===status&&previous.summary===summary)
+        this.store.db.prepare('UPDATE remedy_audit SET occurrences=occurrences+1,at=? WHERE row_id=?').run(at,previous.row_id);
+      else this.store.db.prepare('INSERT INTO remedy_audit(at,action,tier,result,summary,trigger,target) VALUES(?,?,?,?,?,?,?)')
+        .run(at,id,tier,status,summary,trigger,target);
+      this.store.db.prepare('DELETE FROM remedy_audit WHERE row_id IN (SELECT row_id FROM remedy_audit ORDER BY at DESC,row_id DESC LIMIT -1 OFFSET 1000)').run();
+      this.store.db.prepare('DELETE FROM remedy_backoff WHERE failed_at<=?').run(this.now()-retryAfter);
+      if(trigger==='auto'){
+        if(status==='failed')this.store.db.prepare('INSERT INTO remedy_backoff VALUES(?,?,?,?) '+
+          'ON CONFLICT(action,target) DO UPDATE SET failed_at=excluded.failed_at,summary=excluded.summary')
+          .run(id,target,this.now(),summary);
+        else this.store.db.prepare('DELETE FROM remedy_backoff WHERE action=? AND target=?').run(id,target);
+      }
+    });
   }
 
   private execute(task:Task,trigger:'auto'|'confirmed'):Promise<Result>{
-    const {remedy}=task;
+    const {remedy}=task,key=this.runningKey(task);
     const result=(status:Result['status'],summary:string,output?:string):Result=>{
-      this.audit(remedy.id,remedy.tier,status,summary,trigger);
-      return {id:remedy.id,title:remedy.title,status,summary,output,next:status==='failed'?
-        manual('下一步','按检测项的终端说明手动处理，完成后重新检测。'):undefined};
+      this.audit(remedy.id,remedy.tier,status,summary,trigger,this.taskTarget(task));
+      const next=status==='failed'?(trigger==='auto'?this.manualFailure(task,summary):
+        manual('下一步','按检测项的终端说明手动处理，完成后重新检测。')):undefined;
+      return {id:remedy.id,title:remedy.title,status,summary,output,next};
     };
     const promise=Promise.resolve().then(task.run).then(summary=>result('done',summary),async error=>{
       const {summary,output}=await this.errorDetails(error);return result('failed',summary,output);
-    }).finally(()=>this.running.delete(remedy.id));
-    this.running.set(remedy.id,promise);
+    }).finally(()=>this.running.delete(key));
+    this.running.set(key,promise);
     return promise;
   }
 
@@ -295,20 +327,29 @@ export class Remedies {
           auto('refresh-cli-paths','重新解析 CLI 路径','重新读取命令安装位置和登录状态。'),
           ()=>{for(const id of recheck)retest.add(id);return '已重新解析 '+absent.length+' 个 CLI 的路径。';},recheck));
       }
-      for(const task of tasks)repairs.push(await (this.running.get(task.remedy.id)??this.execute(task,'auto')));
+      const maintenanceChecks:Issue[]=[];
+      for(const task of tasks){
+        const failure=this.recentFailure(task);
+        if(failure){
+          const remedy=this.manualFailure(task,failure);
+          maintenanceChecks.push({...task.check,summary:remedy.title,remedy,remedies:[remedy]});
+          continue;
+        }
+        const outcome=await (this.running.get(this.runningKey(task))??this.execute(task,'auto'));
+        repairs.push(outcome);
+        if(task.recheck)continue;
+        maintenanceChecks.push({...task.check,status:outcome.status==='done'?'ok':'warn',
+          summary:outcome.summary,autoRepair:{remedy:task.remedy,outcome},
+          ...(outcome.next?{remedy:outcome.next,remedies:[outcome.next]}:{})});
+      }
       if(retest.size){
         const fresh=await this.environment.recheck(retest,checks);
         checks.splice(0,checks.length,...fresh);
         if(this.lastAuto?.process===process)this.lastAuto.scan={...snapshot,checks:fresh};
       }
-      const maintained=new Set(this.maintenance().map(task=>task.check.id));
+      checks.push(...maintenanceChecks);
       for(const outcome of startup)checks.push({id:'host.'+outcome.id,label:outcome.title,status:'ok',
         summary:outcome.summary,durationMs:0,autoRepair:{remedy:auto(outcome.id,outcome.title,outcome.summary),outcome}});
-      for(const task of tasks.filter(task=>!task.recheck)){
-        const outcome=repairs.find(result=>result.id===task.remedy.id)!;
-        checks.push({...task.check,status:outcome.status==='done'&&!maintained.has(task.check.id)?'ok':'warn',
-          summary:outcome.summary,autoRepair:{remedy:task.remedy,outcome},...(outcome.next?{fix:{text:outcome.next.effect}}:{})});
-      }
       const paths=repairs.find(result=>result.id==='refresh-cli-paths');
       if(paths&&absent.every(cli=>checks.some(check=>check.id===cli+'.install'&&check.status==='fail')))
         repairs.splice(repairs.indexOf(paths),1);
@@ -335,9 +376,10 @@ export class Remedies {
       const host=snapshot.checks.find(check=>check.id==='host.head');
       if(host){
         const decorated=await this.decorate(host,scope);
-        if('remedy' in decorated&&decorated.remedy.tier==='confirm')issues.push(decorated);
+        if(decorated.remedy?.tier==='confirm')issues.push(decorated);
       }
     }
+    for(const check of snapshot.checks.filter(check=>check.remedy?.tier==='manual'))issues.push(check);
     for(const task of this.processTasks(workflowId))issues.push(await this.decorate(task.check,undefined,[task]));
     return {...result,issues,blocked:issues.some(issue=>issue.status==='fail'),repairs,versionId:scope.versionId,workflowId};
   }
