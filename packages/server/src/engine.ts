@@ -1,3 +1,4 @@
+import { adapters } from './adapters/index.js';
 import { EventLogStore,eventSummary } from './event-log.js';
 import { UsageLedger } from './usage-ledger.js';
 import { buildPromptSections,promptText,type PromptSection } from './turn-prompt.js';
@@ -20,7 +21,7 @@ import { classifyFailure, retryDelay, TurnFailure } from './turn-failure.js';
 import { randomUUID } from 'node:crypto';
 import { agentOutput, ancestors, artifactDeliverySources, commit, createRun, fail, getNode, gitDeliveryProducers, reserveDispatches, prepare, resume, schema, summarize, validateGraph, worktreeDefaults } from '@weave/core';
 import type { AgentNode, AgentRequest, Cli, ControlNode, Data, DiscussionNode, Graph, Json, RunState, Token, Transition } from '@weave/core';
-import { claudeSandbox, cliCapabilities, cliIds, makeAdapter, parseFinal, resolveCommand } from './runner.js';
+import { cliCapabilities, cliIds, makeAdapter, parseFinal, resolveCommand } from './runner.js';
 import type { CliAdapter, PromptInput } from './runner.js';
 import { applyDiscussion, discussionBackground, discussionIssue, discussionStep, discussionTool, initialDiscussion } from './discussions.js';
 import type { DiscussionPhase, DiscussionState } from './discussions.js';
@@ -219,7 +220,7 @@ export class Engine {
     const usageId=randomUUID();
     let usageIndex=0, nativeSession:string|undefined;
     this.track(key,signal=>deepTurn({cli,adapter:this.adapters.get(cli)!,tools:this.tools,turns:this.turnFiles,
-      denyRead:cli==='claude'?this.readDeny(this.workspace):[],secrets:this.managementSecrets(),signal,update:save,
+      denyRead:adapters[cli].readDeny?this.readDeny(this.workspace):[],secrets:this.managementSecrets(),signal,update:save,
       onProcess:identity=>this.store.db.prepare('UPDATE environment_deep SET process_json=? WHERE cli=?').run(JSON.stringify(identity),cli),
       onCleanup:clean=>{if(clean&&!this.crashing)this.store.db.prepare('UPDATE environment_deep SET process_json=NULL WHERE cli=?').run(cli);},
       observe:event=>{
@@ -327,9 +328,8 @@ export class Engine {
   private assertPermission(node:AgentNode){
     this.clis.assertEnabled(node.cli);
     if(node.team&&(node.permission??'read-only')!=='read-only')throw new HttpError(422,'主管 Agent 必须使用只读权限。');
-    if(node.cli!=='claude'||(node.permission??'workspace-write')!=='workspace-write')return;
-    const {available,reason}=claudeSandbox();
-    if(!available)throw new HttpError(422,node.name+'：'+reason);
+    const sandbox=(node.permission??'workspace-write')==='workspace-write'?adapters[node.cli].sandbox?.():undefined;
+    if(sandbox&&!sandbox.available)throw new HttpError(422,node.name+'：'+sandbox.reason);
   }
 
   private writesShared(node:AgentNode, cwd?:string|null): boolean {
@@ -1403,9 +1403,9 @@ export class Engine {
       throw Error('无法确认宿主 Git 仓库的只读挂载边界。');
     if(node?.permission==='read-only'&&!readOnlyRoots.length)readOnlyRoots.push(this.workspace);
     const bubblewrap=(node||body.planning)&&probeBwrap();
-    const claudeShell=cli==='claude'&&!body.planning&&(node?.permission??'workspace-write')==='workspace-write';
+    const nestedShell=adapters[cli].nestedWriteIssue&&!body.planning&&(node?.permission??'workspace-write')==='workspace-write';
     const outer=bubblewrap&&bubblewrap.outer;
-    const nestedUnavailable=Boolean(outer&&claudeShell&&bubblewrap&&!bubblewrap.nested);
+    const nestedUnavailable=Boolean(outer&&nestedShell&&bubblewrap&&!bubblewrap.nested);
     const mountState=Boolean(outer&&node?.permission!=='full'&&(body.planning||member||this.staticIsolation)&&!nestedUnavailable);
     if(member&&!mountState&&(writableMember||this.supervisors.requiresIsolation(dispatch?.team_id)))throw Error(memberIsolationIssue);
     const fallbackCheck=node&&!member&&(!outer||nestedUnavailable)&&(gitProducer||overrideCwd)&&node.permission!=='read-only';
@@ -1536,10 +1536,10 @@ export class Engine {
       signal.throwIfAborted();
       if(dispatch&&node&&dispatch.turn_kind!=='takeover'&&this.pauseForDisabledCli(dispatch.run_id,node))
         throw new HttpError(422,'CLI 已停用（'+cli+'）。');
-      const denyRead=cli==='claude'?this.readDeny(effectiveCheckout??cwd,directory):[];
+      const denyRead=adapters[cli].readDeny?this.readDeny(effectiveCheckout??cwd,directory):[];
       const state=dirname(this.worktrees.root);
       const trustedReview=Boolean(reviewing||effectiveCheckout&&node?.permission==='read-only');
-      const launchCwd=body.planning||trustedReview&&cli!=='claude'?undefined:cwd;
+      const launchCwd=body.planning||trustedReview&&!adapters[cli].reviewInCheckout?undefined:cwd;
       const homeCli=body.planning||node?.permission==='read-only'?cli:undefined;
       const launcher=outer&&mountState?isolateTurn(outer,{
         state,workspace:this.workspace,cwd:launchCwd,checkout:effectiveCheckout,ownTurn:directory,readOnlyRoots,homeCli,
@@ -1551,7 +1551,8 @@ export class Engine {
       const turn = this.adapters.get(cli)!.startTurn({ prompt:promptText(sections),promptSections:sections,
         onPrompt:dispatch?(parts,isolated)=>this.eventLog.prompt(dispatch.id,parts,isolated):undefined, mcp, toolRule, permission:node?.permission, denyRead,
         launcher,denyWrite:nestedUnavailable?readOnlyRoots:undefined,outputSchema,trustedReview,
-        codexSqliteRoot:launcher&&homeCli==='codex'?join(this.worktrees.root,'codex-readonly'):undefined,
+        isolatedStateRoot:launcher&&homeCli&&adapters[homeCli].isolatedState?
+          join(this.worktrees.root,adapters[homeCli].isolatedState.directory):undefined,
         timeoutMs:node?.timeoutSeconds===undefined?undefined:node.timeoutSeconds*1000,
         idleTimeoutMs:node?.idleTimeoutSeconds===undefined?undefined:node.idleTimeoutSeconds*1000,
         cwd, env: credential&&!useMcp&&!toolRule?{WEAVE_TURN_FILE:credential.path}:{}, secrets:[credential?.token??'',...this.managementSecrets(),...this.providers.allSecrets()], signal:turnSignal, turnDirectory:directory, planning: body.planning, model: node?.model, profile,

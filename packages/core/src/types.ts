@@ -3,7 +3,8 @@ export type Data = Record<string, Json>;
 export type FieldType = 'string' | 'number' | 'boolean' | 'object' | 'array' | 'artifact';
 export type Field = { name: string; type: FieldType; note?: string; publish?: string; artifactKind?: 'file'|'git-commit' };
 export type Input = Field & { source: string; first: boolean; rework: boolean };
-export type Cli = 'codex' | 'claude' | 'antigravity';
+import type { Cli } from './cli-catalog.js';
+export type { Cli } from './cli-catalog.js';
 export type NodeBase = { id: string; name: string; x?: number; y?: number; prompt?: string };
 export type Permission = 'read-only' | 'workspace-write' | 'workspace-write-no-shell' | 'full';
 export type TeamPolicy = {

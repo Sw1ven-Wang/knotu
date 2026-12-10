@@ -1,3 +1,4 @@
+import { adapters } from './adapters/index.js';
 import { randomUUID } from 'node:crypto';
 import { samePlanValue } from '@weave/core';
 import type { AgentNode, Cli, Graph, TeamPolicy, WeaveEvent } from '@weave/core';
@@ -248,7 +249,8 @@ export class Supervisor {
         if (permission==='workspace-write'||workspace==='worktree'){
           if(!this.store.run(dispatch.run_id).base_sha)return {error:'独立工作区或可写成员需要本次运行有 Git 基线。'};
           if(permission==='workspace-write'&&!memberIsolationCommand())return {error:memberIsolationIssue};
-          if(permission==='workspace-write'&&cli==='claude'&&!probeBwrap()?.nested)return {error:'Claude 可写成员需要支持嵌套挂载命名空间。'};
+          const nestedIssue=adapters[cli as Cli].nestedWriteIssue;
+          if(permission==='workspace-write'&&nestedIssue&&!probeBwrap()?.nested)return {error:nestedIssue.member};
         }
         const count=this.store.db.prepare(`SELECT count(*) AS total,
           coalesce(sum(team_id=?),0) AS owned FROM run_members WHERE run_id=?`).get(teamId,dispatch.run_id)!;

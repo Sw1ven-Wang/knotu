@@ -1,3 +1,4 @@
+import { adapters } from './adapters/index.js';
 import { staticIsolationWarning, probeBwrap } from './member-isolation.js';
 import { invalidateSchemaSupport } from './runner.js';
 import { Agent as HttpAgent, get as httpGet } from 'node:http';
@@ -9,10 +10,10 @@ import { constants } from 'node:fs';
 import { availableParallelism, freemem, platform, release, tmpdir } from 'node:os';
 import { dirname, isAbsolute, relative, sep } from 'node:path';
 import type { Cli, Graph, Permission } from '@weave/core';
-import { gitDeliverySources, ancestors, schema, validateGraph, worktreeDefaults } from '@weave/core';
-import { claudeEnvironment, cliEnvironment, redactSecrets } from './cli-environment.js';
-import { claudeSandbox, cliIds, commands, resolveCommand, verifiedVersions } from './runner.js';
-import { isLoopbackHost, providerForCli, Providers } from './providers.js';
+import { CLI_CATALOG, gitDeliverySources, ancestors, schema, validateGraph, worktreeDefaults } from '@weave/core';
+import { cliEnvironment, redactSecrets } from './cli-environment.js';
+import { cliIds, commands, resolveCommand, verifiedVersions } from './runner.js';
+import { cliForProvider, isLoopbackHost, providerForCli, Providers } from './providers.js';
 import { invalidateSandboxCache } from './member-isolation.js';
 import { teamReleaseIssues } from './team-release.js';
 
@@ -37,9 +38,9 @@ const within=(root:string,path:string)=>{
 export const isTemporaryWorkspace=(path:string)=>within(tmpdir(),path)||(process.platform!=='win32'&&within('/tmp',path));
 
 export function checkPermission(cli:Cli,permission:Permission):Answer {
-  if(permission==='workspace-write-no-shell'&&cli!=='claude')return na('仅 Claude Code 支持此权限档。');
-  if(permission==='workspace-write'&&cli==='claude'){
-    const sandbox=claudeSandbox();
+  if(permission==='workspace-write-no-shell'&&!CLI_CATALOG[cli].noShell)return na('仅 Claude Code 支持此权限档。');
+  const sandbox=permission==='workspace-write'?adapters[cli].sandbox?.():undefined;
+  if(sandbox){
     if(!sandbox.available){
       const {missing,installCommand:command}=sandbox;
       const summary=missing.length?'Claude 终端沙箱缺少 '+missing.join('、')+'。':
@@ -82,29 +83,6 @@ function safeEvidence(result:CommandResult,secrets:string[]){
     .replace(/\b(?:bearer|token|api[_ -]?key|secret|authorization)\b[^\r\n]*/gi,'[已隐藏凭据行]')
     .replace(/\b[A-Za-z0-9_./+=-]{24,}\b/g,'[已隐藏]').slice(-700);
 }
-function login(cli:Cli,result:CommandResult):Answer{
-  const args=cli==='codex'?['codex','login','status']:['claude','auth','status'];
-  const detail=invocation(args,result);
-  if(cli==='claude'){
-    try{
-      const status=JSON.parse(result.stdout);
-      if(status.loggedIn===true&&result.code===0){
-        const method:Record<string,string>={'claude.ai':'Claude 账号',claudeai:'Claude 账号',oauth:'OAuth',api_key:'API 密钥',bedrock:'Amazon Bedrock',vertex:'Google Vertex'};
-        const subscriptions=new Map([['pro','Pro'],['max','Max'],['team','Team'],['enterprise','Enterprise'],['free','Free']]);
-        const subscription=subscriptions.get(String(status.subscriptionType).toLowerCase());
-        const name=Object.hasOwn(method,String(status.authMethod))?method[String(status.authMethod)]:'本机认证';
-        return ok('已登录（'+name+(subscription?' · '+subscription+' 订阅':'')+'）。',detail);
-      }
-      if(status.loggedIn===false)return fail('Claude Code 尚未登录。',{text:'登录后重新检测。',command:'claude auth login'},detail);
-    }catch{ /* Unknown CLI response. */ }
-  }else{
-    const output=result.stdout+'\n'+result.stderr;
-    if(/not logged in|not authenticated/i.test(output))return fail('Codex 尚未登录。',{text:'登录后重新检测。',command:'codex login'},detail);
-    if(result.code===0&&/logged in/i.test(output))return ok('已登录（'+(/chatgpt/i.test(output)?'ChatGPT':/api key/i.test(output)?'API 密钥':'本机认证')+'）。',detail);
-  }
-  return warn('登录命令未返回可识别的状态，请在本机确认。',{text:'在终端执行登录状态命令。',command:args.join(' ')},detail);
-}
-
 const [nodeMajor,nodeMinor]=process.versions.node.split('.').map(Number);
 const hasScopedProxy=nodeMajor>24||(nodeMajor===24&&nodeMinor>=5);
 
@@ -159,7 +137,7 @@ export class Environment {
     const proxyConfigured=Boolean(proxyEnv.HTTP_PROXY||proxyEnv.http_proxy||proxyEnv.HTTPS_PROXY||proxyEnv.https_proxy);
     const configs=this.providers.list();
     const profiles=new Map(configs.map(profile=>{
-      try{const configured=this.providers.load(profile.id,profile.kind==='openai'?'codex':'claude');
+      try{const configured=this.providers.load(profile.id,cliForProvider(profile.kind));
         if(configured.secret)secrets.push(configured.secret);
         return [profile.id,configured] as const;
       }catch{return [profile.id,undefined] as const;}
@@ -213,7 +191,8 @@ export class Environment {
     ];
     for(const cli of this.enabledClis()){
       const argv=resolveCommand(cli,this.workspace), name=commands[cli];
-      const argvEnv=cli==='claude'?claudeEnvironment(env):env;
+      const adapter=adapters[cli];
+      const argvEnv=adapter.environment?.(env)??env;
       const add=(id:string,label:string,run:Probe['run'])=>probes.push({id:cli+'.'+id,label,run});
       add('install','安装',()=>argv?ok('已找到可执行文件。',argv.map(redact).join('\n')):fail('找不到 '+name+' 命令。',{text:'按安装说明安装并更新 PATH。'}));
       add('version','版本',async signal=>{
@@ -226,13 +205,16 @@ export class Environment {
       });
       add('login','登录',async signal=>{
         if(!argv)return skip('安装后可检查登录。');
-        if(cli==='antigravity')return skip('当前 agy 帮助没有非计费的登录状态命令，需深度检测确认。');
-        return login(cli,await this.child(active=>command(argv,cli==='codex'?['login','status']:['auth','status'],tmpdir(),argvEnv,active),signal));
+        const login=adapter.login;
+        if('summary' in login)return skip(login.summary);
+        const result=await this.child(active=>command(argv,login.args,tmpdir(),argvEnv,active),signal);
+        const args=[name,...login.args], detail=invocation(args,result);
+        return login.parse(result,detail)??warn('登录命令未返回可识别的状态，请在本机确认。',{text:'在终端执行登录状态命令。',command:args.join(' ')},detail);
       });
       for(const [permission,label] of Object.entries(permissions))add('permission.'+permission,label,()=>argv?checkPermission(cli,permission as Permission):skip('安装后可检查权限档。'));
-      add('tools','Weave 工具接入',()=>ok(cli==='antigravity'?'获准的回合命令，或最终 JSON 交付。':'MCP 接入 weave_submit、委托与消息。'));
+      add('tools','Weave 工具接入',()=>ok(adapter.mcp?'MCP 接入 weave_submit、委托与消息。':'获准的回合命令，或最终 JSON 交付。'));
       add('resume','会话续接',()=>ok('支持通过会话 ID 续接。'));
-      add('provider','提供方配置',()=>cli==='antigravity'?na('使用 Antigravity 本机登录，无自定义提供方。'):ok(cli==='codex'?'支持 OpenAI Responses 兼容配置。':'支持 Anthropic 兼容配置。'));
+      add('provider','提供方配置',()=>(adapter.providerKind?ok:na)(adapter.providerSummary));
     }
     for(const profile of configs){
       const config=profiles.get(profile.id);
@@ -397,9 +379,10 @@ export class Environment {
     }
     for(const channel of graph.channels??[]){
       const source=graph.nodes.find(node=>node.id===channel.from);
-      if(source?.type==='agent'&&source.cli==='antigravity'&&process.platform!=='linux')
+      const warning=source?.type==='agent'?adapters[source.cli]?.channelWarning:undefined;
+      if(source?.type==='agent'&&warning&&process.platform!=='linux')
         issues.push({id:'channel.'+channel.id,label:source.name+' · 通道',nodeId:source.id,status:'warn',
-          summary:'Antigravity 命令工具在当前平台尚未实测，委托或消息依赖此工具。',durationMs:0});
+          summary:warning,durationMs:0});
     }
     for(const id of ['node','workspace','state','disk','memory']){
       const item=byId.get('host.'+id);

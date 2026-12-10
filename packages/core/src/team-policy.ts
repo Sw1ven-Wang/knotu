@@ -1,3 +1,4 @@
+import { isCli } from './cli-catalog.js';
 const within = (value:unknown, min:number, max:number) =>
   typeof value==='number' && Number.isSafeInteger(value) && value>=min && value<=max;
 const record = (value:unknown):value is Record<string,unknown> => !!value&&typeof value==='object'&&!Array.isArray(value);
@@ -7,7 +8,7 @@ export function teamPolicyIssue(value:unknown): string {
     return '主管团队策略格式无效。';
   const { allowedClis, maxConcurrent, maxAgents, permissionCeiling, defaultWorkspace, budget } = value;
   if (!Array.isArray(allowedClis) || !allowedClis.length || new Set(allowedClis).size!==allowedClis.length ||
-      !allowedClis.every(cli=>['codex','claude','antigravity'].includes(cli))) return '团队 CLI 需要有效且无重复的选项。';
+      !allowedClis.every(cli=>isCli(cli))) return '团队 CLI 需要有效且无重复的选项。';
   if (!within(maxAgents,1,12) || !within(maxConcurrent,1,Math.min(8,Number(maxAgents)))) return '团队人数或并发上限无效。';
   if (permissionCeiling!==undefined&&permissionCeiling!=='read-only'&&permissionCeiling!=='workspace-write' ||
       defaultWorkspace!==undefined&&defaultWorkspace!=='shared'&&defaultWorkspace!=='worktree')

@@ -1,3 +1,4 @@
+import { adapters } from './adapters/index.js';
 import { homedir } from 'node:os';
 import type { Cli } from '@weave/core';
 import { spawnSync } from 'node:child_process';
@@ -39,22 +40,16 @@ export function staticIsolationWarning(cli?:Cli,permission?:string,enabled=true)
   const probe=probeBwrap();
   if(!probe.outer)return '外层隔离不可用：本机不支持 Bubblewrap / 非 Linux。静态回合使用 CLI 自身沙箱。';
   if(!enabled)return '已关闭静态回合外层隔离。';
-  if(cli==='claude'&&(permission??'workspace-write')==='workspace-write'&&!probe.nested)
-    return '外层隔离不可用：Claude 工作区写入需要嵌套命名空间。';
+  if(cli&&(permission??'workspace-write')==='workspace-write'&&!probe.nested)
+    return adapters[cli].nestedWriteIssue?.static;
 }
 export function memberIsolationCommand(){return probeBwrap().outer;}
 
-// Session transcripts and disposable CLI caches. Configuration and credentials remain read-only.
-const cliState:Record<Cli,string[]> = {
-  codex:['.codex/sessions','.codex/tmp','.codex/log','.codex/cache','.codex/thread-writer-locks'],
-  claude:['.claude/projects','.claude/sessions','.claude/session-env','.claude/cache','.claude/paste-cache','.claude/transcripts'],
-  antigravity:['.gemini/antigravity-cli/conversations','.gemini/antigravity-cli/cache','.gemini/antigravity-cli/log'],
-};
 function homeMounts(cli:Cli|undefined, protectedRoots:string[]){
   if(!cli)return [];
   const home=realpathSync(homedir());
   const mounts=['--ro-bind',home,home];
-  for(const relativePath of cliState[cli]){
+  for(const relativePath of adapters[cli].writableHome){
     const path=join(home,relativePath);
     if(!existsSync(path)||protectedRoots.some(root=>containsPath(root,path)||containsPath(path,root)))continue;
     if(statSync(path).isDirectory()&&realpathSync(path)===path)mounts.push('--bind',path,path);

@@ -5,15 +5,14 @@ import { copyFile, lstat, mkdir, mkdtemp, readdir, rm, chmod, link, realpath } f
 import { homedir, tmpdir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { cliEnvironment, localDependencies } from './cli-environment.js';
-import { verifiedVersions } from './runner.js';
+import { adapters } from './adapters/index.js';
+import type { Cli } from '@weave/core';
 import { HttpError } from './store.js';
 
 const execute=promisify(execFile);
 type RunCommand=(file:string,args:string[],options:{cwd:string;env:NodeJS.ProcessEnv;shell:false;
   timeout:number;maxBuffer:number;killSignal:'SIGKILL';windowsHide?:boolean})=>Promise<unknown>;
-export const packages={codex:'@openai/codex',claude:'@anthropic-ai/claude-code'} as const;
-export type NpmCli=keyof typeof packages;
-export const pinnedPackage=(cli:NpmCli)=>packages[cli]+'@'+verifiedVersions[cli];
+export const pinnedPackage=(cli:Cli)=>adapters[cli].npm!.name+'@'+adapters[cli].verifiedVersion;
 
 export function distribution(){
   if(process.platform!=='linux')return undefined;
@@ -39,7 +38,7 @@ export async function npmCommand(){
   for(const path of options)if(existsSync(path))return await realpath(path);
 }
 
-export async function installCli(cli:NpmCli,run:RunCommand=execute,npmPath=npmCommand()){
+export async function installCli(cli:Cli,run:RunCommand=execute,npmPath=npmCommand()){
   const npm=await npmPath;
   if(!npm)throw new HttpError(422,'当前 Node.js 没有可用的 npm。请在终端按 CLI 安装说明操作。');
   await run(process.execPath,[npm,'install','--global','--prefix',join(homedir(),'.local'),pinnedPackage(cli)],{

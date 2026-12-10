@@ -1,46 +1,37 @@
 import { promptText, type PromptSection } from './turn-prompt.js';
-import { probeBwrap } from './member-isolation.js';
+import { CLI_IDS } from '@weave/core';
+import { adapters } from './adapters/index.js';
+import type { CliAdapterSpec } from './adapters/types.js';
+import { json, object, resultLimit } from './adapters/protocol.js';
+export { claudeSandbox } from './adapters/claude.js';
 import { spawn, execFile } from 'node:child_process';
 import { accessSync, constants, statSync } from 'node:fs';
-import { lstat, mkdtemp, mkdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { delimiter, isAbsolute, join, resolve } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { identifyProcess, stopRecordedProcess } from './process-tree.js';
 import type { ProcessIdentity } from './process-tree.js';
 import { StringDecoder } from 'node:string_decoder';
-import type { Cli, Data, Field, Permission, WeaveEvent } from '@weave/core';
-import { randomUUID } from 'node:crypto';
-import { claudeEnvironment, cliEnvironment, redactSecrets } from './cli-environment.js';
+import type { Cli, Data, Permission, WeaveEvent } from '@weave/core';
+import { cliEnvironment, redactSecrets } from './cli-environment.js';
 import { streamEvents } from './cli-events.js';
 import { normalizeStructuredPlan } from './planning-schema.js';
 import { providerLaunch } from './providers.js';
 import type { ProviderConfig } from './providers.js';
 export type { WeaveEvent } from '@weave/core';
 
-export const commands = { codex: 'codex', claude: 'claude', antigravity: 'agy' } as const;
-export const verifiedVersions:Record<Cli,string>={codex:'0.172.0',claude:'2.1.326',antigravity:'1.5.27'};
-export const cliIds = Object.keys(commands) as Cli[];
-export function claudeSandbox(env:NodeJS.ProcessEnv=claudeEnvironment(process.env), platform=process.platform) {
-  const executable=(path:string)=>{
-    try{accessSync(path,constants.X_OK);return file(path);}catch{return false;}
-  };
-  if(platform==='linux'){
-    const folders=(env.PATH??'').split(delimiter).filter(path=>isAbsolute(path));
-    const missing=['bwrap','socat'].filter(name=>!folders.some(folder=>executable(join(folder,name))));
-    const installCommand=missing.length?'sudo apt install '+missing.map(name=>name==='bwrap'?'bubblewrap':name).join(' '):undefined;
-    const outer=probeBwrap(env,platform).outer;
-    return {available:missing.length===0&&!!outer,missing,installCommand,reason:installCommand?
-      'Claude 沙箱缺少 '+missing.join('、')+'。Debian/Ubuntu 可运行 '+installCommand+'。也可显式选择无终端沙箱的工作区权限。':outer?null:'无法启动 Bubblewrap mount namespace。'};
-  }
-  const available=platform==='darwin'&&executable('/usr/bin/sandbox-exec');
-  return {available,missing:[],installCommand:undefined,reason:available?null:'当前系统没有可用的 Claude 终端沙箱。可显式选择无终端沙箱的工作区权限。'};
+export const cliIds = CLI_IDS;
+export const commands = Object.fromEntries(cliIds.map(id=>[id,adapters[id].command])) as Record<Cli,string>;
+export const verifiedVersions = Object.fromEntries(cliIds.map(id=>[id,adapters[id].verifiedVersion])) as Record<Cli,string>;
+export const cliCapabilities = (cli: Cli) => runtimeCapabilities(adapters[cli]);
+function runtimeCapabilities(adapter:CliAdapterSpec) {
+  return { resume: true, mcp: adapter.mcp, streamJson: adapter.streamJson, providerOverride: Boolean(adapter.providerKind),
+    ...(adapter.sandbox?{sandbox:adapter.sandbox()}:{}) };
 }
-export const cliCapabilities = (cli: Cli) => ({ resume: true, mcp: cli !== 'antigravity', streamJson: true, providerOverride: cli !== 'antigravity', ...(cli==='claude'?{sandbox:claudeSandbox()}:{}) });
 import { TurnFailure } from './turn-failure.js';
 
-const labels = { codex: 'Codex CLI', claude: 'Claude Code', antigravity: 'Antigravity' };
-const resultLimit = 2 * 1024 * 1024, outputLimit = 16 * resultLimit;
+const outputLimit = 16 * resultLimit;
 
 export type TurnOptions = {
   sessionId?: string; prompt: string; cwd: string; env: NodeJS.ProcessEnv;
@@ -52,10 +43,10 @@ export type TurnOptions = {
   trustedReview?:boolean;
   promptSections?:PromptSection[];
   onPrompt?:(sections:PromptSection[],isolated:boolean)=>void;
-  codexSqliteRoot?:string;
+  isolatedStateRoot?:string;
 };
-export interface CliAdapter {
-  id: Cli;
+export interface CliAdapter<Id extends string = Cli> {
+  id: Id;
   detect(): Promise<{ installed: boolean; version?: string; path?: string }>;
   capabilities(): { resume: boolean; mcp: boolean; streamJson: boolean; providerOverride: boolean };
   startTurn(options: TurnOptions): AsyncIterable<WeaveEvent>;
@@ -63,9 +54,13 @@ export interface CliAdapter {
 }
 
 export function resolveCommand(id: Cli, workspace: string, env: NodeJS.ProcessEnv = process.env): string[] | undefined {
+  return commandFor(id,adapters[id],workspace,env);
+}
+
+function commandFor(id:string,adapter:CliAdapterSpec,workspace:string,env:NodeJS.ProcessEnv=process.env):string[]|undefined {
   const mock = env.NODE_ENV === 'test' && env['WEAVE_TEST_CLI_' + id.toUpperCase()];
   if (mock && isAbsolute(mock) && file(mock)) return [process.execPath, mock];
-  const name = commands[id], windows = process.platform === 'win32';
+  const name = adapter.command, windows = process.platform === 'win32';
   const directories = (env.PATH ?? env.Path ?? '').split(delimiter).map(path => path.replace(/^"|"$/g, ''))
     .filter(path => isAbsolute(path) && (windows ? resolve(path).toLowerCase() !== workspace.toLowerCase() : true));
   const suffix = windows ? '.exe' : '';
@@ -74,7 +69,7 @@ export function resolveCommand(id: Cli, workspace: string, env: NodeJS.ProcessEn
   if (windows) {
     candidates.push(join(homedir(),'.local',name+'.cmd'));
     if (env.LOCALAPPDATA) {
-      if (id === 'antigravity') candidates.push(join(env.LOCALAPPDATA, 'agy', 'bin', 'agy.exe'));
+      if (adapter.windowsPath) candidates.push(adapter.windowsPath(env.LOCALAPPDATA));
       candidates.push(join(env.LOCALAPPDATA, 'Microsoft', 'WindowsApps', name + '.exe'));
     }
     if (env.APPDATA) candidates.push(join(env.APPDATA, 'npm', name + '.cmd'));
@@ -85,7 +80,7 @@ export function resolveCommand(id: Cli, workspace: string, env: NodeJS.ProcessEn
       try { accessSync(candidate, constants.X_OK); return [candidate]; } catch { continue; }
     }
     if (!candidate.toLowerCase().endsWith('.cmd')) return [candidate];
-    const script = id === 'codex' ? '@openai/codex/bin/codex.js' : id === 'claude' ? '@anthropic-ai/claude-code/cli.js' : null;
+    const script = adapter.npm?.entry;
     const npmScript = script && resolve(candidate, '..', 'node_modules', script);
     const node = process.execPath;
     if (npmScript && node && file(npmScript)) return [node, npmScript];
@@ -98,84 +93,18 @@ function file(path: string): boolean {
 
 export function invocation(id: Cli, prompt: string, output: string, planning = false,
   sessionId?: string, modelArgs: string[] = [], permission: Permission = 'workspace-write', mcpArgs: string[] = [], trustedReview=false) {
-  if (id === 'codex') {
-    const limits = planning ? ['--sandbox', 'read-only', '--ephemeral', '--disable', 'shell_tool', '-c', 'mcp_servers={}',
-      '-c', 'web_search="disabled"', '--disable', 'apps', '--disable', 'plugins']
-      : permission==='full'?['--dangerously-bypass-approvals-and-sandbox']
-      : ['-c','sandbox_mode='+JSON.stringify(permission),'-c','approval_policy="never"',
-        ...(permission==='workspace-write'?['-c','sandbox_workspace_write.network_access=false']:[])];
-    if(trustedReview||planning)limits.push('--disable','hooks');
-    if(trustedReview&&!planning)limits.push('--disable','apps','--disable','plugins','-c','mcp_servers={}');
-    const base = planning ? [...limits, '--json', '--color', 'never', '--output-last-message', output]
-      : sessionId ? [...limits,'--json'] : [...limits,'--json', '--color', 'never'];
-    return { args: ['exec', ...(sessionId ? ['resume', sessionId] : []), ...base, ...mcpArgs, ...modelArgs, '--skip-git-repo-check', '-'], input: prompt };
-  }
-  if (id === 'claude') {
-    const limits = planning ? ['--tools', '', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
-      '--no-session-persistence']
-      : permission==='full'?['--dangerously-skip-permissions']
-      : permission==='read-only'?['--permission-mode','dontAsk','--tools','Read,Glob,Grep,LS']
-      : permission==='workspace-write-no-shell'?['--permission-mode','acceptEdits','--tools','Read,Glob,Grep,LS,Edit,Write,MultiEdit']
-      : ['--permission-mode','acceptEdits'];
-    if(planning||permission==='read-only'){
-      limits.push('--setting-sources','user');
-      if(!planning){
-        limits.push('--strict-mcp-config');
-        if(!mcpArgs.length)limits.push('--mcp-config','{"mcpServers":{}}');
-      }
-    }
-    const mode = planning ? ['--output-format', 'json'] : ['--output-format', 'stream-json', '--verbose',
-      ...(sessionId ? ['--resume', sessionId] : ['--session-id', randomUUID()])];
-    return { args: ['-p', ...limits, ...mode, ...mcpArgs, ...modelArgs, '--input-format', 'text'], input: prompt };
-  }
-  const limits = planning ? ['--mode', 'plan', '--sandbox', '--disable-slash-commands']
-    : permission==='full'?['--dangerously-skip-permissions']
-    : ['--mode',permission==='read-only'?'plan':'accept-edits','--sandbox'];
-  if(trustedReview&&!planning)limits.push('--disable-slash-commands');
-  return { args: [...limits, ...(sessionId ? ['--conversation', sessionId] : []), ...modelArgs, '--input-format', 'stream-json', '--output-format', 'stream-json'],
-    input: JSON.stringify({ event: 'user', message: { content: prompt } }) + '\n' };
+  return adapters[id].invocation(prompt,output,planning,sessionId,modelArgs,permission,mcpArgs,trustedReview);
 }
 
 export type { PromptInput } from './turn-prompt.js';
 
-function json(text: string): unknown {
-  return JSON.parse(text.replace(/^\uFEFF/, ''), (_key, value: unknown) => {
-    if (typeof value === 'number' && !Number.isFinite(value)) throw Error('JSON 数字超出范围。');
-    return value;
-  });
-}
-function object(value: unknown): Record<string, unknown> | undefined {
-  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
-}
 export async function parseAnswer(id: Cli, stdout: string, messageFile: string, onAnswer?: (answer:unknown)=>void): Promise<Data> {
-  let answer: unknown;
-  if (id === 'codex') {
-    const info = await stat(messageFile).catch(() => null);
-    if (!info?.isFile() || info.size > resultLimit) throw Error('Codex 未写入有效的最终答复。');
-    answer = await readFile(messageFile, 'utf8');
-  } else if (id === 'claude') {
-    const packet = object(json(stdout));
-    const subtype=typeof packet?.subtype==='string'?packet.subtype:'';
-    if(packet?.is_error||subtype.startsWith('error_')){
-      const detail=[subtype,packet?.result,...(Array.isArray(packet?.errors)?packet.errors:[])].filter(Boolean)
-        .map(value=>typeof value==='string'?value:JSON.stringify(value)).join(' ');
-      throw Error(detail.slice(0,1500)||'Claude Code 执行失败。');
-    }
-    answer = packet?.structured_output ?? packet?.result;
-  } else {
-    let result: Record<string, unknown> | undefined;
-    for (const line of stdout.split(/\r?\n/)) {
-      if (!line.trim()) continue;
-      const event = object(json(line));
-      if (event?.event === 'result') result = object(event.result);
-    }
-    if(result?.status!=='SUCCESS'){
-      const detail=result?.error;
-      throw Error((typeof detail==='string'?detail:detail?JSON.stringify(detail):'Antigravity 未返回成功结果。').slice(0,1500));
-    }
-    answer = result.structured_output ?? result.response;
-  }
-  if (answer !== undefined) onAnswer?.(answer);
+  return readAnswer(adapters[id],stdout,messageFile,onAnswer);
+}
+
+async function readAnswer(adapter:CliAdapterSpec,stdout:string,messageFile:string,onAnswer?:(answer:unknown)=>void):Promise<Data>{
+  const answer=await adapter.readAnswer(stdout,messageFile);
+  if(answer!==undefined)onAnswer?.(answer);
   return parseFinal(answer);
 }
 
@@ -201,15 +130,14 @@ function killTree(pid: number, fallback: () => void): void {
 }
 
 const schemaHelp=new Map<string,Promise<boolean>>();
-const schemaFlag=(id:Cli)=>id==='codex'?'--output-schema':'--json-schema';
 export function invalidateSchemaSupport(){schemaHelp.clear();}
-function supportsSchema(id:Cli,command:string[],env:NodeJS.ProcessEnv) {
+function supportsSchema(id:string,adapter:CliAdapterSpec,command:string[],env:NodeJS.ProcessEnv) {
   const key=JSON.stringify([id,command,env.PATH]);
   let result=schemaHelp.get(key);
   if(!result){
-    result=new Promise<boolean>(resolve=>execFile(command[0],[...command.slice(1),...(id==='codex'?['exec']:[]),'--help'],
+    result=new Promise<boolean>(resolve=>execFile(command[0],[...command.slice(1),...adapter.schema.helpArgs],
       {env,timeout:3500,maxBuffer:512*1024,windowsHide:true},(_error,stdout,stderr)=>{
-        resolve((stdout+'\n'+stderr).includes(schemaFlag(id)));
+        resolve((stdout+'\n'+stderr).includes(adapter.schema.flag));
       }));
     schemaHelp.set(key,result);
   }
@@ -220,40 +148,22 @@ const rejectedSchema=(reason:string)=>unknownSchemaFlag(reason)||
   /invalid_json_schema|invalid schema for response_format|(?:invalid|unsupported|failed to (?:parse|validate)) (?:JSON |output |response )?schema|schema (?:is invalid|validation failed|was rejected)|(?:error_(?:max_structured_output_retries|invalid_schema))/i.test(reason);
 class SchemaRejected extends Error {}
 
-async function codexReadOnlyMounts(sqliteRoot:string,temp:string){
-  await mkdir(sqliteRoot,{recursive:true,mode:0o700});
-  if(await realpath(sqliteRoot)!==sqliteRoot)throw Error('Codex 私有运行状态目录不可重定向。');
-  const root=resolve(process.env.CODEX_HOME??join(homedir(),'.codex'));
-  await mkdir(root,{recursive:true,mode:0o700});
-  const installation=join(await realpath(root),'installation_id');
-  const scopedId=join(sqliteRoot,'installation-id');
-  const prepare=async(path:string)=>{
-    try{await writeFile(path,randomUUID(),{flag:'wx',mode:0o600});}
-    catch(error){if((error as NodeJS.ErrnoException).code!=='EEXIST')throw error;}
-    if(!(await lstat(path)).isFile())throw Error('Codex 安装标识不是普通文件。');
-  };
-  await prepare(installation);
-  await prepare(scopedId);
-  if((await lstat(scopedId)).size>128)throw Error('Codex 私有安装标识过长。');
-  const copy=join(temp,'codex-installation-id');
-  await writeFile(copy,await readFile(scopedId),{flag:'wx',mode:0o600});
-  // The CLI opens its installation ID read/write even on an ephemeral turn.
-  return ['--bind',sqliteRoot,sqliteRoot,'--bind',copy,installation];
-}
-
-export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number, idleTimeout=300_000,turnTimeout=1_800_000): CliAdapter {
+export function makeAdapter<Id extends string = Cli>(id:Id, workspace:string, timeoutOverride?:number,
+  idleTimeout=300_000, turnTimeout=1_800_000,
+  registry:Readonly<Record<Id,CliAdapterSpec>>=adapters as Readonly<Record<string,CliAdapterSpec>>):CliAdapter<Id>{
+  const spec=registry[id];
   const turns = new Set<AbortController>();
-  const adapter:CliAdapter = {
+  const adapter:CliAdapter<Id> = {
     id,
     async detect() {
-      const command = resolveCommand(id, workspace);
+      const command = commandFor(id,spec,workspace);
       return { installed: Boolean(command), path: command?.[0] };
     },
-    capabilities: () => cliCapabilities(id),
+    capabilities: () => runtimeCapabilities(spec),
     async *startTurn(options) {
-      const command=options.outputSchema&&resolveCommand(id,workspace);
+      const command=options.outputSchema&&commandFor(id,spec,workspace);
       if(!command){yield* run(options,false);return;}
-      const probe=supportsSchema(id,command,cliEnvironment(process.env));
+      const probe=supportsSchema(id,spec,command,cliEnvironment(process.env));
       const native=await probe.result;
       try{yield* run(options,native);}
       catch(error){
@@ -272,68 +182,21 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
       let temp: string | undefined;
       try {
         signal.throwIfAborted();
-        const command = resolveCommand(id, workspace);
-        if (!command) throw Error('项目电脑找不到 ' + labels[id] + '（' + commands[id] + '）。');
+        const command = commandFor(id,spec,workspace);
+        if (!command) throw Error('项目电脑找不到 ' + spec.label + '（' + spec.command + '）。');
         temp = await mkdtemp(join(tmpdir(), 'weave-step-'));
         const output = join(temp, 'last-message'), planning = options.planning ?? false;
-        const neutral=planning||options.trustedReview&&id!=='claude';
+        const neutral=planning||options.trustedReview&&!spec.reviewInCheckout;
         const cwd=neutral?join(temp,planning?'planning':'read-only'):options.cwd;
         if(neutral)await mkdir(cwd);
         signal.throwIfAborted();
         const secret = options.profile?.secret;
-        let secretPath: string | undefined;
-        if (id==='claude' && options.profile?.kind==='anthropic' && secret?.trim()) {
-          if (!options.turnDirectory) throw Error('未配置回合私有目录。');
-          secretPath = join(options.turnDirectory,'api-key');
-          await writeFile(secretPath,secret,{mode:0o600,flag:'wx'});
-        }
-        const launch = providerLaunch(id, options.profile, options.model, secretPath);
-        if(id==='claude'){
-          const index=launch.args.indexOf('--settings');
-          const settings=index<0?{}:JSON.parse(launch.args[index+1]);
-          if(planning||options.permission==='read-only')settings.disableAllHooks=true;
-          if(!planning&&options.permission!=='full'){
-            const sandbox=(options.permission??'workspace-write')==='workspace-write';
-            settings.sandbox=sandbox?{enabled:true,failIfUnavailable:true,autoAllowBashIfSandboxed:true,allowUnsandboxedCommands:false,
-              filesystem:{denyRead:options.denyRead??[],denyWrite:options.denyWrite??[],allowWrite:[]}}:{enabled:false};
-            const permissionRules=(paths:string[],tools:string[])=>paths.flatMap(path=>{
-              const target='//'+path.replaceAll('\\','/').replace(/^\/+/, '');
-              return tools.flatMap(tool=>[target,target+'/**'].map(rule=>tool+'('+rule+')'));
-            });
-            const deny=[
-              ...permissionRules(options.denyRead??[],['Read','Edit','Write','MultiEdit','Glob','Grep']),
-              ...permissionRules(options.denyWrite??[],['Edit','Write','MultiEdit']),
-            ];
-            if(deny.length)settings.permissions={deny:[...new Set(deny)]};
-          }
-          const settingsArg=join(temp,'claude-settings.json');
-          await writeFile(settingsArg,JSON.stringify(settings),{mode:0o600,flag:'wx'});
-          if(index<0)launch.args.push('--settings',settingsArg);
-          else launch.args[index+1]=settingsArg;
-        }
-        const mcpArgs:string[]=[];
-        if(options.mcp&&id==='claude'){
-          if(!options.turnDirectory)throw Error('未配置回合私有目录。');
-          const config=join(options.turnDirectory,'mcp.json');
-          await writeFile(config,JSON.stringify({mcpServers:{weave:options.mcp}}),{mode:0o600,flag:'wx'});
-          mcpArgs.push('--mcp-config',config,'--allowedTools','mcp__weave__*');
-        }
-        if(options.mcp&&id==='codex'){
-          mcpArgs.push('-c','mcp_servers.weave.command='+JSON.stringify(options.mcp.command),
-            '-c','mcp_servers.weave.args='+JSON.stringify(options.mcp.args),
-            '-c','mcp_servers.weave.default_tools_approval_mode="approve"');
-        }
-        if(id==='antigravity'&&!planning){
-          const settings:Record<string,unknown>={};
-          if(options.permission==='full')settings.enableTerminalSandbox=false;
-          else if(options.permission!=='read-only')settings.toolPermission='proceed-in-sandbox';
-          if(options.toolRule)settings.permissions={allow:[options.toolRule]};
-          if(Object.keys(settings).length)launch.args.push('--settings',JSON.stringify(settings));
-        }
-        const mounts=options.codexSqliteRoot&&options.launcher?await codexReadOnlyMounts(options.codexSqliteRoot,temp):[];
-        const launcher=mounts.length?[...options.launcher!.slice(0,-1),...mounts,'--']:options.launcher??[];
-        const environment = cliEnvironment(id==='claude'?claudeEnvironment(process.env):process.env, { ...options.env, ...launch.env,
-          ...(mounts.length?{CODEX_SQLITE_HOME:options.codexSqliteRoot}:{}) });
+        const provider = (secretPath?:string)=>providerLaunch(spec, options.profile, options.model, secretPath);
+        const {launch,mcpArgs}=spec.prepareLaunch?await spec.prepareLaunch(options,temp,planning,provider):{launch:provider(),mcpArgs:[]};
+        const state=options.isolatedStateRoot&&options.launcher?
+          await spec.isolatedState?.prepare(options.isolatedStateRoot,temp):undefined;
+        const launcher=state?.mounts.length?[...options.launcher!.slice(0,-1),...state.mounts,'--']:options.launcher??[];
+        const environment=cliEnvironment(spec.environment?.(process.env)??process.env,{...options.env,...launch.env,...state?.env});
         const secrets = Object.entries(environment).flatMap(([key, value]) =>
           value && /(?:API_KEY|AUTH_TOKEN|OAUTH_TOKEN)$/i.test(key) ? [value] : []);
         if (secret) secrets.push(secret);
@@ -348,15 +211,15 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
         if(native&&options.outputSchema){
           const schema=JSON.stringify(options.outputSchema);
           const path=join(temp,'output-schema.json');
-          if(id!=='claude')await writeFile(path,schema,{flag:'wx',mode:0o600});
-          launch.args.push(schemaFlag(id),id==='claude'?schema:path);
+          if(!spec.schema.inline)await writeFile(path,schema,{flag:'wx',mode:0o600});
+          launch.args.push(spec.schema.flag,spec.schema.inline?schema:path);
           const properties=object(options.outputSchema.properties);
           if(properties?.response)add('\n\n请将当前阶段的 JSON 对象放入顶层 response 字段。');
           add('\n\n请遵循原生结构化输出 Schema。修改已有节点时保留其 type。可选字段无值时填 null。字段绑定使用 bindings 数组，reducers 使用 {field,reducer} 数组。用 clearTeam、clearBindings、clearFieldMap、clearInputMap 表示明确清除，而 null 表示保留。');
         }
         signal.throwIfAborted();
         options.onPrompt?.(redact(sections),Boolean(options.launcher));
-        const { args, input } = invocation(id, promptText(sections), output, planning, options.sessionId, launch.args, options.permission, mcpArgs,options.trustedReview);
+        const { args, input } = spec.invocation(promptText(sections),output,planning,options.sessionId,launch.args,options.permission??'workspace-write',mcpArgs,options.trustedReview??false);
         const gate = fileURLToPath(new URL('./process-gate.js', import.meta.url));
         const cliArgs = [...launcher, ...command, ...args];
         const gated = options.onProcess && (process.platform === 'linux' || process.platform === 'win32');
@@ -413,7 +276,7 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
         const idle = quiet>0?setTimeout(() => stop(new TurnFailure('CLI 长时间没有输出。','timeout')),quiet):undefined;
         signal.addEventListener('abort', abort, { once: true });
         if (signal.aborted) abort();
-        const decoderState=streamEvents(id);
+        const decoderState=streamEvents(spec);
         for (const [kind, stream] of [['stdout', outputStream], ['stderr', errorStream]] as const) {
           let bytes = 0, pending = '', discarding=false;
           const decoder = new StringDecoder('utf8');
@@ -429,16 +292,9 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
               }
               if(kind==='stdout'){
                 lastStdoutLine=line.slice(-8192);
-                if(planning&&id!=='codex'){
-                  // Claude emits one JSON envelope. Antigravity emits a final result frame.
-                  if(id==='claude')planningResult=line;
-                  else if(line.includes('"result"')){
-                    try{if(object(json(line))?.event==='result')planningResult=line;}
-                    catch{ /* Ignore invalid non-result frames. */ }
-                  }
-                }
+                if(planning&&spec.planningEnvelope?.(line))planningResult=line;
               }
-              if (kind === 'stdout' && (!planning||id==='codex')) {
+              if (kind === 'stdout' && (!planning||!spec.planningEnvelope)) {
                 try {
                   const normalized = decoderState.accept(json(line));
                   if (normalized.answer !== undefined) answer = normalized.answer;
@@ -497,14 +353,14 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
             events.push(...decoderState.flush().map(redact));
             if (code !== 0 && !failure) {
               let detail = stderr.trim();
-              if (!detail && id !== 'codex') {
+              if (!detail && spec.planningEnvelope) {
                 try {
                   const line=lastStdoutLine;
                   const packet = object(json(line)), result = packet?.result;
                   detail = String(object(result)?.error ?? (typeof result === 'string' ? result : '')).slice(-1500);
                 } catch { /* The exit code remains available. */ }
               }
-              failure = Error(labels[id] + ' 退出 (' + code + ')。' + detail);
+              failure = Error(spec.label + ' 退出 (' + code + ')。' + detail);
             }
             notify();
             resolveExit();
@@ -538,7 +394,7 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
             throw new TurnFailure(detail);
           }
           try {
-            const result = planning ? await parseAnswer(id, planningResult||lastStdoutLine, output, answer=>{
+            const result = planning ? await readAnswer(spec, planningResult||lastStdoutLine, output, answer=>{
               options.onPlanningAnswer?.(typeof answer==='string'?redact(answer):JSON.stringify(redact(answer)));
             })
               : options.structured === false ? { message: answer === undefined ? '' : typeof answer === 'string' ? answer : JSON.stringify(answer) }

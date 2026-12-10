@@ -1,3 +1,4 @@
+import { CLI_IDS } from '@weave/core';
 import type { Data, Json } from '@weave/core';
 import type { OutputStage } from './planning-protocol.js';
 
@@ -13,7 +14,7 @@ const object = (properties:Record<string,Schema>,optional:Record<string,Schema>=
   return {type:'object',properties:fields,required:Object.keys(fields),additionalProperties:false};
 };
 
-const cli=enumeration('codex','claude','antigravity');
+const cli=enumeration(...CLI_IDS);
 const permission=enumeration('read-only','workspace-write','workspace-write-no-shell');
 const fieldType=enumeration('string','number','boolean','object','array','artifact');
 const workspace=enumeration('shared','worktree');

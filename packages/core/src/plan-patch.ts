@@ -1,3 +1,4 @@
+import { CLI_CATALOG } from './cli-catalog.js';
 import { ancestors, fieldTypes, inputSources, schema, validFieldName } from './contracts.js';
 import { phaseRule } from './routing.js';
 import { validateGraph } from './validate.js';
@@ -18,8 +19,8 @@ export type CompilePlanEnv = {
 
 export function assertPlanRole(role: PlanningRole, env: CompilePlanEnv) {
   if (!env.enabledClis.includes(role.cli)) throw Error('CLI 不可用（'+role.cli+'）。');
-  if (role.permission === 'workspace-write-no-shell' && role.cli !== 'claude') throw Error('仅 Claude 支持禁用 Shell 的写入。');
-  if (role.permission === 'workspace-write' && role.cli === 'claude' && env.claudeSandboxAvailable === false)
+  if (role.permission === 'workspace-write-no-shell' && !CLI_CATALOG[role.cli].noShell) throw Error('仅 Claude 支持禁用 Shell 的写入。');
+  if (role.permission === 'workspace-write' && CLI_CATALOG[role.cli].sandboxedWrite && env.claudeSandboxAvailable === false)
     throw Error('Claude 工作区写入需要可用的 Shell 沙箱。');
 }
 
@@ -30,7 +31,7 @@ export function assertPlanPermissions(graph: Graph, env: CompilePlanEnv) {
     const permission = node.permission ?? (node.team?'read-only':'workspace-write');
     if (permission === 'full') throw Error(node.name+'：规划工作流禁止完全访问。');
     assertPlanRole({ id: node.id, cli: node.cli, permission }, env);
-    const providerKind = { codex: 'openai', claude: 'anthropic', antigravity: undefined }[node.cli];
+    const providerKind = CLI_CATALOG[node.cli]?.providerKind;
     if (node.providerProfile && !env.providerProfiles.some(profile => profile.id === node.providerProfile && profile.kind === providerKind))
       throw Error(node.name+'：提供方配置不存在或与节点 CLI 不匹配。');
     if (node.workspace === 'worktree' && !env.gitWorkspace) throw Error(node.name+'：隔离工作区需要有提交的 Git 仓库。');

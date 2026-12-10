@@ -1,3 +1,4 @@
+import { adapters } from './adapters/index.js';
 import { existsSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import type { AgentNode, Cli } from '@weave/core';
@@ -15,7 +16,7 @@ const sessionIdPattern = /^[A-Za-z0-9_-]{8,128}$/;
 
 export function terminalCommand(workspace: string, cli: Cli, id: string | null, platform=process.platform): string | null {
   if (!id || !sessionIdPattern.test(id) || /[\r\n]/.test(workspace)) return null;
-  const resume=cli==='codex'?'codex resume ':cli==='claude'?'claude --resume ':'agy --conversation ';
+  const resume=adapters[cli].resumeCommand;
   if (platform==='win32') {
     if (/["%!]/.test(workspace)) return null;
     return 'cd /d "'+workspace+'" && '+resume+id;

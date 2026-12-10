@@ -3,7 +3,10 @@ import { randomUUID } from 'node:crypto';
 import { chmodSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { validModelId } from './model-id.js';
+import { CLI_CATALOG, CLI_IDS } from '@weave/core';
 import type { Cli } from '@weave/core';
+import { adapters } from './adapters/index.js';
+import type { CliAdapterSpec } from './adapters/types.js';
 import { HttpError, Store } from './store.js';
 
 export type ProviderKind = 'anthropic' | 'openai';
@@ -13,7 +16,8 @@ export function isLoopbackHost(hostname:string):boolean {
   return hostname==='localhost'||hostname==='localhost.'||hostname==='[::1]'||
     (isIPv4(hostname)&&hostname.startsWith('127.'));
 }
-export const providerForCli = (cli: Cli) => cli === 'codex' ? 'openai' : cli === 'claude' ? 'anthropic' : undefined;
+export const providerForCli = (cli: Cli) => CLI_CATALOG[cli]?.providerKind;
+export const cliForProvider = (kind:ProviderKind) => CLI_IDS.find(id=>providerForCli(id)===kind)!;
 const visible = (row: ProviderRow) => ({ id: row.id, name: row.name, kind: row.kind, baseUrl: row.base_url, model: row.model, hasSecret: Boolean(row.secret_ref) });
 
 export class Providers {
@@ -86,57 +90,16 @@ export class Providers {
   }
 }
 
-function requireProviderSecret(kind: ProviderKind, secret: string | undefined) {
+export function requireProviderSecret(kind: ProviderKind, secret: string | undefined) {
   if (kind === 'anthropic' && !secret?.trim()) throw new HttpError(422, 'Anthropic 提供方未设置密钥，请先在设置中填写。');
 }
 
-function helperCommand(path: string): string {
-  const code = "process.stdout.write(require('node:fs').readFileSync(Buffer.from(process.argv[1],'base64url').toString('utf8')))";
-  const encoded = Buffer.from(path).toString('base64url');
-  if (process.platform === 'win32') {
-    if (/[%"!\r\n]/.test(process.execPath)) throw new HttpError(422, '当前 Node 路径无法安全启动 Claude 密钥助手。');
-    return '"' + process.execPath + '" -e "' + code + '" ' + encoded;
-  }
-  const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
-  return quote(process.execPath) + ' -e ' + quote(code) + ' ' + encoded;
-}
-
-export function providerLaunch(cli: Cli, profile: ProviderConfig | undefined, model?: string, secretPath?: string) {
+export function providerLaunch(cli: Cli|CliAdapterSpec, profile: ProviderConfig | undefined, model?: string, secretPath?: string) {
+  const adapter=typeof cli==='string'?adapters[cli]:cli;
   const args: string[] = [], env: NodeJS.ProcessEnv = {};
-  if (profile && profile.kind !== providerForCli(cli)) throw Error('所选 CLI 不支持此提供方。');
-  if (profile?.kind === 'anthropic') {
-    requireProviderSecret(profile.kind, profile.secret);
-    if (!secretPath) throw new HttpError(422,'无法准备 Anthropic 提供方密钥助手。');
-    const settingsEnv = {
-      ANTHROPIC_BASE_URL: profile.baseUrl,
-      ANTHROPIC_MODEL: model || profile.model,
-      ANTHROPIC_API_KEY: '',
-      ANTHROPIC_AUTH_TOKEN: '',
-      CLAUDE_CODE_OAUTH_TOKEN: '',
-    };
-    args.push('--settings',JSON.stringify({apiKeyHelper:helperCommand(secretPath),env:settingsEnv}));
-    env.CLAUDE_CODE_OAUTH_TOKEN = undefined;
-    env.CLAUDE_CODE_USE_BEDROCK = undefined;
-    env.CLAUDE_CODE_USE_VERTEX = undefined;
-    env.CLAUDE_CODE_USE_FOUNDRY = undefined;
-    env.ANTHROPIC_CUSTOM_HEADERS = undefined;
-    env.ANTHROPIC_BASE_URL = profile.baseUrl;
-    env.ANTHROPIC_API_KEY = undefined;
-    env.ANTHROPIC_API_KEY_FD = undefined;
-    env.ANTHROPIC_AUTH_TOKEN_FD = undefined;
-    env.ANTHROPIC_AUTH_TOKEN = undefined;
-    if (model || profile.model) env.ANTHROPIC_MODEL = model || profile.model;
-  } else if (profile?.kind === 'openai') {
-    args.push('-c', 'model_provider="weave"', '-c', 'model_providers.weave.name="Weave provider"',
-      '-c', 'model_providers.weave.base_url=' + JSON.stringify(profile.baseUrl), '-c', 'model_providers.weave.wire_api="responses"',
-      '-c', 'model_providers.weave.requires_openai_auth=false');
-    env.OPENAI_API_KEY = undefined;
-    env.CODEX_API_KEY = undefined;
-    if (profile.secret) {
-      env.WEAVE_PROVIDER_API_KEY = profile.secret;
-      args.push('-c', 'model_providers.weave.env_key="WEAVE_PROVIDER_API_KEY"',
-        '-c', 'shell_environment_policy.exclude=["WEAVE_PROVIDER_API_KEY"]');
-    }
+  if(profile){
+    if(profile.kind!==adapter.providerKind)throw Error('所选 CLI 不支持此提供方。');
+    adapter.providerArgs?.(profile,model,secretPath,{args,env});
   }
   const selected = model || profile?.model;
   if (selected !== undefined && !validModelId(selected)) throw new HttpError(422,'模型 ID 无效。');

@@ -1,3 +1,4 @@
+import { isCli } from '@weave/core';
 import type { Cli, WeaveEvent } from '@weave/core';
 import { HttpError,type Store } from './store.js';
 
@@ -57,7 +58,7 @@ export class UsageLedger {
     for(const item of input){
       const {cli,provider,model,rates}=item??{};
       const valid=(value:unknown)=>value===undefined||typeof value==='string'&&value.length>0&&value.length<=180;
-      if(!['codex','claude','antigravity'].includes(cli)||!valid(provider)||!valid(model)||!rates||
+      if(!isCli(cli)||!valid(provider)||!valid(model)||!rates||
         Object.keys(rates).some(key=>!billable.includes(key as typeof buckets[number]))||
         !billable.every(key=>typeof rates[key]==='number'&&Number.isFinite(rates[key])&&rates[key]>=0&&rates[key]<=1e6))
         throw new HttpError(422,'单价须按 CLI 及可选提供方、模型配置四项非负 USD/百万 token 数值。');

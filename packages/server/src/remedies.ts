@@ -1,3 +1,5 @@
+import { adapters } from './adapters/index.js';
+import { cliForProvider } from './providers.js';
 import { randomUUID } from 'node:crypto';
 import { lstatSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -5,9 +7,9 @@ import type { Cli } from '@weave/core';
 import { localDependencies, redactSecrets } from './cli-environment.js';
 import type { Engine } from './engine.js';
 import type { Check, CheckEvent, Environment } from './environment.js';
-import { canInstallSocat, dependencyCommand, fixMode, installCli, installSocat, MissingSocatLibrary, modeMismatch, npmCommand, packages, pinnedPackage } from './remedy-host.js';
+import { canInstallSocat, dependencyCommand, fixMode, installCli, installSocat, MissingSocatLibrary, modeMismatch, npmCommand, pinnedPackage } from './remedy-host.js';
 import type { ModeItem } from './remedy-host.js';
-import { claudeSandbox, cliIds, resolveCommand } from './runner.js';
+import { cliIds, resolveCommand } from './runner.js';
 import { HttpError } from './store.js';
 import { git } from './worktrees.js';
 
@@ -128,6 +130,8 @@ export class Remedies {
   private async checkTasks(check:Issue,scope?:Scope):Promise<Task[]>{
     const make=(remedy:Remedy,run:Task['run'],recheck?:string[],target?:string)=>this.makeTask(check,remedy,run,recheck,undefined,target);
     const cli=this.checkCli(check);
+    const login=cli?adapters[cli].login:undefined;
+    const manualLogin=login&&'manualCommand' in login?login.manualCommand:undefined;
     const checkId=check.nodeId&&check.id.startsWith(check.nodeId+'.')?check.id.slice(check.nodeId.length+1):check.id;
     const tasks:Task[]=[];
     const explain=(remedy:Remedy)=>tasks.push(make(remedy,()=>{throw new HttpError(400,'请手动处理此项。');}));
@@ -139,11 +143,11 @@ export class Remedies {
       },undefined,cli));
       explain(manual('更换执行工具','在画布中编辑此节点，选择其他已启用的 CLI 并保存。'));
     }else if(cli&&checkId===cli+'.install'&&check.status==='fail'){
-      if(cli!=='antigravity'&&await npmCommand()){
+      if(adapters[cli].npm&&await npmCommand()){
         const pkg=pinnedPackage(cli);
         tasks.push(make(confirm('install-cli','安装已验证的 '+cli+' 版本',
           'npm 将 '+pkg+' 安装到 ~/.local。若期间出现 PATH 优先级更高的安装，Weave 会使用该路径，并在重测中显示。',
-          '在终端运行 npm uninstall -g --prefix ~/.local '+packages[cli]+'。'),async()=>{
+          '在终端运行 npm uninstall -g --prefix ~/.local '+adapters[cli].npm!.name+'。'),async()=>{
           if(resolveCommand(cli,this.engine.workspace))
             throw new NoRepairNeeded('已找到 CLI，无需安装。');
           await installCli(cli);
@@ -152,14 +156,15 @@ export class Remedies {
         },cliCheck(cli),pkg));
       }
       explain(manual('打开 CLI 安装说明','按卡片上的安装说明操作，安装后再检测。'));
-    }else if(cli&&checkId===cli+'.login'&&(check.status==='fail'||cli==='antigravity'&&check.status==='skip')){
-      explain(manual('在终端登录','在 Orca 或本机终端运行命令，按提示完成登录后重新检测。',check.fix?.command??(cli==='antigravity'?'agy':undefined)));
-    }else if(checkId==='claude.permission.workspace-write'&&check.status==='fail'){
-      const missing=claudeSandbox().missing;
+    }else if(cli&&checkId===cli+'.login'&&(check.status==='fail'||manualLogin&&check.status==='skip')){
+      explain(manual('在终端登录','在 Orca 或本机终端运行命令，按提示完成登录后重新检测。',check.fix?.command??manualLogin));
+    }else if(cli&&checkId===cli+'.permission.workspace-write'&&adapters[cli].sandbox&&check.status==='fail'){
+      const sandbox=adapters[cli].sandbox!;
+      const missing=sandbox().missing;
       if(missing.includes('socat')&&canInstallSocat())tasks.push(make(confirm('install-socat','在用户目录安装 socat','下载发行版软件包并解包到 ~/.local/opt/weave-deps。此目录只加入 Weave 启动的 Claude 的 PATH。','删除 ~/.local/opt/weave-deps/bin/socat，即恢复使用系统依赖。'),async()=>{
-        if(!claudeSandbox().missing.includes('socat'))throw new HttpError(409,'socat 已可用，请重新检测。');
+        if(!sandbox().missing.includes('socat'))throw new HttpError(409,'socat 已可用，请重新检测。');
         await installSocat();return '已安装用户目录中的 socat。';
-      },['claude.permission.workspace-write'],join(localDependencies(),'socat')));
+      },[checkId],join(localDependencies(),'socat')));
       const command=dependencyCommand(missing);
       const alternatives=(['apt','dnf','pacman'] as const).flatMap(manager=>{
         const option=dependencyCommand(missing,manager);
@@ -196,7 +201,7 @@ export class Remedies {
       const node=graph.nodes.find(node=>node.id===check.nodeId);
       if(node?.type!=='agent')throw new HttpError(409,'原节点已不可用。');
       if(key==='permission'){
-        if(node.cli!=='claude'||(node.permission??'workspace-write')!=='workspace-write'||claudeSandbox().available)
+        if((node.permission??'workspace-write')!=='workspace-write'||adapters[node.cli].sandbox?.().available!==false)
           throw new HttpError(409,'当前节点已不需要变更权限。');
         node.permission='workspace-write-no-shell';
       }else node.workspace='shared';
@@ -253,7 +258,7 @@ export class Remedies {
     const err=error as {code?:number|string;stderr?:string;stdout?:string};
     const secrets=Object.entries(process.env).flatMap(([key,value])=>value&&/SECRET|TOKEN|KEY|PASSWORD|AUTH|PROXY/i.test(key)?[value]:[]);
     for(const profile of this.engine.providers.list()){
-      try{const secret=this.engine.providers.load(profile.id,profile.kind==='anthropic'?'claude':'codex').secret;
+      try{const secret=this.engine.providers.load(profile.id,cliForProvider(profile.kind)).secret;
         if(secret)secrets.push(secret);
       }catch{ /* Profile has no accessible secret. */ }
     }
@@ -471,7 +476,7 @@ export class Remedies {
           if(!results[dependsOn]||results[dependsOn].status==='failed'){
             results[key]=skip('未选择所依赖的安装或安装未成功。');
           }else if(!cli||!this.engine.clis.enabled.includes(cli)||!resolveCommand(cli,this.engine.workspace)||
-            dependency.task.remedy.id==='install-socat'&&claudeSandbox().missing.includes('socat')){
+            dependency.task.remedy.id==='install-socat'&&adapters[cli].sandbox?.().missing.includes('socat')){
             results[key]=skip('安装依赖仍不可用，跳过深度检测。');
           }else{
             results[key]=(await this.applyTask(task,context)).outcome;
