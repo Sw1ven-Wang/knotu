@@ -38,8 +38,9 @@ const session=await fetch(origin+'/bootstrap',{method:'POST',headers:{Origin:ori
   'Content-Type':'application/json'},body:JSON.stringify({nonce})});
 if(!session.ok)throw Error('Cannot bootstrap Weave smoke session.');
 const cookie=session.headers.get('set-cookie').split(';',1)[0];
+const {sessionKey}=await session.json();
 async function api(path,method='GET',data){
-  const res=await fetch(origin+'/api/'+path,{method,headers:{Origin:origin,Cookie:cookie,'X-Weave-Request':'1','Content-Type':'application/json'},
+  const res=await fetch(origin+'/api/'+path,{method,headers:{Origin:origin,Cookie:cookie,'X-Weave-Request':'1','X-Weave-Session':sessionKey,'Content-Type':'application/json'},
     body:data===undefined?undefined:JSON.stringify(data)});
   const result=await res.json();
   if(!res.ok)throw Error(JSON.stringify(result));

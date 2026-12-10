@@ -11,7 +11,7 @@ import { commit, createRun, prepare, reserveDispatches, schema } from '@weave/co
 import type { Data, Graph, Node } from '@weave/core';
 import { startServer } from '../src/server.js';
 import { Store } from '../src/store.js';
-import { app, directory, messages, api, connect, event, rawStatus, browserCookie, exchangeBootstrap, start, end, link, agent, graph, linear, replaceApp } from './server-fixture.js';
+import { app, directory, messages, api, connect, event, rawStatus, browserAuth, exchangeBootstrap, start, end, link, agent, graph, linear, replaceApp } from './server-fixture.js';
 
 const loop: Node = { id: 'loop', name: '返工', type: 'loop', maxReworks: 2 };
 const review = agent('review', 'claude', { fields: [{ name: 'approved', type: 'boolean' }, { name: 'feedback', type: 'string' }] });
@@ -69,19 +69,27 @@ test('creates and reopens the versioned SQLite schema with all architecture tabl
 });
 
 test('validates API and WebSocket credentials, origin and loopback host', async () => {
-  const origin = new URL(app.url).origin, cookie = await browserCookie();
-  expect(await rawStatus({ Origin: origin })).toBe(401);
-  expect(await rawStatus({ Origin: origin, Cookie: 'invalid=x' })).toBe(401);
-  expect(await rawStatus({ Origin: 'http://other.test', Cookie: cookie })).toBe(403);
-  expect(await rawStatus({ Host: 'other.test', Origin: origin, Cookie: cookie })).toBe(403);
-  expect(await rawStatus({ Cookie: cookie })).toBe(403);
-  expect(await rawStatus({ Cookie: cookie, 'Sec-Fetch-Site': 'same-origin' })).toBe(200);
+  const origin=new URL(app.url).origin, auth=await browserAuth();
+  expect(await rawStatus({Origin:origin})).toBe(401);
+  expect(await rawStatus({Origin:origin,Cookie:auth.Cookie})).toBe(401);
+  expect(await rawStatus({Origin:origin,'X-Weave-Session':auth['X-Weave-Session']})).toBe(401);
+  expect(await rawStatus({Origin:origin,...auth,'X-Weave-Session':'invalid'})).toBe(401);
+  expect(await rawStatus({Origin:'http://other.test',...auth})).toBe(403);
+  expect(await rawStatus({Host:'other.test',Origin:origin,...auth})).toBe(403);
+  expect(await rawStatus(auth)).toBe(403);
+  expect(await rawStatus({...auth,'Sec-Fetch-Site':'same-origin'})).toBe(200);
   const write=await fetch(app.url+'api/settings/clis',{method:'PUT',
-    headers:{Origin:origin,Cookie:cookie,'Content-Type':'application/json'},body:'{}'});
+    headers:{Origin:origin,...auth,'Content-Type':'application/json'},body:'{}'});
   expect(write.status).toBe(403);
-  for (const [providedOrigin, credentials] of ([[origin, {}], ['http://other.test', {Cookie:cookie}]] as [string,Record<string,string>][] )) {
-    const rejected = new WebSocket(app.url.replace('http', 'ws') + 'api/events', ['weave'], { origin: providedOrigin,headers:credentials });
-    await expect(once(rejected, 'open')).rejects.toThrow(/401|403/);
+  const events=app.url.replace('http','ws')+'api/events';
+  const protocols=['weave','session.'+auth['X-Weave-Session']];
+  for(const [protocol,headers,suppliedOrigin] of [
+    [['weave'],{Cookie:auth.Cookie},origin],
+    [protocols,{},origin],
+    [protocols,{Cookie:auth.Cookie},'http://other.test'],
+  ] as [string[],Record<string,string>,string][]){
+    const rejected=new WebSocket(events,protocol,{origin:suppliedOrigin,headers});
+    await expect(once(rejected,'open')).rejects.toThrow(/401|403/);
   }
   await connect();
   expect((await api('status')).tools).toEqual({ codex: true, claude: true, antigravity: true });
@@ -277,7 +285,7 @@ test('prohibits retry if the previous process identity cannot be verified', asyn
 
 
 test('uses one-time browser bootstrap and replaces legacy disk credentials on restart', async () => {
-  const cookie=await browserCookie(), port=app.port;
+  const previous=await browserAuth(), port=app.port;
   expect((await exchangeBootstrap(app)).status).toBe(401);
   await app.close();
   const database=join(directory,'weave.sqlite');
@@ -285,12 +293,16 @@ test('uses one-time browser bootstrap and replaces legacy disk credentials on re
   replaceApp(await startServer({workspace:directory,database,port}));
   await expect(stat(database+'.token')).rejects.toMatchObject({code:'ENOENT'});
   const origin=new URL(app.url).origin;
-  expect(await rawStatus({Origin:origin,Cookie:cookie})).toBe(401);
+  expect(await rawStatus({Origin:origin,...previous})).toBe(401);
   const bootstrap=await exchangeBootstrap(app);
   expect(bootstrap.status).toBe(200);
   const setCookie=bootstrap.headers.get('set-cookie')!;
   expect(setCookie).toMatch(/; HttpOnly; SameSite=Strict; Path=\/$/);
-  expect(await rawStatus({Origin:origin,Cookie:setCookie.split(';',1)[0]})).toBe(200);
+  const {sessionKey}=await bootstrap.json();
+  expect(sessionKey).toMatch(/^[A-Za-z0-9_-]{43}$/);
+  const cookie=setCookie.split(';',1)[0];
+  expect(await rawStatus({Origin:origin,Cookie:cookie,'X-Weave-Session':previous['X-Weave-Session']})).toBe(401);
+  expect(await rawStatus({Origin:origin,Cookie:cookie,'X-Weave-Session':sessionKey})).toBe(200);
   expect((await exchangeBootstrap(app)).status).toBe(401);
 });
 

@@ -38,26 +38,28 @@ afterEach(async () => {
 });
 
 type TestServer=Awaited<ReturnType<typeof startServer>>;
-const browserSessions=new WeakMap<TestServer,Promise<string>>();
+type BrowserAuth={Cookie:string;'X-Weave-Session':string};
+const browserSessions=new WeakMap<TestServer,Promise<BrowserAuth>>();
 export function exchangeBootstrap(server:TestServer,nonce=new URLSearchParams(new URL(server.bootstrapUrl).hash.slice(1)).get('bootstrap')){
   return fetch(server.url+'bootstrap',{method:'POST',headers:{Origin:new URL(server.url).origin,
     'X-Weave-Request':'1','Content-Type':'application/json'},body:JSON.stringify({nonce})});
 }
-export function browserCookie(server=app){
-  let cookie=browserSessions.get(server);
-  if(!cookie){
-    cookie=exchangeBootstrap(server).then(response=>{
+export function browserAuth(server=app){
+  let auth=browserSessions.get(server);
+  if(!auth){
+    auth=exchangeBootstrap(server).then(async response=>{
       expect(response.status).toBe(200);
-      return response.headers.get('set-cookie')!.split(';',1)[0];
+      const data=await response.json();
+      return {Cookie:response.headers.get('set-cookie')!.split(';',1)[0],'X-Weave-Session':data.sessionKey};
     });
-    browserSessions.set(server,cookie);
+    browserSessions.set(server,auth);
   }
-  return cookie;
+  return auth;
 }
 
 export async function api(path: string, method = 'GET', data?: unknown, expected = 200) {
   const response = await fetch(app.url + 'api/' + path, {
-    method, headers: { Origin: new URL(app.url).origin, Cookie: await browserCookie(), 'X-Weave-Request':'1',
+    method, headers: { Origin: new URL(app.url).origin, ...await browserAuth(), 'X-Weave-Request':'1',
       ...(data === undefined ? {} : { 'Content-Type': 'application/json' }) },
     body: data === undefined ? undefined : JSON.stringify(data),
   });
@@ -66,7 +68,10 @@ export async function api(path: string, method = 'GET', data?: unknown, expected
   return result;
 }
 export async function connect() {
-  socket = new WebSocket(app.url.replace('http', 'ws') + 'api/events', ['weave'], { origin: new URL(app.url).origin, headers:{Cookie:await browserCookie()} });
+  const auth=await browserAuth();
+  socket = new WebSocket(app.url.replace('http', 'ws') + 'api/events', ['weave','session.'+auth['X-Weave-Session']], {
+    origin: new URL(app.url).origin, headers:{Cookie:auth.Cookie},
+  });
   socket.on('message', packet => messages.push(JSON.parse(packet.toString())));
   await once(socket, 'open');
 }

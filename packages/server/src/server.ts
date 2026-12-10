@@ -77,10 +77,15 @@ function checkBrowser(request:IncomingMessage,origin:string,websocket=false){
     throw new HttpError(403,'缺少 Weave 请求头。');
 }
 
-function authorize(request:IncomingMessage,port:number,session:string){
+type BrowserSession={cookie:string;key:string};
+function authorize(request:IncomingMessage,port:number,session:BrowserSession|undefined,websocket=false){
   const name=cookieName(port)+'=';
   const cookies=(request.headers.cookie??'').split(';').map(value=>value.trim()).filter(value=>value.startsWith(name));
-  if(cookies.length!==1||!matchesToken(cookies[0].slice(name.length),session))throw new HttpError(401,loginRequired);
+  const key=websocket
+    ? request.headers['sec-websocket-protocol']?.split(',').map(value=>value.trim()).find(value=>value.startsWith('session.'))?.slice(8)
+    : request.headers['x-weave-session'];
+  if(!session||cookies.length!==1||typeof key!=='string'||!matchesToken(key,session.key)||
+    !matchesToken(cookies[0].slice(name.length),session.cookie))throw new HttpError(401,loginRequired);
 }
 
 export async function startServer(options: ServerOptions) {
@@ -103,7 +108,7 @@ export async function startServer(options: ServerOptions) {
   let store: Store;
   try { removeLegacyWorkspaceToken(database); store = new Store(database); }
   catch (error) { release(); throw error; }
-  const session=randomBytes(32).toString('base64url');
+  const sessions=new Map<string,BrowserSession>();
   let nonce=randomBytes(32).toString('base64url'), expires=0;
   const sockets = new WebSocketServer({ noServer: true, maxPayload: 1024,
     handleProtocols: protocols => protocols.has('weave') ? 'weave' : false });
@@ -120,7 +125,7 @@ export async function startServer(options: ServerOptions) {
       if (socket.bufferedAmount > 8 * 1024 * 1024) socket.terminate();
       else socket.send(payload);
     }
-  }, providers, turnFiles, options.timeoutOverride,defaultDatabase+'.work',protectedPaths,session,{turnTimeoutMs:turnTimeoutSeconds*1000,idleTimeoutMs:idleTimeoutSeconds*1000,rateRetries,retryDelayMs},worktreeRetentionDays);
+  }, providers, turnFiles, options.timeoutOverride,defaultDatabase+'.work',protectedPaths,()=>[...sessions.values()].flatMap(({cookie,key})=>[cookie,key]),{turnTimeoutMs:turnTimeoutSeconds*1000,idleTimeoutMs:idleTimeoutSeconds*1000,rateRetries,retryDelayMs},worktreeRetentionDays);
   const environment=new Environment(workspace,dirname(database===':memory:'?defaultDatabase:resolve(database)),providers,maxCli,
     options.environmentTimeout,()=>engine.clis.enabled);
   const remedies=new Remedies(environment,engine,database,options.database===undefined?dirname(database):undefined);
@@ -316,12 +321,17 @@ export async function startServer(options: ServerOptions) {
         if(!nonce||Date.now()>=expires||typeof provided!=='string'||!matchesToken(provided,nonce))
           throw new HttpError(401,loginRequired);
         nonce='';
-        response.setHeader('Set-Cookie',cookieName(port)+'='+session+'; HttpOnly; SameSite=Strict; Path=/');
-        return send(response,200,{ok:true});
+        let session=sessions.get(origin);
+        if(!session){
+          session={cookie:randomBytes(32).toString('base64url'),key:randomBytes(32).toString('base64url')};
+          sessions.set(origin,session);
+        }
+        response.setHeader('Set-Cookie',cookieName(port)+'='+session.cookie+'; HttpOnly; SameSite=Strict; Path=/');
+        return send(response,200,{sessionKey:session.key});
       }
       if(pathname==='/api'||pathname.startsWith('/api/')){
         checkBrowser(request,origin);
-        authorize(request,port,session);
+        authorize(request,port,sessions.get(origin));
         rejectAgentPeer(request);
         return await api(request,response,pathname);
       }
@@ -351,8 +361,9 @@ export async function startServer(options: ServerOptions) {
   server.on('upgrade', (request, socket, head) => {
     try {
       if (closing || !ready || request.url !== '/api/events') throw new HttpError(404, 'WebSocket 不存在。');
-      checkBrowser(request,checkHost(request,port),true);
-      authorize(request,port,session);
+      const origin=checkHost(request,port);
+      checkBrowser(request,origin,true);
+      authorize(request,port,sessions.get(origin),true);
       rejectAgentPeer(request);
       sockets.handleUpgrade(request, socket, head, connection => {
         connection.on('error', () => {});

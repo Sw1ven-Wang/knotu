@@ -2,15 +2,23 @@ sessionStorage.removeItem('weave.serverToken');
 const authFragment=new URLSearchParams(location.hash.slice(1));
 const bootstrapNonce=authFragment.get('bootstrap');
 if(bootstrapNonce||authFragment.has('token'))history.replaceState(null,'',location.pathname+location.search);
+const managementSessionKey='weave.managementSession';
+const managementKey=()=>localStorage.getItem(managementSessionKey);
+function managementHeaders(){
+ const key=managementKey();
+ if(!key)throw Error('请重新打开终端提供的 Weave 引导地址。');
+ return {'X-Weave-Request':'1','X-Weave-Session':key};
+}
 const selectedWorkflowKey='weave.selectedWorkflow';
 const webState={designs:[],workflow:null,run:null,status:null};
 
 async function cliApi(path,method='GET',body){
+ const headers=managementHeaders();
  let response;
  try{
   response=await fetch('/api/'+path,{
    method,credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(15000),
-   headers:{'X-Weave-Request':'1',...(body==null?{}:{'Content-Type':'application/json'})},
+   headers:{...headers,...(body==null?{}:{'Content-Type':'application/json'})},
    body:body==null?undefined:JSON.stringify(body)
   });
  }catch{
@@ -36,7 +44,11 @@ async function boot(){
   const response=await fetch('/bootstrap',{method:'POST',credentials:'same-origin',
    headers:{'X-Weave-Request':'1','Content-Type':'application/json'},body:JSON.stringify({nonce:bootstrapNonce})});
   // A second tab can already have the cookie from the first tab's exchange.
-  if(!response.ok&&response.status!==401)throw Error('无法完成 Weave 引导，请重新打开终端给出的地址。');
+  if(response.ok){
+   const data=await response.json();
+   if(!data.sessionKey)throw Error('服务未返回管理会话凭据。');
+   localStorage.setItem(managementSessionKey,data.sessionKey);
+  }else if(response.status!==401)throw Error('无法完成 Weave 引导，请重新打开终端给出的地址。');
  }
  [webState.status,webState.designs,webState.providers]=await Promise.all([cliApi('status'),cliApi('workflows'),cliApi('providers')]);
  const previous=sessionStorage.getItem(selectedWorkflowKey);

@@ -169,7 +169,7 @@ async function showRepairBatch(scope,back){
    let final;
    try{
     const response=await fetch('/api/environment/batches/run?stream=1',{method:'POST',
-     headers:{'X-Weave-Request':'1','Content-Type':'application/json'},body:JSON.stringify({nonce:batch.nonce,selected:chosen})});
+     headers:{...managementHeaders(),'Content-Type':'application/json'},body:JSON.stringify({nonce:batch.nonce,selected:chosen})});
     if(!response.ok)throw Error((await response.json()).error);
     if(!response.body)throw Error('无法读取修复进度。');
     let pending='';
@@ -360,7 +360,7 @@ function openEnvironment({fresh=false,notice,focusCheck}={}){
   button.disabled=true;time.textContent='正在检测本机环境…';paintSummary();
   try{
    const response=await fetch('/api/environment?stream=1'+(force?'&refresh=1':''),{
-    credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(15000)});
+    credentials:'same-origin',headers:managementHeaders(),cache:'no-store',signal:AbortSignal.timeout(15000)});
    if(!response.ok||!response.body)throw Error('无法读取本机检测结果，请检查 Weave 服务。');
    let pending='';
    for await(const chunk of response.body.pipeThrough(new TextDecoderStream())){

@@ -3,12 +3,12 @@ import { request } from 'node:http';
 import { once } from 'node:events';
 import { expect, test } from 'vitest';
 import { identifyProcess } from '../src/process-tree.js';
-import { app, api, browserCookie } from './server-fixture.js';
+import { app, api, browserAuth } from './server-fixture.js';
 
 test.skipIf(process.platform!=='linux')('rejects normal management requests from a registered turn process',async()=>{
   const client=spawn(process.execPath,['-e',`
-    process.once('message',async ({url,cookie})=>{
-      const response=await fetch(url+'api/workflows',{headers:{Origin:new URL(url).origin,Cookie:cookie}});
+    process.once('message',async ({url,auth})=>{
+      const response=await fetch(url+'api/workflows',{headers:{Origin:new URL(url).origin,...auth}});
       process.send({status:response.status,body:await response.json()});
     });
   `],{detached:true,stdio:['ignore','ignore','ignore','ipc']});
@@ -18,7 +18,7 @@ test.skipIf(process.platform!=='linux')('rejects normal management requests from
     const identity=await identifyProcess(client.pid!);
     app.store.db.prepare("INSERT INTO environment_deep(cli,result,process_json) VALUES('codex','{}',?)").run(JSON.stringify(identity));
     const response=once(client,'message');
-    client.send({url:app.url,cookie:await browserCookie()});
+    client.send({url:app.url,auth:await browserAuth()});
     expect((await response)[0]).toMatchObject({status:403,body:{error:'Agent 回合不可调用管理接口。'}});
     expect(app.store.db.prepare('SELECT source,event FROM security_events').all()).toEqual([
       {source:'deep:codex',event:'疑似 Agent 调用管理接口'},
