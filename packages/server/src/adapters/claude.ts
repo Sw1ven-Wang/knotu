@@ -43,7 +43,7 @@ export const claude: CliAdapterSpec = {
   npm:{name:'@anthropic-ai/claude-code',entry:'@anthropic-ai/claude-code/cli.js'},
   resumeCommand:'claude --resume ', mcp:true, streamJson:true, providerKind:'anthropic',
   providerSummary:'支持 Anthropic 兼容配置。',
-  environment:claudeEnvironment, sandbox:claudeSandbox, readDeny:true, reviewInCheckout:true,
+  environment:claudeEnvironment, sandbox:claudeSandbox, readDeny:true, privateProviderKey:true, reviewInCheckout:true,
   nestedWriteIssue:{static:'外层隔离不可用：Claude 工作区写入需要嵌套命名空间。',member:'Claude 可写成员需要支持嵌套挂载命名空间。'},
   writableHome:['.claude/projects','.claude/sessions','.claude/session-env','.claude/cache','.claude/paste-cache','.claude/transcripts'],
   schema:{flag:'--json-schema',helpArgs:['--help'],inline:true},

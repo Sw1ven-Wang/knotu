@@ -27,6 +27,7 @@ export interface CliAdapterSpec {
   sandbox?: ()=>Sandbox;
   nestedWriteIssue?: { static:string; member:string };
   readDeny?: boolean;
+  privateProviderKey?: boolean;
   reviewInCheckout?: boolean;
   writableHome: readonly string[];
   channelWarning?: string;

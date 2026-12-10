@@ -1,0 +1,54 @@
+import type { Cli, Data, Permission, WeaveEvent } from '@weave/core';
+import type { Tool } from './agent-tools.js';
+import type { DeepResult } from './environment-deep.js';
+import type { TurnOptions } from './runner.js';
+
+// Persisted by the orchestrator and interpreted by the runner that owns the process.
+export type ProcessIdentity = { pid: number; pgid: number | null; birth: string; platform: string; startedAt: string };
+
+export type TurnIsolation = {
+  outerAvailable: boolean;
+  nestedUnavailable: boolean;
+  mountState: boolean;
+};
+export type TurnToolAccess = {
+  fallbackExample(name:string,args:unknown):{example:string; encoded:boolean};
+  close():void;
+};
+
+export type RunnerTurn = Omit<TurnOptions,'env'|'mcp'|'toolRule'|'denyRead'|'denyWrite'|'launcher'|'isolatedStateRoot'> & {
+  checkout?: string;
+  readOnlyRoots: string[];
+  isolation: TurnIsolation;
+  tools?: TurnToolAccess;
+  useMcp: boolean;
+};
+export type DeepTurn = {
+  cli:Cli; secrets:string[]; signal:AbortSignal;
+  update:(result:DeepResult)=>void;
+  onProcess:(identity:ProcessIdentity)=>void;
+  onCleanup:(clean:boolean)=>void;
+  observe?:(event:WeaveEvent)=>void;
+};
+
+/** One execution machine. Ending iteration or aborting the supplied signal stops the active turn. */
+export interface ExecutionRunner {
+  runTurn(cli:Cli,turn:RunnerTurn):AsyncIterable<WeaveEvent>;
+  runDeepTurn(turn:DeepTurn):Promise<void>;
+  available(cli:Cli):boolean;
+  needsPrivateProviderKey(cli:Cli):boolean;
+  stopOrphanProcess(identity:ProcessIdentity):Promise<boolean>;
+  connectionOwner(entries:{identity:ProcessIdentity;owner:string}[],client:number,server:number):string|undefined;
+  probeIsolation(cli:Cli,options:{
+    node:boolean; planning:boolean; member:boolean; staticIsolation:()=>boolean; permission?:Permission;
+  }):TurnIsolation;
+  isolationWarning(cli:Cli,permission:Permission|undefined,enabled:boolean):string|undefined;
+  createTurnDirectory():string;
+  removeTurnDirectory(directory:string):void;
+  materializeInputs(runId:string,inputs:Data,directory:string):Promise<Data>;
+  openTools(directory:string,offers:Tool[],options:{
+    call:(name:string,args:Record<string,unknown>,token:string)=>Data|Promise<Data>;
+    process:()=>ProcessIdentity|undefined;
+    onUnauthorized:()=>void;
+  }):TurnToolAccess;
+}

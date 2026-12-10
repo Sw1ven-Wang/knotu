@@ -8,9 +8,8 @@ import { graphFrom } from './graph.js';
 import { mergePlanningGraph } from './planning-merge.js';
 import { acceptIntent, assertPlanBounds, driver, parsePlanningOutput, planningInstructions, planningKeys, planningText } from './planning-protocol.js';
 import type { Intent, OutputStage, PlanningOutput, Restatement } from './planning-protocol.js';
-import { stopRecordedProcess } from './process-tree.js';
-import type { ProcessIdentity } from './process-tree.js';
-import { claudeSandbox, PlanningAnswerError, resolveCommand } from './runner.js';
+import type { ProcessIdentity } from './execution-runner.js';
+import { claudeSandbox, PlanningAnswerError } from './runner.js';
 import { HttpError } from './store.js';
 import { inspectTeam, staticTeamDraft } from './team-template.js';
 import { teamReleaseIssues } from './team-release.js';
@@ -274,7 +273,7 @@ export class Planning {
 
   private environment(gitWorkspace: boolean): CompilePlanEnv {
     return {
-      enabledClis: this.engine.clis.enabled.filter(cli => resolveCommand(cli,this.engine.workspace)),
+      enabledClis: this.engine.clis.enabled.filter(cli => this.engine.runner.available(cli)),
       gitWorkspace, claudeSandboxAvailable: claudeSandbox().available,
       providerProfiles: this.engine.providers.list().map(({ id, name, kind }) => ({ id, name, kind })),
     };
@@ -567,7 +566,7 @@ export class Planning {
   private async cleanRetainedProcesses(workflowId?: string) {
     for (const row of this.processes(workflowId)) {
       if (workflowId !== undefined && this.engine.planningActive(row.id)) continue;
-      if (await stopRecordedProcess(parse<ProcessIdentity>(row.process_json!)))
+      if (await this.engine.runner.stopOrphanProcess(parse<ProcessIdentity>(row.process_json!)))
         this.store.db.prepare('UPDATE planning_turns SET process_json=NULL WHERE id=? AND process_json=?').run(row.id,row.process_json);
     }
   }

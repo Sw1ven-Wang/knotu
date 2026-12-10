@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { windowsBirth } from './windows-process-inspector.js';
 
-export type ProcessIdentity = { pid: number; pgid: number | null; birth: string; platform: string; startedAt: string };
+import type { ProcessIdentity } from './execution-runner.js';
+export type { ProcessIdentity } from './execution-runner.js';
 const linuxBoot = () => readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
 function proc(pid: number) {
   try {

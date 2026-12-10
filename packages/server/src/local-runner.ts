@@ -1,0 +1,130 @@
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { Cli, Data, Permission } from '@weave/core';
+import { adapters } from './adapters/index.js';
+import { encodeToolArguments, fallbackCommand } from './agent-tools.js';
+import type { AgentTools, Tool } from './agent-tools.js';
+import type { Artifacts } from './artifacts.js';
+import { deepTurn } from './environment-deep.js';
+import type { DeepTurn, ExecutionRunner, ProcessIdentity, RunnerTurn, TurnIsolation, TurnToolAccess } from './execution-runner.js';
+import { isolateRepository, isolateTurn, probeBwrap, staticIsolationWarning } from './member-isolation.js';
+import { connectionOwner, ownsTurnConnection, stopRecordedProcess } from './process-tree.js';
+import { makeAdapter, resolveCommand } from './runner.js';
+import type { CliAdapter } from './runner.js';
+import { stateReadPaths } from './state-read-paths.js';
+import type { TurnFiles } from './turn-files.js';
+
+type ToolTransport = {path:string;token:string;rule?:string};
+const entry=fileURLToPath(new URL('../bin/weave.mjs',import.meta.url));
+
+export class LocalExecutionRunner implements ExecutionRunner {
+  private readonly native = new Map<Cli,CliAdapter>();
+  private readonly launchers = new WeakMap<TurnIsolation,string>();
+  private readonly transports = new WeakMap<TurnToolAccess,ToolTransport>();
+
+  constructor(private readonly options:{
+    workspace:string;
+    worktreeRoot:string;
+    protectedPaths:()=>string[];
+    providerDirectory:string;
+    tools:AgentTools;
+    turnFiles:TurnFiles;
+    artifacts:Artifacts;
+    timeoutOverride?:number;
+    idleTimeoutMs:number;
+    turnTimeoutMs:number;
+  }){
+    const {workspace,timeoutOverride,idleTimeoutMs,turnTimeoutMs}=options;
+    for(const cli of Object.keys(adapters) as Cli[])
+      this.native.set(cli,makeAdapter(cli,workspace,timeoutOverride,idleTimeoutMs,turnTimeoutMs));
+  }
+
+  available(cli:Cli){return Boolean(resolveCommand(cli,this.options.workspace));}
+  needsPrivateProviderKey(cli:Cli){return Boolean(adapters[cli].privateProviderKey);}
+  stopOrphanProcess(identity:ProcessIdentity){return stopRecordedProcess(identity);}
+  connectionOwner(entries:{identity:ProcessIdentity;owner:string}[],client:number,server:number){
+    return connectionOwner(entries,client,server);
+  }
+  isolationWarning(cli:Cli,permission:Permission|undefined,enabled:boolean){
+    return staticIsolationWarning(cli,permission,enabled);
+  }
+
+  probeIsolation(cli:Cli,{node,planning,member,staticIsolation,permission}:Parameters<ExecutionRunner['probeIsolation']>[1]){
+    const bubblewrap=(node||planning)&&probeBwrap();
+    const outer=bubblewrap&&bubblewrap.outer;
+    const nestedShell=adapters[cli].nestedWriteIssue&&!planning&&(permission??'workspace-write')==='workspace-write';
+    const nestedUnavailable=Boolean(outer&&nestedShell&&bubblewrap&&!bubblewrap.nested);
+    const isolation={
+      outerAvailable:Boolean(outer),nestedUnavailable,
+      mountState:Boolean(outer&&permission!=='full'&&(planning||member||staticIsolation())&&!nestedUnavailable),
+    };
+    if(outer)this.launchers.set(isolation,outer);
+    return isolation;
+  }
+
+  createTurnDirectory(){return this.options.turnFiles.create();}
+  removeTurnDirectory(directory:string){this.options.turnFiles.remove(directory);}
+  materializeInputs(runId:string,inputs:Data,directory:string){
+    return this.options.artifacts.materialize(runId,inputs,directory);
+  }
+
+  openTools(directory:string,offers:Tool[],options:Parameters<ExecutionRunner['openTools']>[2]){
+    const credential=this.options.tools.open(directory,offers,(name,args)=>options.call(name,args,credential.token),(client,server)=>{
+      const allowed=ownsTurnConnection(options.process(),client,server);
+      if(!allowed)options.onUnauthorized();
+      return allowed;
+    });
+    const transport:ToolTransport={path:credential.path,token:credential.token};
+    const access:TurnToolAccess={
+      close:credential.close,
+      fallbackExample(name,args){
+        const fallback=fallbackCommand(credential.path,offers.map(tool=>tool.name));
+        transport.rule=fallback?.rule;
+        const launcher=fallback?.command??(JSON.stringify(process.execPath)+' '+JSON.stringify(entry)+' tool');
+        const example=fallback?name+' --base64 '+encodeToolArguments(args):name+" --json '"+JSON.stringify(args)+"'";
+        return {example:launcher+' '+example,encoded:Boolean(fallback)};
+      },
+    };
+    this.transports.set(access,transport);
+    return access;
+  }
+
+  runTurn(cli:Cli,turn:RunnerTurn){
+    const {isolation,tools,useMcp,checkout,readOnlyRoots,...request}=turn;
+    const {cwd,permission,turnDirectory,planning,trustedReview}=request;
+    const {workspace,worktreeRoot,turnFiles,providerDirectory,protectedPaths}=this.options;
+    const adapter=adapters[cli], state=dirname(worktreeRoot);
+    const denyRead=adapter.readDeny?this.readDeny(checkout??cwd,turnDirectory):[];
+    const launchCwd=planning||trustedReview&&!adapter.reviewInCheckout?undefined:cwd;
+    const homeCli=planning||permission==='read-only'?cli:undefined;
+    const stateDirectory=homeCli&&adapters[homeCli].isolatedState?.directory;
+    const outer=this.launchers.get(isolation);
+    const launcher=outer&&isolation.mountState?isolateTurn(outer,{
+      state,workspace,cwd:launchCwd,checkout,ownTurn:turnDirectory,readOnlyRoots,homeCli,
+      readOnly:permission==='read-only',blocked:protectedPaths(),privateDirs:[turnFiles.root,providerDirectory],
+    }):outer&&!isolation.nestedUnavailable&&readOnlyRoots.length?isolateRepository(outer,launchCwd,
+      checkout&&permission==='read-only'?[...readOnlyRoots,checkout]:readOnlyRoots,homeCli):undefined;
+    const transport=tools&&this.transports.get(tools);
+    return this.native.get(cli)!.startTurn({
+      ...request,denyRead,launcher,
+      denyWrite:isolation.nestedUnavailable?readOnlyRoots:undefined,
+      isolatedStateRoot:launcher&&stateDirectory?join(worktreeRoot,stateDirectory):undefined,
+      mcp:useMcp&&transport?{command:process.execPath,args:[entry,'mcp','--credential-file',transport.path]}:undefined,
+      env:transport&&!useMcp&&!transport.rule?{WEAVE_TURN_FILE:transport.path}:{},
+      toolRule:transport?.rule,secrets:[transport?.token??'',...(request.secrets??[])],
+    });
+  }
+
+  runDeepTurn(turn:DeepTurn){
+    const {tools,turnFiles:turns,workspace}=this.options;
+    const {cli}=turn;
+    return deepTurn({...turn,tools,turns,adapter:this.native.get(cli)!,
+      denyRead:adapters[cli].readDeny?this.readDeny(workspace):[],
+    });
+  }
+
+  private readDeny(checkout:string,ownTurn?:string){
+    const {worktreeRoot,protectedPaths,turnFiles,providerDirectory}=this.options;
+    return stateReadPaths(dirname(worktreeRoot),checkout,[...protectedPaths(),turnFiles.root,providerDirectory],ownTurn);
+  }
+}
