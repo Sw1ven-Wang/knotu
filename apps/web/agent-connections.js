@@ -124,7 +124,7 @@ function environmentCardStatus(checks){
  if(keyChecks.some(check=>['warn','fail'].includes(check.status)))return {status:'warn',label:'部分可用'};
  return {status:'ok',label:'可用'};
 }
-function openEnvironment({fresh=true,notice,focusCheck}={}){
+function openEnvironment({fresh=false,notice,focusCheck}={}){
  const identities=Object.entries(cliTools).map(([id,tool])=>
   '<section class="envCard" data-env-group="'+id+'"><div class="envCardHead">'+roleBadge(cliBadge(id))+
   '<div class="envIdentity"><h3>'+esc(tool.title)+'</h3><small data-env-version>'+esc(tool.command)+'</small><code data-env-path></code></div>'+

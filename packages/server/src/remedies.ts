@@ -30,7 +30,7 @@ export class Remedies {
   private readonly nonces=new Map<string,Permit>();
   private readonly running=new Map<string,Promise<Result>>();
   private readonly startupRepairs:Result[]=[];
-  private lastAuto?:{scan:Scan;process:Promise<{snapshot:Scan;repairs:Result[]}>};
+  private lastAuto?:{scan:Scan;force:boolean;process:Promise<{snapshot:Scan;repairs:Result[]}>};
   constructor(private environment:Environment,private engine:Engine,private database:string,private managedDirectory?:string,
     private now=()=>Date.now()) {}
 
@@ -318,7 +318,7 @@ export class Remedies {
 
   private async autoScan(force:boolean,listen?:(event:CheckEvent)=>void){
     const snapshot=await this.environment.scan(force,listen);
-    if(this.lastAuto?.scan.checks===snapshot.checks)return this.lastAuto.process;
+    if(this.lastAuto?.scan.checks===snapshot.checks&&(!force||this.lastAuto.force))return this.lastAuto.process;
     const process:Promise<{snapshot:Scan;repairs:Result[]}>=Promise.resolve().then(async()=>{
       const repairs=this.startupRepairs.splice(0), checks:Issue[]=[...snapshot.checks], retest=new Set<string>();
       const startup=[...repairs];
@@ -332,7 +332,7 @@ export class Remedies {
       }
       const maintenanceChecks:Issue[]=[];
       for(const task of tasks){
-        const failure=this.recentFailure(task);
+        const failure=force?undefined:this.recentFailure(task);
         if(failure){
           const failureRemedy=this.manualFailure(task,failure);
           const remedy={...failureRemedy,title:'手动检查'};
@@ -359,7 +359,7 @@ export class Remedies {
         repairs.splice(repairs.indexOf(paths),1);
       return {snapshot:{checkedAt:snapshot.checkedAt,checks},repairs};
     });
-    this.lastAuto={scan:snapshot,process};
+    this.lastAuto={scan:snapshot,force,process};
     return process;
   }
 

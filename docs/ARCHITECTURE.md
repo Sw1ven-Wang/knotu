@@ -184,7 +184,7 @@ Weave 调用 Git 时禁用 fsmonitor、hooks、分页器、外部 diff、凭据 
 
 ## M8 环境修复 API
 
-`GET /api/environment` 的检测项可带 `remedy` 和 `remedies`，并返回本次自动修复的 `repairs`。NDJSON 流在原有检测事件之后发送 `remedies` 事件，包含重测后的清单。运行前检查可加 `?refresh=1` 强制重新检测。缓存仍由免费检测维护。
+`GET /api/environment` 的检测项可带 `remedy` 和 `remedies`，并返回本次自动修复的 `repairs`。NDJSON 流在原有检测事件之后发送 `remedies` 事件，包含重测后的清单。环境检测与运行前检查的 `?refresh=1` 强制重新检测，并对退避中的自动修复再尝试一次。缓存仍由免费检测维护。
 
 `POST /api/environment/repair` 只接收 `{id, checkId, nonce}`。确认凭据绑定服务端返回的动作、检测项、目标及工作流版本，五分钟内单次有效。返回执行结果、修复前后的检测项和最新工作流版本。旧的深度检测启动和人工进程确认端点由此入口替代。`GET /api/environment/deep` 读取阶段进度，`GET /api/environment/repairs` 读取最近 100 条审计记录，包含目标及相同结果的重复次数。
 

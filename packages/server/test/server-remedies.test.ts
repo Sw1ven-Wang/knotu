@@ -299,8 +299,16 @@ test('collects a completed registered tree and preserves a user worktree',async(
   await runStatus(started.id,'done');
   const recorded=app.engine.worktrees.use(app.store.run(started.id),{id:'cleanup-fixture',name:'Cleanup'},base);
   expect(await stat(recorded)).toBeTruthy();
-  const snapshot=await api('environment?refresh=1');
+  const untracked=join(recorded,'user-tmp');
+  await writeFile(untracked,'pending user change');
+  const failed=await api('environment?refresh=1');
+  expect(failed.repairs).toContainEqual(expect.objectContaining({id:'collect-worktrees',status:'failed'}));
+  await rm(untracked);
+  await api('environment');
+  expect(await stat(recorded)).toBeTruthy();
+  const snapshot=await api('workflows/'+flow.id+'/preflight?refresh=1','POST');
   expect(snapshot.repairs).toContainEqual(expect.objectContaining({id:'collect-worktrees',status:'done'}));
+  expect(app.store.db.prepare('SELECT 1 FROM remedy_backoff WHERE target=?').get(recorded)).toBeUndefined();
   await expect(stat(recorded)).rejects.toThrow();
   expect(await stat(otherTree)).toBeTruthy();
   expect(git(directory,['worktree','list','--porcelain'])).toContain(otherTree);
@@ -325,7 +333,7 @@ test('backs off an unsafe worktree per path across restarts and merges repeated 
     expect(failed.checks.find((check:{detail?:string})=>check.detail===failure).remedy.title).toContain('需要手动处理');
     await app.close();
     replaceApp(await startServer(options));
-    const later=await api('environment?refresh=1');
+    const later=await api('environment');
     expect(later.repairs.map((item:{id:string})=>item.id)).not.toContain('collect-worktrees');
     expect(later.checks.find((check:{detail?:string})=>check.detail===failure)).toMatchObject({
       status:'warn',summary:'自动修复未成功，需要手动处理',
@@ -334,11 +342,14 @@ test('backs off an unsafe worktree per path across restarts and merges repeated 
     const audit=()=>app.store.db.prepare("SELECT target,occurrences FROM remedy_audit WHERE action='collect-worktrees' ORDER BY target").all();
     expect(audit()).toEqual([{target:failure,occurrences:1}]);
     await insert(second);
-    await api('environment?refresh=1');
-    expect(audit()).toEqual([{target:failure,occurrences:1},{target:second,occurrences:1}]);
-    app.store.db.prepare('UPDATE remedy_backoff SET failed_at=0 WHERE target=?').run(failure);
-    await api('environment?refresh=1');
+    const forced=await api('environment?refresh=1');
+    expect(forced.repairs.filter((item:{id:string})=>item.id==='collect-worktrees')).toHaveLength(2);
     expect(audit()).toEqual([{target:failure,occurrences:2},{target:second,occurrences:1}]);
+    app.store.db.prepare('UPDATE remedy_backoff SET failed_at=0 WHERE target=?').run(failure);
+    await app.close();
+    replaceApp(await startServer(options));
+    await api('environment');
+    expect(audit()).toEqual([{target:failure,occurrences:3},{target:second,occurrences:1}]);
     expect(await readFile(join(failure,'keep'),'utf8')).toBe('user file');
   }finally{
     for(const path of [failure,second])await rm(path,{recursive:true,force:true});
