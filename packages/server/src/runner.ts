@@ -334,7 +334,9 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
           const path=join(temp,'output-schema.json');
           if(id!=='claude')await writeFile(path,schema,{flag:'wx',mode:0o600});
           launch.args.push(schemaFlag(id),id==='claude'?schema:path);
-          prompt+='\n\n请遵循原生结构化输出 Schema。可选字段无值时填 null。字段绑定使用 bindings 数组，reducers 使用 {field,reducer} 数组。用 clearTeam、clearBindings、clearFieldMap、clearInputMap 表示明确清除，而 null 表示保留。';
+          const properties=object(options.outputSchema.properties);
+          if(properties?.response)prompt+='\n\n请将当前阶段的 JSON 对象放入顶层 response 字段。';
+          prompt+='\n\n请遵循原生结构化输出 Schema。修改已有节点时保留其 type。可选字段无值时填 null。字段绑定使用 bindings 数组，reducers 使用 {field,reducer} 数组。用 clearTeam、clearBindings、clearFieldMap、clearInputMap 表示明确清除，而 null 表示保留。';
         }
         signal.throwIfAborted();
         const { args, input } = invocation(id, prompt, output, planning, options.sessionId, launch.args, options.permission, mcpArgs,options.trustedReview);

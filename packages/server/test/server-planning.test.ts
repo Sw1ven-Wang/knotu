@@ -381,7 +381,13 @@ test.each(['codex','claude','antigravity'])('sends strict schemas for each %s pl
   expect((await finished(url,'schema-plan')).stage).toBe('awaiting_structure');
   const calls=(await readFile(log,'utf8')).trim().split('\n').map(line=>JSON.parse(line));
   expect(calls.map(call=>call.format)).toEqual([cli,cli,cli]);
-  expect(calls.map(call=>call.schema.properties.stage.enum)).toEqual([['clarify','restate'],['restate'],['plan']]);
+  expect(calls[0].schema.properties.response.anyOf.map((variant:{properties:{stage:{enum:string[]}}})=>variant.properties.stage.enum[0]))
+    .toEqual(['clarify','restate']);
+  expect(calls.slice(1).map(call=>call.schema.properties.stage.enum)).toEqual([['restate'],['plan']]);
+  expect(calls[1].schema.properties.restatement.properties).not.toHaveProperty('execution');
+  const branches=calls[2].schema.properties.change.properties.nodes.anyOf[0].items.anyOf;
+  const end=branches.find((branch:{properties:{type:{enum:string[]}}})=>branch.properties.type.enum[0]==='end');
+  expect(end.properties).not.toHaveProperty('cli');
   for(const call of calls)expect(strictObjects(call.schema)).toBeGreaterThan(2);
 },16000);
 

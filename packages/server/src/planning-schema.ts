@@ -18,22 +18,24 @@ const permission=enumeration('read-only','workspace-write','workspace-write-no-s
 const fieldType=enumeration('string','number','boolean','object','array','artifact');
 const workspace=enumeration('shared','worktree');
 const input=object({name:string,type:fieldType,source:string,first:boolean,rework:boolean});
-const field=object({name:string,type:fieldType},{note:string,publish:string});
+const field=object({name:string,type:fieldType},{note:string,publish:string,artifactKind:enumeration('file','git-commit')});
 const condition=object({op:enumeration('always','never','equals','gte','lt','contains','round','custom')},
   {field:string,value:{type:['string','number','boolean']},expr:string});
 const team=object({allowedClis:array(cli),maxAgents:integer,maxConcurrent:integer,
   permissionCeiling:enumeration('read-only','workspace-write'),
   budget:object({maxDispatches:integer,maxWallTimeSeconds:integer})},{defaultWorkspace:workspace});
-const node=object({id:string},{
-  type:enumeration('start','agent','end','branch','join','loop','discussion'),name:string,cli,prompt:string,
-  inputs:array(input),fields:array(field),delivery:enumeration('single','stream'),permission,workspace,
-  sessionPolicy:enumeration('fresh','run','persistent'),shareContext:enumeration('none','summary'),
-  summaryLimit:integer,providerProfile:string,team,clearTeam:boolean,
-  deliver:{...string,description:'节点ID.字段名，例如 review.report'},finish:enumeration('first','all'),
-  maxReworks:integer,joinMode:enumeration('all','any'),pairMode:enumeration('arrival','task'),mergeArtifacts:boolean,
-  participants:array(string),moderator:string,topic:string,topicSource:string,maxRounds:integer,
-  endWhen:enumeration('consensus','moderator','maxRounds'),keepRecentRounds:integer,
-});
+const nodeType=(type:string,optional:Record<string,Schema>={})=>object({id:string,type:enumeration(type)},{name:string,...optional});
+const node={anyOf:[
+  nodeType('start'),nodeType('branch'),
+  nodeType('agent',{cli,prompt:string,inputs:array(input),fields:array(field),delivery:enumeration('single','stream'),
+    permission,workspace,sessionPolicy:enumeration('fresh','run','persistent'),shareContext:enumeration('none','summary'),
+    summaryLimit:integer,providerProfile:string,team,clearTeam:boolean}),
+  nodeType('end',{deliver:{...string,description:'节点ID.字段名，例如 review.report'},finish:enumeration('first','all')}),
+  nodeType('loop',{maxReworks:integer}),
+  nodeType('join',{joinMode:enumeration('all','any'),pairMode:enumeration('arrival','task'),mergeArtifacts:boolean}),
+  nodeType('discussion',{inputs:array(input),participants:array(string),moderator:string,topic:string,topicSource:string,
+    maxRounds:integer,endWhen:enumeration('consensus','moderator','maxRounds'),keepRecentRounds:integer}),
+]};
 const endpoint={from:string,to:string};
 const binding={source:string,target:string};
 const fieldMap=object({outputs:array(string),inputs:array(string),links:array(object(binding,{key:string}))},{
@@ -49,18 +51,16 @@ const restatement=object({
   goal:string,deliverable:string,acceptance:string,scope:enumeration('read-only','worktree','result-branch','current-branch'),
   assumptions:array(string),roles:array(object({id:string,name:string,cli,permission,responsibility:string})),
   bounds:object({limit:integer},{maxReworks:integer}),
-},{summary:string,changes:array(string),teamSuggestion:object({reason:string}),execution:enumeration('fixed','dynamic')});
+},{summary:string,changes:array(string),teamSuggestion:object({reason:string})});
+export const modelRestatementKeys=Object.keys(restatement.properties as object);
 const questions=array(object({category:enumeration('access','acceptance','input'),text:string,options:array(string)}));
 
 export function planningSchema(allowed:OutputStage[]):Schema {
   const payload={clarify:{questions},restate:{restatement},plan:{change}};
-  if(allowed.length===1){
-    const stage=allowed[0];
-    return object({stage:enumeration(stage),...payload[stage]},{notes:string,...(stage==='plan'?{walkthrough:string}:{})});
-  }
-  return object({stage:enumeration(...allowed)},{
-    notes:string,...Object.assign({},...allowed.map(stage=>payload[stage])),
+  const stageSchema=(stage:OutputStage)=>object({stage:enumeration(stage),...payload[stage]},{
+    notes:string,...(stage==='plan'?{walkthrough:string}:{}),
   });
+  return allowed.length===1?stageSchema(allowed[0]):object({response:{anyOf:allowed.map(stageSchema)}});
 }
 
 function clearField(item:Data,flag:string,field:string){
@@ -77,7 +77,9 @@ export function normalizeStructuredPlan(value:Data):Data {
     if(!item||typeof item!=='object')return item;
     return Object.fromEntries(Object.entries(item).filter(([,child])=>child!==null).map(([key,child])=>[key,visit(child)]));
   };
-  const normalized=visit(value) as Data;
+  const response=value.response;
+  const root=Object.keys(value).length===1&&response&&typeof response==='object'&&!Array.isArray(response)?response:value;
+  const normalized=visit(root) as Data;
   if(normalized.stage==='plan'){
     const patch=normalized.change as Data;
     if(Array.isArray(patch?.nodes))for(const node of patch.nodes){

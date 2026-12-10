@@ -1,3 +1,4 @@
+import { modelRestatementKeys } from './planning-schema.js';
 import { assertPlanRole, samePlanValue } from '@weave/core';
 import type { Cli, CompilePlanEnv, Data, Graph, PlanAuthorization, PlanningRole, PlanningScope } from '@weave/core';
 import { cliIds } from './runner.js';
@@ -50,7 +51,7 @@ export function driver(value: unknown): Cli | 'auto' {
 
 function restatement(value: unknown, env: CompilePlanEnv): Restatement {
   const raw = planningObject(value,'复述');
-  planningKeys(raw,['goal','deliverable','acceptance','scope','assumptions','roles','bounds','summary','changes','teamSuggestion','execution'],'复述');
+  planningKeys(raw,[...modelRestatementKeys,'execution'],'复述');
   const scope = select(raw.scope,['read-only','worktree','result-branch','current-branch'],'写入与发布范围');
   if ((scope === 'worktree' || scope === 'result-branch') && !env.gitWorkspace) throw new HttpError(422,'此范围需要有提交的 Git 仓库。');
   const roles = bounded(raw.roles,1,180,value => {

@@ -109,13 +109,15 @@ function fields(raw: unknown, inputs = false): Field[] {
   const seen = new Set<string>();
   const result = list(raw, '字段', 128).map(item => {
     const field = object(item, '字段');
-    keys(field, inputs ? ['name','type','source','first','rework'] : ['name','type','note','publish'], '字段');
+    keys(field, inputs ? ['name','type','source','first','rework'] : ['name','type','note','publish','artifactKind'], '字段');
     const name = fieldName(field.name), type = choice(field.type, Object.keys(fieldTypes) as Field['type'][], '字段类型');
     if (seen.has(name)) throw Error('字段名重复 '+name);
     seen.add(name);
     return inputs
       ? { name, type, source: text(field.source, '输入来源', 220), first: flag(field.first, true), rework: flag(field.rework, true) }
-      : { name, type, note: field.note ? text(field.note, '字段用途', 1000) : '',
+      : { name, type, ...(type==='artifact'&&field.artifactKind!==undefined?
+        {artifactKind:choice(field.artifactKind,['file','git-commit'],'产物种类')}:{}),
+        note: field.note ? text(field.note, '字段用途', 1000) : '',
         publish: field.publish === true ? name : field.publish ? fieldName(field.publish) : '' };
   });
   if (!inputs && !result.length) throw Error('CLI 步骤至少需要一个交付字段');
