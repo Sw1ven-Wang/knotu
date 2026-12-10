@@ -224,6 +224,7 @@ export class Engine {
   start(workflowId:string,expectedVersion?:string){return this.lifecycle.start(workflowId,expectedVersion);}
   setAutoResume(id:string,at:unknown){return this.lifecycle.setAutoResume(id,at);}
   pause(id:string,reason?:string){return this.lifecycle.pause(id,reason);}
+  terminate(id:string){return this.lifecycle.terminate(id);}
   continue(id:string,retryId?:string,limit?:number,teamBudget?:unknown,scheduledAt?:number){return this.lifecycle.continue(id,retryId,limit,teamBudget,scheduledAt);}
   finishRejected(id:string){return this.completion.finishRejected(id);}
 

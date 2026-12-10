@@ -41,7 +41,7 @@ export class RunView {
   view(id: string) {
     const row = this.ctx.store.run(id), state = this.ctx.store.state(row);
     const dispatches = this.ctx.store.dispatches(id), cleanup = this.ctx.recovery.blockedProcesses(row.workflow_id);
-    return { id, reworkExhausted:this.reworkExhausted(row), reviewRejected:row.status==='done'&&Boolean(row.reason?.startsWith('返工已达到上限')), workflowId: row.workflow_id, versionId: row.workflow_version_id, versionNumber:this.ctx.store.versionNumber(row.workflow_id,row.workflow_version_id), status: row.status,
+    return { id, terminatedAt:row.terminated_at??null, reworkExhausted:this.reworkExhausted(row), reviewRejected:row.status==='done'&&Boolean(row.reason?.startsWith('返工已达到上限')), workflowId: row.workflow_id, versionId: row.workflow_version_id, versionNumber:this.ctx.store.versionNumber(row.workflow_id,row.workflow_version_id), status: row.status,
       autoResumeAt:row.status==='paused'?this.ctx.quota.view(id):null, manualReplay:row.status==='paused'&&Boolean(row.manual_replay), quotaPaused:row.status==='paused'&&!row.manual_replay&&classifyFailure(row.reason??'')==='quota_exhausted',
       nodeProgress:this.runNodeProgress(row,dispatches),
       teams:this.ctx.supervisors.view(id),usage:this.ctx.usage.view({runId:id}),

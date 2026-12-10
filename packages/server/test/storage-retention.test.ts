@@ -105,3 +105,30 @@ test.each([false,true])('switching databases preserves other database contents (
   replaceApp(await startServer({workspace:directory,database:databaseA,port:0}));
   expect((await app.engine.artifacts.content(run.id,id)).content.toString()).toBe('owned-by-a\n');
 });
+
+test('terminating a paused run releases its persistent checkout and permits deletion',async()=>{
+  await initArtifactRepo();
+  const run=await launch(linear('持久运行终止',agent('worker','codex',{
+    workspace:'worktree',sessionPolicy:'persistent',prompt:'[delay=6000]',
+  })));
+  await vi.waitFor(()=>expect(app.store.dispatches(run.id)[0]?.process_clean).toBe(0),{timeout:6500});
+  const original=app.engine.sessions.get(app.store.dispatches(run.id)[0].session_id!).cwd;
+  await api('runs/'+run.id+'/pause','POST');
+  await api('workflows/'+run.workflowId+'/runs','POST',undefined,409);
+  await api('runs/'+run.id,'DELETE',undefined,409);
+  const done=await vi.waitFor(async()=>{
+    const response=await api('runs/'+run.id+'/terminate','POST');
+    expect(response.terminatedAt).toEqual(expect.any(String));
+    return response;
+  },{timeout:7500});
+  expect(done).toMatchObject({status:'done',reason:'用户已终止运行。',autoResumeAt:null});
+  const next=await api('workflows/'+run.workflowId+'/runs','POST',undefined,201);
+  expect(next.id).not.toBe(run.id);
+  await vi.waitFor(()=>{
+    const sessionId=app.store.dispatches(next.id)[0]?.session_id;
+    expect(sessionId).toBeTruthy();
+    expect(app.engine.sessions.get(sessionId!).cwd).toBe(original);
+  },{timeout:6500});
+  await api('runs/'+run.id,'DELETE');
+  await api('runs/'+run.id,'GET',undefined,404);
+},15000);

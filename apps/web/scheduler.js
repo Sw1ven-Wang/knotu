@@ -38,12 +38,14 @@ const pausedRun=()=>currentRun?.status==='paused'?currentRun:null;
 function refreshRecovery(){
  $('#recovery')?.remove();
  $('#runDiagnosis')?.remove();
+ $('#terminateRun')?.remove();
  if(currentRun?.cleanup?.length&&!running){
   $('#toolbar').insertAdjacentHTML('beforeend','<button id="recovery">我已确认残留进程已结束</button>');
   $('#recovery').onclick=confirmRunCleanup;
   return;
  }
  if(pausedRun()&&!running){
+  const terminate=planButton('终止运行',terminateRun);terminate.id='terminateRun';$('#toolbar').append(terminate);
   if(pausedRun().reworkExhausted){$('#toolbar').append(planButton('以审核未通过结束',finishRejectedRun));return}
   if(/CLI 认证失败|CLI 无法连接提供方/.test(currentRun.reason||'')){
   $('#toolbar').insertAdjacentHTML('beforeend','<button id="runDiagnosis">检查登录与连接</button>');
@@ -81,7 +83,7 @@ function applyRun(run,show=false){
  if(show){sideTab='result';mobilePane='task'}
  const label=running?(run.waitingSharedWorkspace?'等待共享工作区 · ':run.startWarning?run.startWarning+' · ':'本机 CLI 运行 · ')+'已完成 '+run.count+' 步'
   :run.status==='paused'?(run.reason||'运行已暂停')+' · 可恢复'
-  :run.reviewRejected?run.reason:run.outputs.length?(run.missing?'已收到部分交付 · '+run.missing:'已达成目标 · '+run.count+' 步')
+  :run.terminatedAt||run.reviewRejected?run.reason:run.outputs.length?(run.missing?'已收到部分交付 · '+run.missing:'已达成目标 · '+run.count+' 步')
   :run.missing?'本次输入已结束 · '+run.missing:'流程已结束 · 尚未到达目标';
  view.classList.toggle('running',running);
  if(changed||show||previousCanvasVersion!==canvasRunVersion){shell();window.dispatchEvent(new Event('weave:session-refresh'))}
@@ -104,6 +106,10 @@ function stopRun(){if(running)changeRun('runs/'+currentRun.id+'/pause')}
 function confirmRunCleanup(){
  const item=currentRun?.cleanup?.[0];
  if(item)openEnvironment({focusCheck:'host.cleanup.'+item.id});
+}
+function terminateRun(){
+ const run=pausedRun();
+ if(run&&confirm('终止此次运行并保留历史记录？'))changeRun('runs/'+run.id+'/terminate');
 }
 function finishRejectedRun(){
  const run=pausedRun();

@@ -145,7 +145,10 @@ function runCard(run){
  for(const team of run.teams??[])card.append(teamBudgetPanel(run,team));
  const actions=[];
  if(run.status==='running')actions.push(planButton('暂停',stopRun));
- if(run.status==='paused')actions.push(run.reworkExhausted?planButton('以审核未通过结束',finishRejectedRun):planButton('继续',resumeRun));
+ if(run.status==='paused'){
+  actions.push(run.reworkExhausted?planButton('以审核未通过结束',finishRejectedRun):planButton('继续',resumeRun));
+  if(!run.cleanup?.length)actions.push(planButton('终止运行',terminateRun));
+ }
  if(run.status==='done'&&run.members?.length)actions.push(planButton('提取团队模板',()=>extractTeamTemplate(run)));
  actions.push(planButton(run.release?'查看 diff / 合并':'查看运行详情',()=>{sideTab='result';openPanel('run')}));
  planActions(card,...actions);return card;

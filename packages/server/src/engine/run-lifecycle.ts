@@ -101,6 +101,37 @@ export class RunLifecycle {
     return this.ctx.runView.view(id);
   }
 
+  terminate(id:string){
+    const store=this.ctx.store;
+    const cancelled=store.transaction(()=>{
+      const row=store.run(id);
+      this.ctx.maintenance.assertWorkflowAvailable(row.workflow_id);
+      if(row.terminated_at)return [];
+      if(row.status!=='paused')throw new HttpError(409,'只有已暂停的运行可以终止。');
+      if(this.ctx.controlWork.has(id)||store.dispatches(id).some(dispatch=>
+        this.ctx.active.has(dispatch.id)||dispatch.process_clean===0||dispatch.cleanup_error))
+        throw new HttpError(409,'请先确认残留进程已结束，并等待回合与 Git 操作清理。');
+      const pending=store.dispatches(id).filter(dispatch=>['running','waiting','interrupted','retrying'].includes(dispatch.status));
+      const now=store.timestamp();
+      store.db.prepare("UPDATE dispatches SET status='cancelled',ended_at=? WHERE run_id=? AND status IN ('running','waiting','interrupted','retrying')").run(now,id);
+      store.db.prepare("UPDATE discussions SET status='cancelled' WHERE run_id=? AND status IN ('running','interrupted')").run(id);
+      this.ctx.channelFlow.cancelChannels(id);
+      this.ctx.supervisors.suspend(id);
+      this.ctx.quota.cancel(id);
+      for(const dispatch of pending)this.ctx.sessions.idle(dispatch.session_id);
+      store.db.prepare('UPDATE runs SET terminated_at=? WHERE id=?').run(now,id);
+      store.writeRun(id,resume(store.state(row)),'done','用户已终止运行。');
+      store.log(id,[{title:'运行已终止',output:'已释放运行资源并保留历史记录。'}]);
+      return pending;
+    });
+    this.ctx.waitingShared.delete(id);
+    for(const dispatch of cancelled)this.ctx.dispatchEvent(dispatch,'cancelled');
+    this.ctx.changed(id);
+    this.ctx.maintenance.cleanWorktrees();
+    this.ctx.schedule();
+    return this.ctx.runView.view(id);
+  }
+
   async continue(id: string, retryId?: string, limit?: number, teamBudget?:unknown, scheduledAt?:number) {
     this.ctx.recovery.assertProcessSafety(this.ctx.store.run(id).workflow_id);
     if(this.ctx.controlWork.has(id))throw new HttpError(409,'请等待该运行的 Git 操作结束后再继续。');
