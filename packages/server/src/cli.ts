@@ -35,11 +35,14 @@ async function main() {
   if (command !== 'start') throw Error('用法：weave start --workspace <目录> [--port 4777] [--max-cli 2]，或 weave gc --workspace <目录> [--workflow ID] [--include-results]');
   const { values } = parseArgs({ args, options: {
     workspace: { type: 'string' }, port: { type: 'string', default: '4777' }, 'max-cli': { type: 'string', default: '2' },
+    'turn-timeout':{type:'string',default:'1800'},'idle-timeout':{type:'string',default:'300'},
+    'rate-retries':{type:'string',default:'2'},
   } });
   const port = Number(values.port), maxCli = Number(values['max-cli']);
   if (!values.workspace) throw Error('请通过 --workspace 指定项目目录。');
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw Error('端口必须是 1 到 65535。');
-  const server = await startServer({ workspace: values.workspace, port, maxCli });
+  const server = await startServer({ workspace: values.workspace, port, maxCli,turnTimeoutSeconds:Number(values['turn-timeout']),
+    idleTimeoutSeconds:Number(values['idle-timeout']),rateRetries:Number(values['rate-retries']) });
   console.log(server.url + '#token=' + server.token);
   let shuttingDown = false;
   const stop = () => {

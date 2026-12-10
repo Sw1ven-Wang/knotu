@@ -54,6 +54,8 @@ export function graphFrom(raw: unknown): Graph {
         optional(node.model, validModelId) && optional(node.shareContext,value=>value==='none'||value==='summary') &&
         optional(node.summaryLimit,value=>count(value)&&Number(value)>0&&Number(value)<=24000) &&
         optional(node.workspace,value=>value==='shared'||value==='worktree') &&
+        optional(node.timeoutSeconds,value=>count(value)&&Number(value)>=1&&Number(value)<=86400) &&
+        optional(node.idleTimeoutSeconds,value=>count(value)&&Number(value)<=86400) &&
         optional(node.permission, value=>value==='read-only'||value==='workspace-write'||value==='full'||value==='workspace-write-no-shell'&&node.cli==='claude'), '会话策略或提供方配置无效。');
       if (node.fields !== undefined) { fields(node.fields); requireShape((node.fields as unknown[]).length, '至少声明一个交付字段。'); }
       if (node.inputs !== undefined) fields(node.inputs, true);

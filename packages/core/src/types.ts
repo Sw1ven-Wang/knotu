@@ -12,6 +12,7 @@ export type AgentNode = NodeBase & {
   sessionPolicy?: 'fresh' | 'run' | 'persistent'; shareContext?: 'none' | 'summary'; summaryLimit?: number;
   resumeFailure?: 'fail' | 'fresh';
   workspace?: 'shared' | 'worktree';
+  timeoutSeconds?: number; idleTimeoutSeconds?: number;
 };
 export type ControlNode = NodeBase & (
   { type: 'start' | 'branch' } |

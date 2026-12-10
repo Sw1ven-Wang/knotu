@@ -8,6 +8,8 @@ import { AgentChannels } from './agent-channels.js';
 import type { Delegation, Mail } from './agent-channels.js';
 import { Artifacts, conflictFiles } from './artifacts.js';
 import { Worktrees, head } from './worktrees.js';
+import { setTimeout as delay } from 'node:timers/promises';
+import { TurnFailure } from './turn-failure.js';
 import { randomUUID } from 'node:crypto';
 import { agentOutput, ancestors, commit, createRun, fail, getNode, reserveDispatches, prepare, resume, schema, summarize, validateGraph, worktreeDefaults } from '@weave/core';
 import type { AgentNode, AgentRequest, Cli, Data, DiscussionNode, Graph, Json, RunState, Token, Transition } from '@weave/core';
@@ -54,14 +56,14 @@ export class Engine {
   private crashing = false;
 
   constructor(readonly store: Store, readonly workspace: string, readonly maxCli: number,
-    private readonly publish: Publish, readonly providers: Providers, readonly turnFiles: TurnFiles, timeoutOverride?: number, stateRoot = turnFiles.root+'.state', protectedPaths:string[]=[], private controlToken='') {
+    private readonly publish: Publish, readonly providers: Providers, readonly turnFiles: TurnFiles, timeoutOverride?: number, stateRoot = turnFiles.root+'.state', protectedPaths:string[]=[], private controlToken='', private retry={turnTimeoutMs:1800000,idleTimeoutMs:300000,rateRetries:2,retryDelayMs:1000}) {
     this.stateReadDeny=[...new Set([...protectedPaths,turnFiles.root,providers.directory,stateRoot])];
     this.clis = new CliSettings(store,workspace);
     this.worktrees = new Worktrees(store,workspace,stateRoot);
     this.artifacts = new Artifacts(store,this.worktrees);
     this.channels = new AgentChannels(store);
     this.sessions = new Sessions(store, workspace);
-    this.adapters = new Map(cliIds.map(id => [id, makeAdapter(id, workspace, timeoutOverride)]));
+    this.adapters = new Map(cliIds.map(id => [id, makeAdapter(id, workspace, timeoutOverride,retry.idleTimeoutMs,retry.turnTimeoutMs)]));
   }
 
   async recover() {
@@ -487,7 +489,7 @@ export class Engine {
       let output:Data|undefined, error='', hardFailure=false;
       for(let attempt=0;attempt<3&&!signal.aborted;attempt++){
         try{
-          output=await this.execute(participant.cli,{task:task+(error?'\n提交提醒：'+error:''),inputs:context,fields,round:progress.round},signal,
+          output=await this.executeWithBackoff(participant.cli,{task:task+(error?'\n提交提醒：'+error:''),inputs:context,fields,round:progress.round},signal,
             dispatch,participant,undefined,step.phase);
           break;
         }catch(cause){
@@ -808,6 +810,26 @@ export class Engine {
     this.publish({ type: 'output', runId: dispatch.run_id, dispatchId: dispatch.id, sessionId: dispatch.session_id, seq, event });
   }
 
+  private async executeWithBackoff(cli:Cli,body:PromptInput,signal:AbortSignal,dispatch:DispatchRow,
+    node:AgentNode, freeText?:string, discussion?:DiscussionPhase):Promise<Data> {
+    const before=dispatch.session_id?this.sessions.get(dispatch.session_id).cli_session_id:null;
+    for(let attempt=0;;attempt++){
+      try{return await this.execute(cli,body,signal,dispatch,node,freeText,discussion);}
+      catch(error){
+        if(!(error instanceof TurnFailure)||error.kind!=='rate_limit'||attempt>=this.retry.rateRetries||
+          signal.aborted||this.channels.pending(dispatch.id))throw error;
+        const wait=this.retry.retryDelayMs*2**attempt;
+        const detail='提供方限流或过载，'+Math.ceil(wait/1000)+' 秒后进行第 '+(attempt+1)+' 次重试。';
+        this.store.log(dispatch.run_id,[{title:'限流退避',nodeId:node.id,output:detail}]);
+        this.emitTurnEvent(dispatch,this.sessions.sequence(dispatch.id)+1,{kind:'message',text:detail});
+        this.changed(dispatch.run_id);
+        await delay(wait,undefined,{signal});
+        // A failed new turn can announce an ID before creating a resumable CLI session.
+        if(dispatch.session_id&&!before)this.sessions.updateCliId(dispatch.session_id,null);
+      }
+    }
+  }
+
   private async execute(cli: Cli, body: PromptInput, signal: AbortSignal, dispatch?: DispatchRow,
     node?: AgentNode, freeText?: string, discussion?:DiscussionPhase, overrideCwd?:string): Promise<Data> {
     if(dispatch&&node&&dispatch.turn_kind!=='takeover'&&this.pauseForDisabledCli(dispatch.run_id,node))
@@ -907,6 +929,8 @@ export class Engine {
       const mcp=useMcp&&credential?{command:process.execPath,args:[command,'mcp','--credential-file',credential.path]}:undefined;
       let planningIdentity:ProcessIdentity|undefined;
       const turn = this.adapters.get(cli)!.startTurn({ prompt, mcp, toolRule, permission:node?.permission, denyRead:this.stateReadDeny,
+        timeoutMs:node?.timeoutSeconds===undefined?undefined:node.timeoutSeconds*1000,
+        idleTimeoutMs:node?.idleTimeoutSeconds===undefined?undefined:node.idleTimeoutSeconds*1000,
         cwd, env: credential?{WEAVE_TURN_FILE:credential.path}:{}, secrets:[credential?.token??'',this.controlToken], signal, turnDirectory:directory, planning: body.planning, model: node?.model, profile,
         sessionId: knownCwd&&knownCwd!==cwd?undefined:session?.cli_session_id ?? undefined, structured: freeText === undefined && !useTools,
         ...(dispatch ? {
@@ -1072,7 +1096,7 @@ export class Engine {
         const runTurn=async()=>{
           let prompt=body.task;
           for(let retry=0;;retry++){
-            try{return await this.execute(node.cli,{...body,task:prompt},signal,dispatch,node);}
+            try{return await this.executeWithBackoff(node.cli,{...body,task:prompt},signal,dispatch,node);}
             catch(error){
               if(!(error instanceof MissingSubmission)||retry>=2||signal.aborted||
                 !this.sessions.get(dispatch.session_id!).cli_session_id)throw error;

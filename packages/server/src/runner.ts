@@ -33,13 +33,15 @@ export function claudeSandbox(env:NodeJS.ProcessEnv=claudeEnvironment(process.en
   return {available,missing:[],installCommand:undefined,reason:available?null:'当前系统没有可用的 Claude 终端沙箱。可显式选择无终端沙箱的工作区权限。'};
 }
 export const cliCapabilities = (cli: Cli) => ({ resume: true, mcp: cli !== 'antigravity', streamJson: true, providerOverride: cli !== 'antigravity', ...(cli==='claude'?{sandbox:claudeSandbox()}:{}) });
+import { TurnFailure } from './turn-failure.js';
+
 const labels = { codex: 'Codex CLI', claude: 'Claude Code', antigravity: 'Antigravity' };
 const resultLimit = 2 * 1024 * 1024, outputLimit = 16 * resultLimit;
 
 export type TurnOptions = {
   sessionId?: string; prompt: string; cwd: string; env: NodeJS.ProcessEnv;
   mcp?: { command: string; args: string[] }; permission?: Permission; denyRead?: string[]; toolRule?: string; secrets?: string[]; profile?: ProviderConfig; model?: string; structured?: boolean; turnDirectory?: string;
-  signal: AbortSignal; planning?: boolean; onProcess?: (identity: ProcessIdentity) => void; onCleanup?: (clean: boolean) => void;
+  signal: AbortSignal; planning?: boolean; timeoutMs?: number; idleTimeoutMs?: number; onProcess?: (identity: ProcessIdentity) => void; onCleanup?: (clean: boolean) => void;
 };
 export interface CliAdapter {
   id: Cli;
@@ -180,7 +182,7 @@ function killTree(pid: number, fallback: () => void): void {
   }
 }
 
-export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number): CliAdapter {
+export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number, idleTimeout=300_000,turnTimeout=1_800_000): CliAdapter {
   const turns = new Set<AbortController>();
   return {
     id,
@@ -285,7 +287,10 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
           else if (child.pid) killTree(child.pid, () => child.kill('SIGKILL'));
         };
         const abort = () => stop(Error('本次执行已暂停。'));
-        const timer = setTimeout(() => stop(Error('CLI 超出等候时间上限。')), timeoutOverride ?? (planning ? 240_000 : 1_800_000));
+        const timer = setTimeout(() => stop(new TurnFailure('CLI 超出等候时间上限。','timeout')),
+          options.timeoutMs ?? (timeoutOverride ?? (planning ? 240_000 : turnTimeout)));
+        const quiet = options.idleTimeoutMs ?? idleTimeout;
+        const idle = quiet>0?setTimeout(() => stop(new TurnFailure('CLI 长时间没有输出。','timeout')),quiet):undefined;
         signal.addEventListener('abort', abort, { once: true });
         if (signal.aborted) abort();
         for (const [kind, stream] of [['stdout', outputStream], ['stderr', errorStream]] as const) {
@@ -310,6 +315,7 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
             notify();
           }
           stream.on('data', (chunk: Buffer) => {
+            if(!failure&&!closed)idle?.refresh();
             bytes += chunk.length;
             if (bytes > outputLimit) { stop(Error('CLI 超出日志大小上限。')); return; }
             if (kind === 'stdout' && (planning || id !== 'codex')) stdout.push(chunk);
@@ -375,7 +381,9 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
           if (identity && !(await cleanTree())) throw Error('无法确认 CLI 进程树已停止。');
           if (failure || turnFailure) {
             const reason=turnFailure??failure!.message, last=stderr.trim().split(/\r?\n/).at(-1);
-            throw Error(redact(last&&!reason.includes(last)?reason+' '+last:reason));
+            if(failure instanceof TurnFailure)throw failure;
+            const detail=redact(last&&!reason.includes(last)?reason+' '+last:reason);
+            throw new TurnFailure(detail);
           }
           try {
             const result = planning ? await parseAnswer(id, Buffer.concat(stdout).toString('utf8'), output)
@@ -385,6 +393,7 @@ export function makeAdapter(id: Cli, workspace: string, timeoutOverride?: number
           } catch (error) { throw Error(redact(error instanceof Error ? error.message : String(error))); }
         } finally {
           clearTimeout(timer);
+          clearTimeout(idle);
           signal.removeEventListener('abort', abort);
           if (!closed) { stop(Error('执行已结束。')); await exited; }
           if (identity) options.onCleanup?.(Boolean(await cleanTree()));

@@ -35,7 +35,10 @@ function editCliStep(n){
     select('shareContext','共享方式',{none:'关闭',summary:'共享摘要'},n.shareContext||'none')+
     field('summaryLimit','摘要字数上限',n.summaryLimit??1500,'number')+'<small>摘要穿过控制节点送达下一个 Agent，或随委托结果传递，会占用接收方的上下文额度。</small></details>'+
     '<details class="settingsDetails" id="cliInputs"><summary>输入来源 · '+(n.inputs||[]).length+' 项</summary>'+inputPickerMarkup+'</details>'+outputFieldsMarkup+
-    '<details class="settingsDetails"><summary>执行与交接</summary>'+select('delivery','输出方式',{single:'单次交付',stream:'逐项交付 · 每项完成即传给下游'},n.delivery||'single')+'</details>'+nextStepOptions(n)+'<p class="checkMessage" id="cliEditIssue" role="alert"></p>';
+    '<details class="settingsDetails"><summary>执行与交接</summary>'+
+    field('timeoutSeconds','回合时限（秒，留空使用服务默认）',n.timeoutSeconds??'','number')+
+    field('idleTimeoutSeconds','无输出时限（秒，0 关闭）',n.idleTimeoutSeconds??'','number')+
+    select('delivery','输出方式',{single:'单次交付',stream:'逐项交付 · 每项完成即传给下游'},n.delivery||'single')+'</details>'+nextStepOptions(n)+'<p class="checkMessage" id="cliEditIssue" role="alert"></p>';
   form('编辑 CLI 步骤',body,values=>apply(values),()=>{
     if(graph.nodes.some(node=>node.type==='discussion'&&(node.participants.includes(n.id)||node.moderator===n.id))){
       report('请先从讨论中移除此 Agent。');return false;
@@ -87,7 +90,13 @@ function editCliStep(n){
     const fields=outputs();if(!fields)return false;
     const summaryLimit=Number(v.summaryLimit);
     if(!Number.isInteger(summaryLimit)||summaryLimit<1||summaryLimit>24000){$('#cliEditIssue').textContent='摘要字数上限须在 1–24000 之间。';return false}
-    return applyNodeChanges(n,{workspace:v.workspace==='auto'?undefined:v.workspace??n.workspace,shareContext:v.shareContext,summaryLimit,cli:v.cli,name:v.name.trim(),prompt:v.task.trim(),delivery:v.delivery,permission:v.permission,sessionPolicy:v.sessionPolicy||'fresh',resumeFailure:v.resumeFailure||'fail',providerProfile:v.providerProfile||'',model:v.model.trim(),inputs:declared,fields});
+    const timeoutSeconds=v.timeoutSeconds===''?undefined:Number(v.timeoutSeconds);
+    const idleTimeoutSeconds=v.idleTimeoutSeconds===''?undefined:Number(v.idleTimeoutSeconds);
+    if((timeoutSeconds!==undefined&&(!Number.isInteger(timeoutSeconds)||timeoutSeconds<1||timeoutSeconds>86400))||
+      (idleTimeoutSeconds!==undefined&&(!Number.isInteger(idleTimeoutSeconds)||idleTimeoutSeconds<0||idleTimeoutSeconds>86400))){
+      $('#cliEditIssue').textContent='回合时限须在 1–86400 秒之间，无输出时限须在 0–86400 秒之间。';return false;
+    }
+    return applyNodeChanges(n,{timeoutSeconds,idleTimeoutSeconds,workspace:v.workspace==='auto'?undefined:v.workspace??n.workspace,shareContext:v.shareContext,summaryLimit,cli:v.cli,name:v.name.trim(),prompt:v.task.trim(),delivery:v.delivery,permission:v.permission,sessionPolicy:v.sessionPolicy||'fresh',resumeFailure:v.resumeFailure||'fail',providerProfile:v.providerProfile||'',model:v.model.trim(),inputs:declared,fields});
   }
   if($('#connectStep'))$('#connectStep').onclick=()=>{const v=Object.fromEntries(new FormData(dlg.querySelector('form')));if(apply(v)){save();connectNodes(n,find(v.connectTo))}};
 }

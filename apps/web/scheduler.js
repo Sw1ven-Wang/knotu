@@ -2,10 +2,13 @@ let currentRun=null,runSocket=null,runAction=false;
 const pausedRun=()=>currentRun?.status==='paused'?currentRun:null;
 function refreshRecovery(){
  $('#recovery')?.remove();
+ $('#runDiagnosis')?.remove();
  if(currentRun?.cleanup?.length&&!running){
   $('#toolbar').insertAdjacentHTML('beforeend','<button id="recovery" onclick="confirmRunCleanup()">我已确认残留进程已结束</button>');
   return;
  }
+ if(pausedRun()&&!running&&/CLI 认证失败|CLI 无法连接提供方/.test(currentRun.reason||''))
+  $('#toolbar').insertAdjacentHTML('beforeend','<button id="runDiagnosis" onclick="openEnvironment()">检查登录与连接</button>');
  if(pausedRun()&&!running)$('#toolbar').insertAdjacentHTML('beforeend','<button id=recovery onclick="resumeRun()">'+(pausedRun().interrupted.some(item=>item.cleanup_error)?'进程未停止':pausedRun().interrupted.length?'重试中断步骤':'继续运行')+'</button>');
 }
 function displayRecord(entry){
