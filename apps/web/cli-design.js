@@ -5,6 +5,7 @@ const cliTools={
 };
 const codingExamples=['code-audit','code-review','human-approval','discussion','dynamic-read'];
 const cliStarters={
+  'agent-consultation':{title:'只读审查与 Agent 咨询',description:'提出具体问题，独立咨询 Agent 回答后继续汇总。',icon:'circle-help',color:'lilac'},
   'clarify-audit':{title:'确认范围后只读审查',description:'Agent 向你确认审查范围，收到回答后继续原会话。',icon:'circle-help',color:'lilac'},
   'code-audit':{title:'只读代码审查',description:'梳理项目结构，交付带文件路径的审查报告。',icon:'file-text',color:'mint'},
   'dynamic-read':{title:'动态团队 · 只读调研',description:'主管按发现招募和召集只读成员，最后汇总。',icon:'workflow',color:'lilac'},

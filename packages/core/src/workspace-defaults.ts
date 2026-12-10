@@ -26,7 +26,7 @@ function branchDestinations(routes:Edge[],phase:Phase):string[] {
 export function worktreeDefaults(graph: Graph, gitWorkspace: boolean, legacy=false): Graph {
   if(!gitWorkspace)return graph;
   const concurrent = new Set<string>();
-  for(const channel of graph.channels??[])if(!legacy||channel.kinds.includes('delegate'))concurrent.add(channel.to);
+  for(const channel of graph.channels??[])if(channel.kinds.some(kind=>kind==='delegate'||!legacy&&kind==='message'))concurrent.add(channel.to);
   for(const node of graph.nodes)if(node.type==='discussion'){
     for(const participant of node.participants)concurrent.add(participant);
     if(node.moderator)concurrent.add(node.moderator);

@@ -24,7 +24,7 @@ function renderSessionControls(panel,session){
  if(!panel.node.dynamic)controls.append(editing);
  const info=panel.root.querySelector('.sessionIdentity');
  if(!session){info.textContent='尚无执行回合';return}
- info.textContent=(policyLabels[session.policy]||session.policy)+' · '+(session.cli_session_id||'等待 CLI 会话 ID');
+ info.textContent=(session.purpose==='consultation'?'独立只读咨询会话':policyLabels[session.policy]||session.policy)+' · '+(session.cli_session_id||'等待 CLI 会话 ID');
  if(!session.canTakeOver){
   const note=document.createElement('small');note.textContent=running||session.busy?'任务执行中不可接管':'当前会话未开放接管';
   const actions=document.createElement('div');actions.className='flex';
@@ -158,7 +158,7 @@ async function refreshSessionPanel(){
   const session=sessions.find(item=>item.id===panel.selected)||sessions.find(item=>item.busy)||sessions[0];
   const selected=session?.id;
   menu.replaceChildren(...sessions.map((item,i)=>new Option(
-   (policyLabels[item.policy]||item.policy)+' · '+(item.cli_session_id?.slice(0,8)||'等待 ID')+(item.busy?' · 执行中':''),item.id)));
+   (item.purpose==='consultation'?'独立只读咨询':policyLabels[item.policy]||item.policy)+' · '+(item.cli_session_id?.slice(0,8)||'等待 ID')+(item.busy?' · 执行中':''),item.id)));
   menu.hidden=sessions.length<2;
   if(selected)menu.value=selected;
   const sessionButton=panel.root.querySelector('[data-session-older]');
@@ -211,19 +211,20 @@ async function refreshSessionPanel(){
     panel.rows.set(turn.id,row);
     row.card.open=(panel.expanded??auto)===turn.id;
    }
-   row.card.querySelector('summary').textContent=(({takeover:'继续对话',delegate:'委托回合',message:'消息回合'})[turn.turn_kind]||'回合 '+(index+1))+' · '+
-    (turn.status==='waiting'&&turn.wait_reason==='human'?'等待用户回答':({running:'执行中',waiting:'等待委托结果',done:'已完成',failed:'失败',cancelled:'已取消',interrupted:'已中断',retrying:'待重试',retried:'已重试'})[turn.status]);
+   row.card.querySelector('summary').textContent=(session.purpose==='consultation'?'咨询回合':({takeover:'继续对话',delegate:'委托回合',message:'消息回合'})[turn.turn_kind]||'回合 '+(index+1))+' · '+
+    (turn.status==='waiting'&&turn.wait_reason==='human'?'等待用户回答':
+     turn.status==='waiting'&&turn.wait_reason==='ask'?'等待咨询答复':({running:'执行中',waiting:'等待委托结果',done:'已完成',failed:'失败',cancelled:'已取消',interrupted:'已中断',retrying:'待重试',retried:'已重试'})[turn.status]);
 
   }
  }catch(error){if(current())errorLine.textContent=error.message}
 }
 
-function openNodeSession(node){
+function openNodeSession(node,selected){
  openDialog(node.name+' · 会话','<section class="sessionPanel"><div class="sessionMeta"><small class="sessionIdentity">正在读取会话…</small><select class="sessionMenu" aria-label="选择会话" hidden></select></div>'+
   '<button type="button" data-session-older hidden>加载更早的会话</button><p class="sessionFeedback" role="status"></p>'+
   '<div class="sessionQuestions"></div><button type="button" data-turn-older hidden>加载更早的回合</button><div class="sessionRounds"></div><div class="sessionControls"></div></section>');
  const root=dlg.querySelector('.sessionPanel');
- const panel={root,node,workflowId:graph.uid,rows:new Map(),drafts:new Map(),request:0,olderSessions:[],olderTurns:[]};
+ const panel={root,node,selected,workflowId:graph.uid,rows:new Map(),drafts:new Map(),request:0,olderSessions:[],olderTurns:[]};
  sessionPanel=panel;
  root.querySelector('.sessionMenu').onchange=event=>{panel.selected=event.target.value;void refreshSessionPanel()};
  void refreshSessionPanel();

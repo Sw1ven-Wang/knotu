@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { preflightAgent } from '../consultation.js';
 import { createRun, resume, validateGraph, worktreeDefaults } from '@weave/core';
 import { cliIds } from '../runner.js';
 import { HttpError } from '../store.js';
@@ -30,18 +31,19 @@ export class RunLifecycle {
     if (graph.nodes.some(node => node.type === 'agent' && (!cliIds.includes(node.cli) || !node.prompt.trim()))) {
       throw new HttpError(422, '请为每个 Agent 选择 CLI 并填写任务。');
     }
-    for(const node of graph.nodes)if(node.type==='agent'){
+    const agents=graph.nodes.flatMap(node=>node.type==='agent'?[preflightAgent(graph,node)]:[]);
+    for(const node of agents){
       this.ctx.clis.assertEnabled(node.cli);
       if(!this.ctx.runner.available(node.cli))throw new HttpError(422,node.name+'：找不到所选 CLI，请安装后重新检测。');
       this.ctx.assertPermission(node);
       if(node.providerProfile)this.ctx.providers.load(node.providerProfile,node.cli);
     }
-    for(const node of graph.nodes)if(node.type==='agent'&&node.workspace==='worktree'){
+    for(const node of agents)if(node.workspace==='worktree'){
       if(!base)throw new HttpError(422,'隔离工作区需要有提交的 Git 仓库。');
       this.ctx.worktrees.assertPersistentAvailable({id,workflow_id:workflowId},node);
       if(node.sessionPolicy==='persistent'&&await this.ctx.worktrees.dirtyPersistent({id,workflow_id:workflowId},node))throw new HttpError(409,'持久隔离工作区有未提交改动：'+node.name);
     }
-    if(graph.nodes.some(node=>node.type==='agent'&&this.ctx.writesShared(node))&&
+    if(agents.some(node=>this.ctx.writesShared(node))&&
       (this.ctx.sharedBusy()||this.ctx.store.runningIds().some(runId=>
         this.ctx.runGraph(this.ctx.store.run(runId)).nodes.some(node=>node.type==='agent'&&this.ctx.writesShared(node)))))
       startWarning='已有运行可能写入共享工作区。共享写入会排队，可改用隔离工作区并行运行。';
@@ -51,7 +53,7 @@ export class RunLifecycle {
     if(latest!==version.version_id||expectedVersion!==undefined&&latest!==expectedVersion)
       throw new HttpError(409,'画布已更新，请重新运行。');
     this.ctx.planning.assertRunPolicy(version.version_id,graph,Boolean(base));
-    for(const node of graph.nodes)if(node.type==='agent'){
+    for(const node of agents){
       this.ctx.clis.assertEnabled(node.cli);
       if(node.workspace==='worktree')this.ctx.worktrees.assertPersistentAvailable({id,workflow_id:workflowId},node);
     }
@@ -157,7 +159,7 @@ export class RunLifecycle {
       if(issues.length)throw new HttpError(422,issues.map(issue=>issue.message).join('\n'));
       const releaseIssues=teamReleaseIssues(graph,Boolean(row.base_sha));
       if(releaseIssues.length)throw new HttpError(422,releaseIssues.map(issue=>issue.summary).join('\n'));
-      for(const node of graph.nodes)if(node.type==='agent')this.ctx.assertPermission(node);
+      for(const node of graph.nodes)if(node.type==='agent')this.ctx.assertPermission(preflightAgent(graph,node));
       const allDispatches = this.ctx.store.dispatches(id);
       const blocked = allDispatches.find(dispatch => dispatch.cleanup_error && (!retryId || dispatch.id === retryId));
       if (blocked) throw new HttpError(409, blocked.cleanup_error!);
@@ -175,7 +177,7 @@ export class RunLifecycle {
       this.ctx.store.db.prepare("UPDATE runs SET manual_replay=0 WHERE id=?").run(id);
       const state=this.ctx.store.restoreHumanWait(id,resume(this.ctx.store.state(row)));
       const waiting=new Set(allDispatches.filter(dispatch=>dispatch.turn_kind==='workflow'&&dispatch.status==='waiting'&&
-        (dispatch.wait_reason==='delegation'||dispatch.wait_reason==='meeting')).map(dispatch=>dispatch.token_id));
+        (dispatch.wait_reason==='delegation'||dispatch.wait_reason==='meeting'||dispatch.wait_reason==='ask')).map(dispatch=>dispatch.token_id));
       for(const token of state.queue)if(waiting.has(token.uid)&&!state.running.includes(token.uid))state.running.push(token.uid);
       this.ctx.store.writeRun(id,state,'running');
     });

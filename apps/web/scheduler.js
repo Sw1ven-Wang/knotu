@@ -68,6 +68,7 @@ function applyRun(run,show=false){
  if(run.workflowId!==graph.uid||currentRun?.id===run.id&&currentRun.revision>run.revision)return;
  const changed=JSON.stringify(currentRun?.conflict)!==JSON.stringify(run.conflict)||JSON.stringify(currentRun?.release)!==JSON.stringify(run.release)||
   JSON.stringify(currentRun?.waitReasons)!==JSON.stringify(run.waitReasons)||
+  JSON.stringify(currentRun?.consultations)!==JSON.stringify(run.consultations)||
   JSON.stringify(currentRun?.interactions)!==JSON.stringify(run.interactions)||
   JSON.stringify(currentRun?.meetings)!==JSON.stringify(run.meetings)||JSON.stringify(currentRun?.files)!==JSON.stringify(run.files)||
   currentRun?.teamMerge!==run.teamMerge||currentRun?.rejectedReview!==run.rejectedReview||

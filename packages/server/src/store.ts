@@ -15,7 +15,7 @@ export type DispatchRow = {
   process_json: string | null; process_clean: number; cleanup_error: string | null;
   team_id?: string | null; team_mail_id?: string | null;
   side_effects?:number;
-  wait_reason?:'delegation'|'meeting'|'human'|null;
+  wait_reason?:'delegation'|'meeting'|'human'|'ask'|null;
   status: 'running' | 'waiting' | 'interrupted' | 'retrying' | 'retried' | 'cancelled' | 'done' | 'failed';
 };
 type WorkflowRow = { id: string; name: string; pinned: number; version_id: string; graph_json: string };
@@ -74,7 +74,7 @@ export class Store {
     try {
       this.db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
       const version = Number(this.db.prepare('PRAGMA user_version').get()?.user_version);
-      if (version > 28) throw Error('此工作区数据库需要更新版本的 Weave。');
+      if (version > 29) throw Error('此工作区数据库需要更新版本的 Weave。');
       if (version === 0) this.db.exec('PRAGMA auto_vacuum=INCREMENTAL');
       if (version === 0) this.transaction(() => this.db.exec(
         'CREATE TABLE workflows (id TEXT PRIMARY KEY, name TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);' +
@@ -315,6 +315,11 @@ export class Store {
         CREATE INDEX human_requests_dispatch ON human_requests(dispatch_id,sequence);
         PRAGMA user_version=28;
       `));
+      if(version<29)this.transaction(()=>this.db.exec(`
+        ALTER TABLE delegations ADD COLUMN mode TEXT NOT NULL DEFAULT 'delegate' CHECK(mode IN ('delegate','ask'));
+        ALTER TABLE agent_sessions ADD COLUMN purpose TEXT NOT NULL DEFAULT 'workflow' CHECK(purpose IN ('workflow','consultation'));
+        PRAGMA user_version=29;
+      `));
     } catch (error) { this.db.close(); throw error; }
   }
   transaction<T>(fn: () => T): T {
@@ -501,7 +506,7 @@ export class Store {
       const quotaPaused="run_id IN (SELECT id FROM runs WHERE status='paused' AND reason LIKE '额度等待 · %')";
       this.db.prepare(`UPDATE dispatches SET status='interrupted',ended_at=?
         WHERE status IN ('running','waiting','retrying') AND NOT (status='waiting' AND (
-          (${quotaPaused} AND coalesce(wait_reason,'') IN ('delegation','meeting')) OR
+          (${quotaPaused} AND coalesce(wait_reason,'') IN ('delegation','meeting','ask')) OR
           (wait_reason IS 'human' AND process_clean=1 AND cleanup_error IS NULL)
         ))`).run(now);
       this.db.exec(`UPDATE delegations SET status='cancelled',team_reserved=0 WHERE team_id IS NULL AND status IN ('queued','running') AND NOT (${quotaPaused});

@@ -10,7 +10,7 @@ import { savedMember } from './supervisor.js';
 type Policy = NonNullable<AgentNode['sessionPolicy']>;
 export type SessionRow = {
   id: string; node_key: string; workflow_id: string; cli: Cli; cli_session_id: string | null;
-  policy: Policy; status: string; run_id: string; provider_scope: string | null; cwd?:string|null;
+  policy: Policy; purpose?:'workflow'|'consultation'; status: string; run_id: string; provider_scope: string | null; cwd?:string|null;
 };
 const sessionIdPattern = /^[A-Za-z0-9_-]{8,128}$/;
 
@@ -37,26 +37,26 @@ export class Sessions {
     const policy = node.sessionPolicy ?? 'fresh';
     if (policy === 'fresh') return;
     return (policy === 'run'
-      ? this.store.db.prepare("SELECT * FROM agent_sessions WHERE workflow_id=? AND node_key=? AND cli=? AND policy='run' AND run_id=? AND provider_scope=?")
+      ? this.store.db.prepare("SELECT * FROM agent_sessions WHERE workflow_id=? AND node_key=? AND cli=? AND purpose='workflow' AND policy='run' AND run_id=? AND provider_scope=?")
         .get(row.workflow_id, node.id, node.cli, row.id, this.scope(node))
-      : this.store.db.prepare("SELECT * FROM agent_sessions WHERE workflow_id=? AND node_key=? AND cli=? AND policy='persistent' AND provider_scope=?")
+      : this.store.db.prepare("SELECT * FROM agent_sessions WHERE workflow_id=? AND node_key=? AND cli=? AND purpose='workflow' AND policy='persistent' AND provider_scope=?")
         .get(row.workflow_id, node.id, node.cli,this.scope(node))) as SessionRow | undefined;
   }
   messageSession(row:RunRow,node:AgentNode):SessionRow|undefined {
-    return this.store.db.prepare("SELECT * FROM agent_sessions WHERE run_id=? AND node_key=? AND cli=? AND provider_scope=? AND cli_session_id IS NOT NULL ORDER BY rowid DESC LIMIT 1")
+    return this.store.db.prepare("SELECT * FROM agent_sessions WHERE run_id=? AND node_key=? AND cli=? AND purpose='workflow' AND provider_scope=? AND cli_session_id IS NOT NULL ORDER BY rowid DESC LIMIT 1")
       .get(row.id,node.id,node.cli,this.scope(node)) as SessionRow|undefined;
   }
-  reserve(row: RunRow, node: AgentNode): SessionRow {
-    const previous = this.select(row, node);
+  reserve(row: RunRow, node: AgentNode, purpose:NonNullable<SessionRow['purpose']>='workflow'): SessionRow {
+    const previous = purpose==='workflow'?this.select(row,node):undefined;
     if (previous) {
       if (this.busy(previous.id)) throw new HttpError(409, '此会话正在执行。');
       this.store.db.prepare("UPDATE agent_sessions SET run_id=?,status='busy' WHERE id=?").run(row.id, previous.id);
       return { ...previous, run_id: row.id, status: 'busy' };
     }
     const session: SessionRow = { id: randomUUID(), node_key: node.id, workflow_id: row.workflow_id,
-      cli: node.cli, cli_session_id: null, policy: node.sessionPolicy ?? 'fresh', status: 'busy', run_id: row.id, provider_scope:this.scope(node) };
-    this.store.db.prepare("INSERT INTO agent_sessions (id,node_key,workflow_id,cli,policy,status,run_id,provider_scope) VALUES (?,?,?,?,?,'busy',?,?)")
-      .run(session.id, session.node_key, session.workflow_id, session.cli, session.policy, session.run_id,session.provider_scope);
+      cli: node.cli, cli_session_id: null, policy:purpose==='consultation'?'fresh':node.sessionPolicy??'fresh',purpose,status: 'busy', run_id: row.id, provider_scope:this.scope(node) };
+    this.store.db.prepare("INSERT INTO agent_sessions (id,node_key,workflow_id,cli,policy,status,run_id,provider_scope,purpose) VALUES (?,?,?,?,?,'busy',?,?,?)")
+      .run(session.id, session.node_key, session.workflow_id, session.cli, session.policy, session.run_id,session.provider_scope,purpose);
     return session;
   }
   busy(id: string): boolean {
@@ -78,7 +78,7 @@ export class Sessions {
     return Number(this.store.db.prepare('SELECT coalesce(MAX(seq),0) AS seq FROM events WHERE dispatch_id=?').get(id)?.seq);
   }
   terminal(session: SessionRow) {
-    if(savedMember(this.store,session.run_id,session.node_key))return null;
+    if(session.purpose==='consultation'||savedMember(this.store,session.run_id,session.node_key))return null;
     return terminalCommand(session.cwd??this.workspace,session.cli,session.cli_session_id);
   }
   node(session:SessionRow){
@@ -86,6 +86,7 @@ export class Sessions {
       savedMember(this.store,session.run_id,session.node_key);
   }
   canTakeOver(session: SessionRow): boolean {
+    if(session.purpose==='consultation')return false;
     const run=this.store.run(session.run_id);
     const node=this.node(session);
     if(session.cwd&&!existsSync(session.cwd))return false;

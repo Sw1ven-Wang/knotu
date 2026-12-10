@@ -13,8 +13,11 @@ export class RunView {
   >) {}
 
   private runNodeProgress(row: RunRow, dispatches = this.ctx.store.dispatches(row.id), interactions = this.ctx.humanRequests.view(row.id)) {
+    const consultationDispatches=new Set(this.ctx.store.db.prepare("SELECT child_dispatch_id FROM delegations WHERE run_id=? AND mode='ask'")
+      .all(row.id).map(item=>item.child_dispatch_id));
     const latest = new Map<string,DispatchRow>();
-    for (const dispatch of dispatches) if(dispatch.turn_kind!=='takeover')latest.set(dispatch.node_key,dispatch);
+    for (const dispatch of dispatches) if(dispatch.turn_kind!=='takeover'&&!consultationDispatches.has(dispatch.id))
+      latest.set(dispatch.node_key,dispatch);
     const recorded=this.ctx.store.db.prepare('SELECT last_summary,last_summary_seq FROM dispatches WHERE id=?');
     const eventFor = this.ctx.store.db.prepare(`SELECT seq,payload_json FROM events WHERE dispatch_id=?
       AND kind IN ('message','tool_call','command','error') ORDER BY seq DESC LIMIT 1`);
@@ -85,6 +88,13 @@ export class RunView {
       outputs: state.outputs, missing: summarize(graph,state).missing,
       active: dispatches.filter(dispatch => dispatch.status === 'running' && dispatch.turn_kind !== 'takeover').map(dispatch => dispatch.node_key),
       waiting:Object.keys(waitReasons),interactions,waitReasons,
+      consultations:this.ctx.store.db.prepare(`SELECT a.id,a.from_node,a.to_node,a.status,a.child_dispatch_id,d.session_id,
+        json_extract(a.task_json,'$.question') AS question,a.result_json FROM delegations a
+        LEFT JOIN dispatches d ON d.id=a.child_dispatch_id WHERE a.run_id=? AND a.mode='ask'
+        ORDER BY a.rowid DESC LIMIT 100`).all(id).map(item=>({
+          id:item.id,from:item.from_node,to:item.to_node,status:item.status,dispatchId:item.child_dispatch_id,
+          sessionId:item.session_id,question:item.question,result:item.result_json?JSON.parse(String(item.result_json)):null,
+        })),
       discussions:this.ctx.store.db.prepare('SELECT id,node_key,status,transcript_json,summary FROM discussions WHERE run_id=? ORDER BY rowid').all(id)
         .map(item=>({id:item.id,nodeId:item.node_key,status:item.status,state:JSON.parse(String(item.transcript_json)) as DiscussionState})),
       interrupted: dispatches.filter(dispatch => dispatch.status === 'interrupted' && (dispatch.turn_kind === 'workflow'||dispatch.turn_kind==='discussion'&&!dispatch.team_id)), records: this.ctx.store.logs(id) };

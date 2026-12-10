@@ -1,3 +1,4 @@
+import { consultationNode } from '../consultation.js';
 import type { Delegation, Mail } from '../agent-channels.js';
 import { TurnFailure } from '../turn-failure.js';
 import { randomUUID } from 'node:crypto';
@@ -14,7 +15,7 @@ export class Channels {
     | 'store' | 'supervisors' | 'turn'
   >) {}
 
-  pauseAuxQuota(dispatch:DispatchRow,failure:TurnFailure){
+  pauseAuxQuota(dispatch:DispatchRow,failure:TurnFailure,keepConsultingParent=false){
     if(this.ctx.closed||this.ctx.store.dispatch(dispatch.id)?.status!=='running')return;
     const row=this.ctx.store.run(dispatch.run_id);
     const safe=this.ctx.store.dispatch(dispatch.id)?.process_clean===1&&
@@ -25,7 +26,9 @@ export class Channels {
     }
     const reason='额度等待 · '+failure.message+(failure.afterSideEffects?' 本回合已有副作用，请检查后手动继续。':'');
     this.ctx.store.transaction(()=>{
-      this.ctx.store.db.prepare("UPDATE dispatches SET status='failed',ended_at=? WHERE id=?").run(this.ctx.store.timestamp(),dispatch.id);
+      if(keepConsultingParent)
+        this.ctx.store.db.prepare("UPDATE dispatches SET status='waiting',wait_reason='ask' WHERE id=?").run(dispatch.id);
+      else this.ctx.store.db.prepare("UPDATE dispatches SET status='failed',ended_at=? WHERE id=?").run(this.ctx.store.timestamp(),dispatch.id);
       if(dispatch.turn_kind==='delegate')
         this.ctx.store.db.prepare("UPDATE delegations SET status='queued' WHERE child_dispatch_id=? AND status='running'").run(dispatch.id);
       this.ctx.sessions.idle(dispatch.session_id);
@@ -33,7 +36,7 @@ export class Channels {
       this.ctx.store.log(row.id,[{title:'额度暂停',nodeId:dispatch.node_key,output:reason}]);
     });
     this.ctx.quota.failure(row.id,failure,true);
-    this.ctx.dispatchEvent(dispatch,'failed');
+    this.ctx.dispatchEvent(dispatch,keepConsultingParent?'waiting':'failed');
     this.ctx.changed(row.id);
   }
 
@@ -54,8 +57,14 @@ export class Channels {
     return graph.nodes.find(node=>node.id===nodeId)??this.ctx.supervisors.resolveMember(runId,nodeId,teamId);
   }
 
+  channelWaitReason(dispatch:DispatchRow){
+    if(this.ctx.channels.pendingAsk(dispatch.id))return 'ask';
+    if(this.ctx.channels.pending(dispatch.id))return 'delegation';
+    if(this.ctx.supervisors.isOwner(dispatch)&&this.ctx.meetings.pending(dispatch.team_id))return 'meeting';
+  }
+
   waitingForTeam(dispatch:DispatchRow){
-    return this.ctx.channels.pending(dispatch.id)||this.ctx.supervisors.isOwner(dispatch)&&Boolean(this.ctx.meetings.pending(dispatch.team_id));
+    return Boolean(this.channelWaitReason(dispatch));
   }
 
   advanceChannels(row:RunRow,graph:Graph,state:RunState):boolean {
@@ -77,7 +86,7 @@ export class Channels {
       return true;
     }
     const dispatches=all.filter(dispatch=>
-      dispatch.status==='waiting'&&(dispatch.wait_reason==='delegation'||dispatch.wait_reason==='meeting'));
+      dispatch.status==='waiting'&&(dispatch.wait_reason==='delegation'||dispatch.wait_reason==='meeting'||dispatch.wait_reason==='ask'));
     for(const dispatch of dispatches){
       if(dispatch.status==='waiting'&&!this.ctx.active.has(dispatch.id)&&this.ctx.discussionFlow.advanceTeamMeeting(row,dispatch))return true;
     }
@@ -92,7 +101,7 @@ export class Channels {
       this.ctx.turn.launchDispatch(dispatch,node,request,true);
       return true;
     }
-    const queued=this.ctx.store.db.prepare("SELECT g.* FROM delegations g JOIN dispatches d ON d.id=g.parent_dispatch_id WHERE g.run_id=? AND g.status='queued' AND d.status='waiting' AND d.wait_reason IN ('delegation','meeting') ORDER BY g.rowid")
+    const queued=this.ctx.store.db.prepare("SELECT g.* FROM delegations g JOIN dispatches d ON d.id=g.parent_dispatch_id WHERE g.run_id=? AND g.status='queued' AND d.status='waiting' AND d.wait_reason IN ('delegation','meeting','ask') ORDER BY g.rowid")
       .all(row.id) as Delegation[];
     for(const assignment of queued){
       if(this.ctx.supervisors.expired(assignment.team_id)){
@@ -105,8 +114,9 @@ export class Channels {
         this.ctx.changed(row.id);
         return true;
       }
-      const node=this.channelNode(graph,row.id,assignment.to_node,assignment.team_id);
-      if(assignment.team_id&&(!node||node.type!=='agent'||!this.ctx.clis.enabled.includes(node.cli)||!this.ctx.runner.available(node.cli))){
+      const target=this.channelNode(graph,row.id,assignment.to_node,assignment.team_id);
+      const node=assignment.mode==='ask'&&target?.type==='agent'?consultationNode(target):target;
+      if((assignment.mode==='ask'||assignment.team_id)&&(!node||node.type!=='agent'||!this.ctx.clis.enabled.includes(node.cli)||!this.ctx.runner.available(node.cli))){
         this.ctx.channels.rejectQueued(row.id,assignment,'团队目标不可用、CLI 已停用或未安装。');
         this.ctx.changed(row.id);
         return true;
@@ -157,12 +167,13 @@ export class Channels {
   private delegateRequest(dispatch:DispatchRow):AgentRequest {
     const assignment=this.ctx.channels.assignment(dispatch.id);
     if(!assignment)throw Error('找不到委托任务。');
+    if(assignment.mode==='ask')return {inputs:{},round:1};
     return {inputs:(JSON.parse(assignment.task_json) as {inputs:Data}).inputs,round:1};
   }
 
   private reserveAux(row:RunRow,node:AgentNode,kind:'delegate'|'message',assignment?:Delegation,sessionId?:string,mail?:Mail){
     const dispatch=this.ctx.store.transaction(()=>{
-      const id=randomUUID(), token=assignment?.team_id?assignment.id:randomUUID(), session=sessionId??this.ctx.sessions.reserve(row,node).id;
+      const id=randomUUID(), token=assignment?.team_id?assignment.id:randomUUID(), session=sessionId??this.ctx.sessions.reserve(row,node,assignment?.mode==='ask'?'consultation':'workflow').id;
       const attempt=Number(this.ctx.store.db.prepare('SELECT coalesce(max(attempt),0) AS n FROM dispatches WHERE run_id=? AND token_id=?').get(row.id,token)!.n)+1;
       this.ctx.store.db.prepare("INSERT INTO dispatches(id,run_id,token_id,node_key,attempt,status,started_at,session_id,turn_kind,team_id,team_mail_id) VALUES(?,?,?,?,?,'running',?,?,?,?,?)")
         .run(id,row.id,token,node.id,attempt,this.ctx.store.timestamp(),session,kind,assignment?.team_id??mail?.team_id??null,mail?.id??null);
@@ -171,7 +182,7 @@ export class Channels {
     });
     this.ctx.lastLaunch='work';
     this.ctx.dispatchEvent(dispatch,'running');
-    if(dispatch.team_id)this.ctx.changed(row.id);
+    if(dispatch.team_id||assignment?.mode==='ask')this.ctx.changed(row.id);
     this.ctx.turn.launchDispatch(dispatch,node,assignment?this.delegateRequest(dispatch):{inputs:{},round:1});
   }
 }

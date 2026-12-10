@@ -25,7 +25,7 @@ export function validateGraph(graph: Graph, { connected = true }: { connected?: 
       byId.get(channel.from)?.type !== 'agent' || byId.get(channel.to)?.type !== 'agent' ||
       !Number.isSafeInteger(channel.maxCalls) || channel.maxCalls < 1 || !Array.isArray(channel.kinds) ||
       !channel.kinds.length || new Set(channel.kinds).size !== channel.kinds.length ||
-      channel.kinds.some(kind => (kind !== 'delegate' && kind !== 'message') ||
+      channel.kinds.some(kind => (kind !== 'delegate' && kind !== 'message' && kind!=='ask') ||
         channelKinds.has(JSON.stringify([channel.from,channel.to,kind])))) {
       issues.push({code:'channel',message:'通道需要唯一 ID、不同的 Agent 端点、有效类型和正整数调用上限。'});
     }
@@ -33,12 +33,12 @@ export function validateGraph(graph: Graph, { connected = true }: { connected?: 
     for (const kind of Array.isArray(channel.kinds)?channel.kinds:[]) channelKinds.add(JSON.stringify([channel.from,channel.to,kind]));
   }
   for(const node of graph.nodes){
-    if(node.type!=='agent'||!node.reviewTests)continue;
+    if(node.type!=='agent'||!node.reviewTests||consultationOnly(graph,node.id))continue;
     const fields=schema(node);
     if(node.permission!=='read-only'||node.team||node.delivery==='stream'||node.sessionPolicy&&node.sessionPolicy!=='fresh'||
       !fields.some(field=>field.name==='approved'&&field.type==='boolean')||
       fields.some(field=>!(field.name==='approved'&&field.type==='boolean'||field.name==='feedback'&&field.type==='string'))||
-      channels.some(channel=>channel.to===node.id||channel.from===node.id)||
+      channels.some(channel=>channel.from===node.id||channel.to===node.id&&(!Array.isArray(channel.kinds)||channel.kinds.some(kind=>kind!=='ask')))||
       graph.nodes.some(other=>other.type==='discussion'&&(other.participants.includes(node.id)||other.moderator===node.id))||
       connected&&!(node.inputs??[]).some(input=>input.type==='artifact'))
       issues.push({code:'review-tests',nodeId:node.id,message:node.name+'：可运行测试的审核须使用独立会话，接收 Git 产物，并且只提交 approved 和可选的 feedback。'});
@@ -168,14 +168,19 @@ export function validateGraph(graph: Graph, { connected = true }: { connected?: 
   for(const node of graph.nodes)if(node.type==='discussion'&&reachable.has(node.id)){
     for(const id of [...(node.participants??[]),node.moderator])if(id)channelReachable.add(id);
   }
+  const consulted=new Set<string>();
   const queue = [...channelReachable];
   for (const id of queue) for (const channel of channels) {
     if(channel.from!==id||channelReachable.has(channel.to)) continue;
+    if(Array.isArray(channel.kinds)&&channel.kinds.length&&channel.kinds.every(kind=>kind==='ask')){
+      consulted.add(channel.to);
+      continue;
+    }
     channelReachable.add(channel.to);
     queue.push(channel.to);
   }
   for (const node of graph.nodes) {
-    const channelOnly=node.type==='agent'&&!reachable.has(node.id)&&channelReachable.has(node.id)&&
+    const channelOnly=node.type==='agent'&&!reachable.has(node.id)&&(channelReachable.has(node.id)||consulted.has(node.id))&&
       !graph.edges.some(edge=>edge.from===node.id||edge.to===node.id);
     if(channelOnly)continue;
     if (!reachable.has(node.id)) issues.push({ code: 'unreachable', nodeId: node.id, message: '「' + node.name + '」尚未接入流程' });
@@ -183,6 +188,13 @@ export function validateGraph(graph: Graph, { connected = true }: { connected?: 
       message: '「' + node.name + '」还没有通往交付节点的路径，请连接下一步' });
   }
   return issues;
+}
+
+export function consultationOnly(graph:Graph,id:string){
+  const inbound=graph.channels?.filter(channel=>channel.to===id)??[];
+  return inbound.length>0&&inbound.every(channel=>Array.isArray(channel.kinds)&&channel.kinds.length&&channel.kinds.every(kind=>kind==='ask'))&&
+    !graph.edges.some(edge=>edge.from===id||edge.to===id)&&
+    !graph.nodes.some(node=>node.type==='discussion'&&(node.moderator===id||node.participants.includes(id)));
 }
 
 export function gitDeliveryProducers(graph:Graph):Set<string>{

@@ -47,7 +47,7 @@ const change=object({},{
   reset:boolean,name:string,goal:string,limit:integer,dispatch:enumeration('pipeline','serial'),nodes:array(node),
   edges:array(object(endpoint,{when:condition,first:condition,rework:condition,bindings:array(object(binding)),fieldMap,clearBindings:boolean,clearFieldMap:boolean,clearInputMap:boolean})),
   removeNodes:array(string),removeEdges:array(object(endpoint)),removeChannels:array(string),
-  channels:array(object({id:string,...endpoint,kinds:array(enumeration('delegate','message')),maxCalls:integer})),
+  channels:array(object({id:string,...endpoint,kinds:array(enumeration('delegate','message','ask')),maxCalls:integer})),
 });
 const restatement=object({
   goal:string,deliverable:string,acceptance:string,scope:enumeration('read-only','worktree','result-branch','current-branch'),

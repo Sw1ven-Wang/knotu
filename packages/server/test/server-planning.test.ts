@@ -445,3 +445,15 @@ test('preserves the opt-in for a static read-only question through both planning
   expect((await api(workflow)).graph.nodes.find((node:{id:string})=>node.id==='worker')).toMatchObject({allowAskUser:true});
   expect(confirmed.versionId).toBeTruthy();
 },12000);
+
+test('round-trips an ask-only target and its independent consultation grant through planning',async()=>{
+  const {workflow,url,session}=await begin();
+  const stated=await say(url,session,'consultation-intent','安排只读审查与独立咨询');
+  await accept(url,stated,'consultation-outline');
+  const draft=await finished(url,'consultation-outline');
+  expect(draft.draft?.channels).toEqual([{id:'consult',from:'worker',to:'consultant',kinds:['ask'],maxCalls:2}]);
+  await api(url+'/confirm-structure','POST',structure(draft));
+  const graph=(await api(workflow)).graph;
+  expect(graph.channels).toEqual(draft.draft?.channels);
+  expect(graph.edges.some((edge:{to:string})=>edge.to==='consultant')).toBe(false);
+},12000);

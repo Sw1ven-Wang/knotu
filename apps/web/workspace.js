@@ -161,7 +161,7 @@ function renderRunner(){
     if($('#showRunnerTask'))$('#showRunnerTask').onclick=()=>{sideTab='task';renderRunner()};
   }
   if(currentRun&&(sideTab==='result'||currentRun.interactions?.some(request=>request.status==='open')))
-    body.prepend(...questionCards(currentRun),...approvalCards(currentRun));
+    body.prepend(...questionCards(currentRun),...approvalCards(currentRun),...consultationCards(currentRun));
   if(currentRun?.conflict)renderArtifactConflict(body,currentRun);
   if(sideTab==='result'&&currentRun?.release)renderPublishedArtifact(body,currentRun);
   if(sideTab==='result'&&currentRun){

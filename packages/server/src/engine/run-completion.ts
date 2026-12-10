@@ -8,7 +8,7 @@ import { message } from './runtime.js';
 
 export class RunCompletion {
   constructor(private readonly ctx: Pick<EngineRuntime,
-    | 'active' | 'artifactFlow' | 'artifacts' | 'changed' | 'channelFlow' | 'closed' | 'dispatchEvent'
+    | 'active' | 'channels' | 'artifactFlow' | 'artifacts' | 'changed' | 'channelFlow' | 'closed' | 'dispatchEvent'
     | 'humanRequests' | 'maintenance' | 'quota' | 'recovery' | 'runGraph' | 'runView' | 'schedule' | 'sessions' | 'store'
     | 'supervisors'
   >) {}
@@ -67,6 +67,7 @@ export class RunCompletion {
               this.ctx.store.db.prepare("UPDATE team_meetings SET consumed=1 WHERE team_id=? AND status NOT IN ('queued','running')").run(dispatch.team_id!);
             }
             this.ctx.humanRequests.consumeAnswer(dispatch.id);
+            this.ctx.channels.consumeAsks(dispatch.id);
           }
           status = 'done';
         }

@@ -113,7 +113,7 @@ test('migrates a v26 frozen graph and retains the old dispatch without guessing 
   const db=join(directory,'v26.sqlite');
   const legacy=new Store(db);
   const wf=legacy.saveWorkflow(graph('旧画布',[start,end],[link('start','end')]),'old',true);
-  legacy.db.exec('DROP TABLE human_requests; ALTER TABLE dispatches DROP COLUMN wait_reason; PRAGMA user_version=26;');
+  legacy.db.exec('DROP TABLE human_requests; ALTER TABLE dispatches DROP COLUMN wait_reason; ALTER TABLE delegations DROP COLUMN mode; ALTER TABLE agent_sessions DROP COLUMN purpose; PRAGMA user_version=26;');
   legacy.db.prepare("INSERT INTO runs(id,workflow_id,workflow_version_id,status,state_json,started_at) VALUES ('legacy',?,?,'paused','{}','before')")
     .run(wf.id,wf.versionId);
   legacy.db.exec(`INSERT INTO dispatches(id,run_id,token_id,node_key,attempt,status,started_at) VALUES
@@ -124,7 +124,7 @@ test('migrates a v26 frozen graph and retains the old dispatch without guessing 
   legacy.db.close();
   const upgraded=new Store(db);
   try{
-    expect(upgraded.db.prepare('PRAGMA user_version').get()?.user_version).toBe(28);
+    expect(upgraded.db.prepare('PRAGMA user_version').get()?.user_version).toBe(29);
     expect(upgraded.version(wf.versionId).nodes).toEqual([start,end]);
     expect(upgraded.db.prepare('PRAGMA table_info(dispatches)').all()).toContainEqual(expect.objectContaining({name:'wait_reason'}));
     expect(upgraded.dispatch('legacy-dispatch')).toMatchObject({status:'waiting',wait_reason:null});

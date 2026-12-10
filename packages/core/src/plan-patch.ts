@@ -382,7 +382,7 @@ export function compilePlan(base: Graph, change: unknown, env: CompilePlanEnv): 
     const old = next.channels.find(channel => channel.id === channelId), values = { ...old, ...patch };
     const channel: Channel = {
       id: channelId, from: id(values.from), to: id(values.to),
-      kinds: list(values.kinds,'通道类型',2).map(kind => choice(kind,['delegate','message'],'通道类型')),
+      kinds: list(values.kinds,'通道类型',3).map(kind => choice(kind,['delegate','message','ask'],'通道类型')),
       maxCalls: count(values.maxCalls,'通道调用上限'),
     };
     if (old) Object.assign(old,channel);

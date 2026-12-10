@@ -40,6 +40,8 @@ export function openTurnTools(ctx:ToolServices,options:{
       const error=discussionIssue(discussion,clean,teamDiscussion);
       observeDiscussion(error,clean as Data);
       result=error?{error}:{message:'已接收，请结束回合。'};
+    }else if(name==='weave_answer'){
+      result=ctx.channels.answer(dispatch,clean);
     }else if(name==='weave_ask_user'){
       result=ctx.humanRequests.openQuestion(dispatch,node,clean);
       if(!result.error)ctx.changed(dispatch.run_id);
@@ -61,8 +63,9 @@ export function openTurnTools(ctx:ToolServices,options:{
       result=ctx.supervisors.dismiss(dispatch,clean);
       if(!result.error)ctx.changed(dispatch.run_id);
     }
-    else if(name==='weave_delegate'||name==='weave_send'){
-      result=ctx.store.transaction(()=>ctx.channels.add(graph!,dispatch,name==='weave_delegate'?'delegate':'message',clean,hop));
+    else if(name==='weave_delegate'||name==='weave_send'||name==='weave_ask'){
+      result=ctx.store.transaction(()=>ctx.channels.add(graph!,dispatch,name==='weave_ask'?'ask':name==='weave_delegate'?'delegate':'message',clean,hop));
+      if(name==='weave_ask'&&!result.error)ctx.changed(dispatch.run_id);
       ctx.schedule();
     }else if(name==='weave_reply'&&clean.delegation_id!==delegationId)result={error:'委托 ID 与当前任务不匹配。'};
     else {
@@ -73,7 +76,7 @@ export function openTurnTools(ctx:ToolServices,options:{
       result=issue?{error:issue}:submit(ctx.store,dispatch,node,body,submission);
     }
     // Rejected operations and submission validation can still receive reminders.
-    if(!discussion&&!result.error&&['weave_spawn','weave_convene','weave_dismiss','weave_delegate','weave_send'].includes(name))
+    if(!discussion&&!result.error&&['weave_spawn','weave_convene','weave_dismiss','weave_delegate','weave_send','weave_ask'].includes(name))
       markSideEffects(true);
     emit(ctx.sessions.sequence(dispatch.id)+1,{kind:'tool_result',id:name,output:result});
     return result;

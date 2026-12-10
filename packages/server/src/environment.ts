@@ -1,3 +1,4 @@
+import { preflightAgent } from './consultation.js';
 import { adapters } from './adapters/index.js';
 import { staticIsolationWarning, probeBwrap } from './member-isolation.js';
 import { invalidateSchemaSupport } from './runner.js';
@@ -329,8 +330,9 @@ export class Environment {
     const add=(check:Check|undefined,nodeId:string,label:string)=>{
       if(check&&['warn','fail'].includes(check.status))issues.push({...check,id:nodeId+'.'+check.id,nodeId,label:label+' · '+check.label});
     };
-    for(const node of resolved.nodes){
-      if(node.type!=='agent')continue;
+    for(const configured of resolved.nodes){
+      if(configured.type!=='agent')continue;
+      const node=preflightAgent(resolved,configured);
       const push=(id:string,label:string,answer:Answer)=>issues.push({id:node.id+'.'+id,label:node.name+' · '+label,nodeId:node.id,...answer,durationMs:0});
       if(!cliIds.includes(node.cli)){push('cli','执行工具',fail('请为这个节点选择 CLI。'));continue;}
       if(!enabled.includes(node.cli)){push(node.cli+'.disabled','执行工具',fail('该节点使用的 CLI 已停用。'));continue;}

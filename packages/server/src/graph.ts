@@ -122,7 +122,7 @@ export function graphFrom(raw: unknown): Graph {
     for(const item of graph.channels){
       const channel=asObject(item);
       requireShape(id(channel.id)&&id(channel.from)&&id(channel.to)&&Array.isArray(channel.kinds)&&
-        channel.kinds.every(kind=>kind==='delegate'||kind==='message')&&count(channel.maxCalls),'通道格式无效。');
+        channel.kinds.every(kind=>kind==='delegate'||kind==='message'||kind==='ask')&&count(channel.maxCalls),'通道格式无效。');
     }
   }
   const result = graph as unknown as Graph;

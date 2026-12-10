@@ -33,7 +33,7 @@ export type DiscussionNode = NodeBase & {
 };
 export type ApprovalNode = NodeBase & {type:'approval'; inputs?:Input[]};
 export type Node = AgentNode | ControlNode | DiscussionNode | ApprovalNode;
-export type Channel = { id: string; from: string; to: string; kinds: ('delegate' | 'message')[]; maxCalls: number };
+export type Channel = { id: string; from: string; to: string; kinds: ('delegate' | 'message' | 'ask')[]; maxCalls: number };
 export type Phase = 'first' | 'rework';
 export type Condition = {
   op: 'always' | 'never' | 'equals' | 'gte' | 'lt' | 'contains' | 'round' | 'custom';

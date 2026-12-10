@@ -179,3 +179,27 @@ test('question cards use text for options and answers, share drafts across panel
     path:'/api/runs/run-a/interactions/q',method:'POST',body:{expectedRevision:0,answer:text+'补充'},
   });
 });
+
+test('renders a consultation as text and opens its selected isolated session',async()=>{
+  const untrusted='<img src=x onerror="alert(1)">';
+  const web=await loadWeb({handle:request=>{
+    if(request.path==='/api/workflows/a/sessions/worker')return [
+      {id:'regular',policy:'persistent',run_id:'run-a'},
+      {id:'consult',purpose:'consultation',policy:'fresh',run_id:'run-a',cli_session_id:'test-native',canTakeOver:false}];
+    if(request.path==='/api/sessions/consult/turns')return [{id:'child',turn_kind:'delegate',status:'done'}];
+    if(request.path==='/api/dispatches/child/events')return [];
+  }});
+  const shown={...webRun('run-a','a'),status:'running',waitReasons:{worker:'ask'},waiting:['worker'],
+    consultations:[{id:'question',from:'worker',to:'worker',question:untrusted,status:'running',sessionId:'consult'}]};
+  web.socket.receive({type:'run',run:shown});
+  expect(web.select('.consultationCard').textContent).toContain('咨询进行中');
+  web.socket.receive({type:'run',run:{...shown,revision:2,status:'done',
+    consultations:[{...shown.consultations[0],status:'done',result:{answer:untrusted}}]}});
+  const card=web.select('.consultationCard');
+  expect(card.textContent).toContain(untrusted);
+  expect(card.querySelector('img')).toBeNull();
+  button(card,'查看咨询会话').click();
+  await vi.waitFor(()=>expect(web.select('.sessionIdentity').textContent).toContain('独立只读咨询会话'));
+  expect(web.select('.sessionMenu').getAttribute('aria-label')).toBe('选择会话');
+  expect(web.evaluate("newPlannerWorkspace('agent-consultation').channels[0].kinds")).toEqual(['ask']);
+});

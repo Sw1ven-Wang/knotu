@@ -416,7 +416,7 @@ export class Engine {
       const rebound=this.supervisors.rebind(dispatch), meeting=this.meetings.pending(dispatch.team_id);
       if(rebound||meeting){
         dispatch.status='waiting';
-        dispatch.wait_reason=rebound?'delegation':'meeting';
+        dispatch.wait_reason=this.channelFlow.channelWaitReason(dispatch)??(rebound?'delegation':'meeting');
         this.store.db.prepare("UPDATE dispatches SET status='waiting',wait_reason=? WHERE id=?").run(dispatch.wait_reason,dispatch.id);
       }
       this.store.writeRun(row.id, reserved, 'running');

@@ -53,3 +53,7 @@ M6.1 在 Linux 真实验证了 Antigravity 获准的提交命令，最终结果�
 ### 向人提问
 
 静态只读工作流回合显式启用 `allowAskUser` 后，可经 MCP 或当前回合的授权命令调用 `weave_ask_user({question, options?})`。没法调用工具时，最终答复只返回 `{"weave_ask_user":{"question":"问题","options":["可选答案"]}}`。三条路径共用权限、格式和次数校验。提问成功后请结束当前回合，回答作为数据进入续接提示。已提问的回合不能再调用工作流工具。
+
+### Agent 咨询
+
+经 `ask` 通道授权后调用 `weave_ask({to,question,context?})` 并结束当前回合。工具不可用时可用最终 JSON 封套 `{"weave_ask":{"to":"节点 ID","question":"问题"}}`。咨询方在独立只读会话使用 `weave_answer({askId,answer})`，或用同一字段返回最终 JSON。服务端核对仍有效的子派发与咨询 ID，最多接受一次回答，回答回合无法使用普通输出、委托或消息工具。

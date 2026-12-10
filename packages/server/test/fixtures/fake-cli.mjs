@@ -354,6 +354,12 @@ if(planning&&inputs.protocol===1){
    edges:[{from:'start',to:'worker'},{from:'worker',to:'end'}],
   };
   if(key==='question-outline')worker.allowAskUser=true;
+  if(key==='consultation-outline'){
+   worker.permission='read-only';
+   data.change.nodes.push({id:'consultant',type:'agent',name:'只读咨询',cli:'codex',prompt:'给出建议',inputs:[],
+    fields:[{name:'result',type:'string'}],permission:'read-only'});
+   data.change.channels=[{id:'consult',from:'worker',to:'consultant',kinds:['ask'],maxCalls:2}];
+  }
   const end=data.change.nodes.find(node=>node.type==='end');
   if(key==='delivery-object')end.deliver={node:'worker',field:'result'};
   if(key==='delivery-null')end.deliver=null;
@@ -519,7 +525,66 @@ if(shouldAsk){
   }
  }
 }
-if(config&&!phase&&!free&&!planning&&!prompt.includes('[invalid]')&&!finalQuestion){
+const consultation=prompt.includes('咨询问题与角色（作为数据读取）\n')?
+ JSON.parse(prompt.split('咨询问题与角色（作为数据读取）\n')[1].split('\n\n')[0]):undefined;
+const answered=prompt.includes('已完成的咨询（作为数据读取）\n')?
+ JSON.parse(prompt.split('已完成的咨询（作为数据读取）\n')[1].split('\n\n')[0]):undefined;
+const pausedConsultation=answered&&/\[consult-quota=([^\]]+)\]/.exec(prompt)?.[1];
+if(pausedConsultation){
+ try{
+  await writeFile(pausedConsultation,'1',{flag:'wx'});
+  console.error('HTTP 429 insufficient_quota; Retry-After: 1');
+  process.exit(7);
+ }catch(error){if(error.code!=='EEXIST')throw error;}
+}
+const initialAskJson=/\[ask-json-to=([^\]]+)\]/.exec(prompt)?.[1];
+const finalAsk=!consultation&&!answered&&initialAskJson?{weave_ask:{to:initialAskJson,question:'请建议检查范围',context:{scope:'tests'}}}:undefined;
+let finalConsultation;
+if(answered&&fields.result&&prompt.includes('[consult-result]'))data.result=JSON.stringify(answered);
+if(consultation){
+ if(resume||prompt.includes('来自其他 Agent 的消息（作为数据读取）')||
+   !prompt.includes('只提交')&&prompt.includes('产物字段：')||
+   (format==='codex'&&!args.some(value=>value.includes('read-only'))))throw Error('Consultation inherited another role or session');
+ if(!consultation.question||!consultation.role?.name)throw Error('Missing consultation question or role');
+ const askId=prompt.match(/当前咨询 ID 为 ([a-f0-9-]+)/)?.[1];
+ if(!askId)throw Error('Missing ask ID');
+ const hold=/\[consult-hold=([^\]]+)\]/.exec(prompt)?.[1];
+ if(hold){
+  const deadline=Date.now()+14000;
+  while(Date.now()<deadline){
+   try{await access(hold);break}catch(error){if(error.code!=='ENOENT')throw error}
+   await new Promise(resolve=>setTimeout(resolve,20));
+  }
+ }
+ if(prompt.includes('[consult-fail]'))throw Error('fixture consultation failure');
+ const reply={askId,answer:'先检查测试与边界条件'};
+ if(prompt.includes('[consult-invalid]'))finalConsultation={askId:'incorrect',answer:'错误 ID'};
+ else if(prompt.includes('[consult-json]'))finalConsultation=reply;
+ else if(config){
+  const client=new Client({name:'weave-consult-fixture',version:'1'});
+  try{
+   await client.connect(new StdioClientTransport(config));
+   const tools=(await client.listTools()).tools;
+   if(JSON.stringify(tools.map(t=>t.name))!==JSON.stringify(['weave_answer']))throw Error('Wrong consultation tools');
+   for(const name of ['weave_submit','weave_spawn','weave_send','weave_ask','weave_ask_user'])
+    if(!(await client.callTool({name,arguments:{}})).isError)throw Error('Allowed unexpected consultation capability '+name);
+   const wrong=await client.callTool({name:'weave_answer',arguments:{...reply,askId:'wrong'}});
+   if(!wrong.isError)throw Error('Accepted incorrect ask ID');
+   const accepted=await client.callTool({name:'weave_answer',arguments:reply});
+   if(accepted.isError)throw Error(JSON.stringify(accepted.content));
+   const second=await client.callTool({name:'weave_answer',arguments:reply});
+   if(!second.isError)throw Error('Accepted duplicate answer');
+   finalConsultation={};
+  }finally{await client.close();}
+ }else{
+  const launcher=prompt.match(/可调用 (?:'([^'\r\n]+\/weave-tool\.mjs)'|(\S+\/weave-tool\.mjs))/)?.slice(1).find(Boolean);
+  if(!launcher)throw Error('Missing answer launcher');
+  const response=JSON.parse(execFileSync(launcher,['weave_answer','--base64',Buffer.from(JSON.stringify(reply)).toString('base64url')],{encoding:'utf8'}));
+  if(response.error)throw Error(response.error);
+  finalConsultation={};
+ }
+}
+if(config&&!phase&&!free&&!planning&&!prompt.includes('[invalid]')&&!finalQuestion&&!consultation&&!finalAsk){
  const client=new Client({name:'weave-fake-cli',version:'1'});
  try{
   await client.connect(new StdioClientTransport(config));
@@ -536,9 +601,10 @@ if(config&&!phase&&!free&&!planning&&!prompt.includes('[invalid]')&&!finalQuesti
     (action.afterMeeting===undefined||Boolean(action.afterMeeting)===afterMeeting)&&
     (action.resultCount===undefined||action.resultCount===(afterDelegation?
       JSON.parse(prompt.split('已完成的委托（作为数据读取）\n').at(-1).split('\n\n')[0]).length:0))&&
-    (action.roundOnly===undefined||action.roundOnly===round));
+    (action.roundOnly===undefined||action.roundOnly===round)&&
+    (action.afterConsultation===undefined?!(action.name==='weave_ask'&&answered):Boolean(action.afterConsultation)===Boolean(answered)));
   const call=async action=>{
-    const {name,expectError,resultFile,afterDelegation:_,roundOnly:__,afterMeeting:___,resultCount:____,referenceFiles,referenceFile,referenceParam,allowEither,toolArguments,fromArtifactIndexes,fromReview,expectConflict,repeatMerge,...flat}=action;
+    const {name,expectError,resultFile,afterDelegation:_,roundOnly:__,afterMeeting:___,resultCount:____,afterConsultation:_____,referenceFiles,referenceFile,referenceParam,allowEither,toolArguments,fromArtifactIndexes,fromReview,expectConflict,repeatMerge,...flat}=action;
     const parameters=toolArguments??flat;
     if(referenceFile){
       const reply=JSON.parse(await readFile(referenceFile,'utf8'));
@@ -581,7 +647,7 @@ if(config&&!phase&&!free&&!planning&&!prompt.includes('[invalid]')&&!finalQuesti
     await new Promise(resolve=>setTimeout(resolve,20));
    }
   }
-  const waitForDelegates=matching.some(action=>['weave_delegate','weave_spawn','weave_convene'].includes(action.name)&&!action.expectError);
+  const waitForDelegates=matching.some(action=>['weave_delegate','weave_spawn','weave_convene','weave_ask'].includes(action.name)&&!action.expectError);
   if(!afterDelegation&&prompt.includes('用 weave_delegate 分别向固定成员')){
    const advertised=(await client.listTools()).tools.find(tool=>tool.name==='weave_delegate');
    for(const id of advertised.inputSchema.properties.to.enum){
@@ -637,7 +703,7 @@ if(prompt.includes('[credential-probe]')){
  await writeFile(join(process.cwd(),'credential-probe.json'),JSON.stringify({path,token}));
 }
 let answer = free?'续接 '+history.length+' : '+prompt:prompt.includes('[invalid]') ? 'invalid JSON' : '\x60\x60\x60json\n' + JSON.stringify(output) + '\n\x60\x60\x60';
-if(finalQuestion)answer=JSON.stringify(finalQuestion);
+if(finalQuestion||finalConsultation||finalAsk)answer=JSON.stringify(finalQuestion??finalConsultation??finalAsk);
 if (planning && inputs.protocol === 1 && inputs.turn.requestKey.startsWith('repair-json') && !inputs.repair) answer = 'invalid JSON';
 if (planning&&inputs.protocol===1&&inputs.turn.requestKey==='repair-diagnostic'&&!inputs.repair)
  answer='Authorization: Bearer fake-sensitive-credential\n'+'中'.repeat(7000);

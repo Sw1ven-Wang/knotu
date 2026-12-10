@@ -129,6 +129,7 @@ function waitLabel(run,nodeId){
  if(reasons.includes('approval'))return '等待人工审批';
  if(reasons.includes('human'))return '等待用户回答';
  if(reasons.includes('meeting')||waitingForMeeting(run,nodeId))return '等待讨论结论';
+ if(reasons.includes('ask'))return '等待咨询答复';
  if(reasons.includes('delegation'))return '等待委托结果';
  if(reasons.includes('serial'))return '串行等待前序完成';
  if(reasons.includes('merge'))return '等待其余步骤完成后合并';
@@ -268,6 +269,24 @@ function questionCards(run,sessionId){
   return card;
  });
 }
+function consultationCards(run){
+ return (run.consultations??[]).map(item=>{
+  const labels={queued:'咨询排队中',running:'咨询进行中',done:'咨询已完成',failed:'咨询失败',interrupted:'咨询已中断',cancelled:'咨询已取消'};
+  const card=planCard(labels[item.status]??'Agent 咨询','message-circle','','approvalCard consultationCard');
+  const members=Object.fromEntries((run.members??[]).map(node=>[node.id,node]));
+  const source=find(item.from)??members[item.from],target=find(item.to)??members[item.to];
+  const flow=document.createElement('small');
+  flow.textContent=(source?.name??item.from)+' → '+(target?.name??item.to);
+  const question=document.createElement('p');question.textContent=item.question;
+  card.append(flow,question);
+  if(item.result?.answer||item.result?.error){
+   const response=document.createElement('p');response.textContent=item.result.answer??item.result.error;card.append(response);
+  }
+  if(item.sessionId&&target)card.append(planButton('查看咨询会话',
+   ()=>openNodeSession({...target,dynamic:!find(item.to)},item.sessionId)));
+  return card;
+ });
+}
 function runCard(run){
  const details=run.waitingSharedWorkspace?'等待共享工作区':run.reason||
   (run.waiting?.length?(waitLabel(run)):run.status==='done'?'已完成 '+run.count+' 步':'');
@@ -284,7 +303,7 @@ function runCard(run){
   (run.release?'<p class="planSha">已审核产物 <code>'+esc(run.release.sha.slice(0,12))+'</code></p>':''),'planRunCard');
  if(run.projectConfigWarning){const warning=document.createElement('p');warning.textContent=run.projectConfigWarning;card.append(warning)}
  const scheduled=autoResumeCard(run);
- card.append(...questionCards(run),...approvalCards(run));
+ card.append(...questionCards(run),...approvalCards(run),...consultationCards(run));
  if(run.usage)card.append(usageCard(run.usage));
  if(scheduled)card.append(scheduled);
  for(const meeting of run.meetings??[])card.append(teamMeetingCard(run,meeting));

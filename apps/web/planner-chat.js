@@ -232,6 +232,12 @@ function paintPlanningBanner(){
  const counts=['added','changed','removed'].map(key=>['nodes','edges','channels'].reduce((n,group)=>n+(diff[group]?.[key]?.length||0),0));
  const canConfirm=!plannerBusy&&!canvasDraft.unsaved&&planningSession?.stage==='awaiting_structure'&&!planningSession.activeTurnId;
  banner.innerHTML='<div><strong>草稿预览</strong><span class="planLegend"><span class="planAdded">新增 '+counts[0]+'</span><span class="planChanged">修改 '+counts[1]+'</span><span class="planRemoved">删除 '+counts[2]+'</span></span></div>';
+ const consultations=(graph.channels??[]).filter(channel=>channel.kinds.includes('ask'));
+ if(consultations.length){
+  const summary=document.createElement('p');
+  summary.textContent='只读咨询通道：'+consultations.map(channel=>find(channel.from)?.name+' → '+find(channel.to)?.name).join('、');
+  banner.append(summary);
+ }
  const asks=graph.nodes.filter(node=>node.type==='agent'&&node.allowAskUser);
  if(asks.length){
   const summary=document.createElement('p');
@@ -380,6 +386,18 @@ function renderPlannerPanel(){
 }
 function newPlannerWorkspace(id){
   const available=readyTemplateClis();
+  if(id==='agent-consultation'){
+   const flow=createReadOnlyAuditDesign(available);
+   const reviewer=flow.nodes.find(node=>node.type==='agent');
+   const cli=available.find(candidate=>candidate!==reviewer.cli)??reviewer.cli;
+   const consultant=Object.assign(cliStep(cli,'咨询 Agent','提供针对审查问题的只读建议。'),{permission:'read-only'});
+   flow.name=cliStarters[id].title;
+   reviewer.prompt='只读了解项目结构。用 weave_ask 向咨询 Agent 提一个与任务有关的问题，收到回答后结合证据提交报告。';
+   flow.nodes.push(consultant);
+   flow.channels=[{id:key(),from:reviewer.id,to:consultant.id,kinds:['ask'],maxCalls:3}];
+   arrange(flow);
+   return flow;
+  }
   if(id==='clarify-audit'){
    const flow=createReadOnlyAuditDesign(available);
    const reviewer=flow.nodes.find(node=>node.type==='agent');

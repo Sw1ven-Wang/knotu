@@ -111,7 +111,7 @@ export function linear(name: string, ...agents: AgentNode[]) {
 export function tool(name:string, args:Record<string,unknown>) {
   return '[tool='+Buffer.from(JSON.stringify({name,...args})).toString('base64url')+']';
 }
-export const channel=(from:string,to:string,kinds:('delegate'|'message')[]=['delegate'],maxCalls=3)=>
+export const channel=(from:string,to:string,kinds:('delegate'|'message'|'ask')[]=['delegate'],maxCalls=3)=>
   ({id:from+'-'+to,from,to,kinds,maxCalls});
 export async function launch(design:Graph) {
   const saved=await api('workflows','POST',{graph:design},201);

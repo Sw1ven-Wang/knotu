@@ -1,5 +1,6 @@
 const $=s=>document.querySelector(s), esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
 const key=()=>crypto.randomUUID()
+const channelLabels={delegate:'委托',message:'消息',ask:'咨询'};
 const isTaskNode=n=>n?.type==='agent'
 function node(id,type,name,x,y,prompt=''){return {id,type,name,x,y,prompt}}
 function edge(from,to,op='always',value=''){return {id:key(),from,to,op,value}}
@@ -130,7 +131,7 @@ function draw(){
   const mark=planningMark('channels',channel.id);
   wires.insertAdjacentHTML('beforeend','<path class="channelWire '+mark+'" d="'+path+'" fill="none"/>');
   tags.insertAdjacentHTML('beforeend','<button class="tag channelTag '+mark+'" data-channel="'+esc(channel.id)+'" style="left:'+
-   ((x+X)/2)+'px;top:'+((y+Y)/2+18)+'px">'+(channel.kinds.map(k=>k==='delegate'?'委托':'消息').join(' / '))+'</button>');
+   ((x+X)/2)+'px;top:'+((y+Y)/2+18)+'px">'+(channel.kinds.map(k=>channelLabels[k]).join(' / '))+'</button>');
  }
  paintRemovedPlanningNodes();
  for(const discussion of graph.nodes.filter(node=>node.type==='discussion')){
@@ -210,9 +211,11 @@ view.onclick=e=>{
 function editChannel(channel){
  const existing=(graph.channels||[]).includes(channel);
  form('编辑通道 · '+esc(find(channel.from).name)+' → '+esc(find(channel.to).name),
-  select('kinds','通道类型',{delegate:'委托',message:'消息','delegate,message':'委托和消息'},channel.kinds.join(','))+
+  select('kinds','通道类型',{delegate:'委托',message:'消息',ask:'咨询','delegate,message':'委托和消息',
+   'delegate,ask':'委托和咨询','message,ask':'消息和咨询','delegate,message,ask':'委托、消息和咨询'},
+   Object.keys(channelLabels).filter(kind=>channel.kinds.includes(kind)).join(','))+
   '<label>每次运行调用上限<input name="calls" type="number" min="1" step="1" required value="'+channel.maxCalls+'"></label>'+
-  '<small>并行 Agent 共享同一工作区，可能同时修改同一文件。</small>',
+  '<small>咨询使用独立只读会话。各类型共享调用上限。</small>',
   values=>{
    const maxCalls=Number(values.calls);
    if(!Number.isSafeInteger(maxCalls)||maxCalls<=0)return false;
