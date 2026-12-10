@@ -1,4 +1,4 @@
-import { readFile, rm, stat } from 'node:fs/promises';
+import { readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -115,14 +115,26 @@ test('bounds normalized event history and emits an explicit truncation event', a
 test('observes the combined workflow and planner subprocess budget', async ()=>{
   await connect();
   const probe=join(directory,'processes.ndjson');
-  const slow=agent('slow','codex',{prompt:'[node=slow] [delay=520] [probe='+probe+']'});
-  const fast=agent('fast','codex',{prompt:'[node=fast] [delay=120] [probe='+probe+']'});
+  const barrier=join(directory,'release-overlap');
+  const slow=agent('slow','codex',{prompt:'[node=slow] [probe='+probe+'] [wait-for='+barrier+']'});
+  const fast=agent('fast','codex',{prompt:'[node=fast] [probe='+probe+']'});
   const fixture=graph('共享进程预算',[start,slow,fast,end],[link('start','slow'),link('start','fast'),link('slow','end'),link('fast','end')]);
   const {id}=await api('workflows','POST',{graph:fixture},201);
   const run=await api('workflows/'+id+'/runs','POST',undefined,201);
   await event(item=>item.type==='dispatch'&&item.dispatch.node_key==='fast');
   const job=randomUUID();
-  await api('plans','POST',{id:job,cli:'codex',task:'[delay=100] [probe='+probe+']',round:1,inputs:{code:'p'},fields:[{name:'reply',type:'string'}]},202);
+  await api('plans','POST',{id:job,cli:'codex',task:'[probe='+probe+'] [wait-for='+barrier+']',round:1,inputs:{code:'p'},fields:[{name:'reply',type:'string'}]},202);
+  // Slow and planner cannot exit until the test has observed their start records.
+  await vi.waitFor(async()=>{
+    const marks=(await readFile(probe,'utf8')).trim().split('\n').map(line=>JSON.parse(line));
+    const active=new Map<number,boolean>();
+    for(const mark of marks){
+      if(mark.action==='start')active.set(mark.pid,mark.planning);
+      else active.delete(mark.pid);
+    }
+    expect([...active.values()].sort()).toEqual([false,true]);
+  },{timeout:8000});
+  await writeFile(barrier,'release');
   await event(item=>item.type==='run'&&item.run.id===run.id&&item.run.status==='done');
   await vi.waitFor(async()=>expect(await api('jobs/'+job)).toMatchObject({status:'done'}));
   const active=new Map<number,boolean>();let peak=0,overlap=false;
@@ -133,7 +145,7 @@ test('observes the combined workflow and planner subprocess budget', async ()=>{
     const types=[...active.values()];overlap ||= types.includes(true)&&types.includes(false);
   }
   expect([peak,overlap,active.size]).toEqual([2,true,0]);
-});
+},15000);
 
 test('rejects an unkeyed Anthropic profile before reserving a dispatch', async () => {
   const profile=await api('providers','POST',{name:'无密钥',kind:'anthropic',baseUrl:'http://127.0.0.1:1',model:''},201);

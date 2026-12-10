@@ -3,7 +3,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { once } from 'node:events';
 import { execFileSync, execSync, spawn } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
 
 import { join, dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -50,6 +50,15 @@ if(!planning){
  if(format==='codex')console.log(JSON.stringify({type:'thread.started',thread_id:id}));
  else if(format==='claude')console.log(JSON.stringify({type:'system',subtype:'init',session_id:id}));
  else console.log(JSON.stringify({event:'init',conversation_id:id}));
+}
+const waitFor=prompt.match(/\[wait-for=([^\]]+)\]/)?.[1];
+if(waitFor){
+ const deadline=Date.now()+10000;
+ for(;;){
+  try{await access(waitFor);break;}
+  catch(error){if(error.code!=='ENOENT'||Date.now()>=deadline)throw error;}
+  await new Promise(resolve=>setTimeout(resolve,20));
+ }
 }
 const delay = Number(prompt.match(/\[delay=(\d+)\]/)?.[1] ?? 0);
 if (delay) await new Promise(resolve => setTimeout(resolve, delay));
