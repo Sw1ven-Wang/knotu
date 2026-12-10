@@ -11,7 +11,7 @@ import type { Delegation, Mail } from './agent-channels.js';
 import { Artifacts, conflictFiles } from './artifacts.js';
 import { Worktrees, head } from './worktrees.js';
 import { setTimeout as delay } from 'node:timers/promises';
-import { TurnFailure } from './turn-failure.js';
+import { retryDelay, TurnFailure } from './turn-failure.js';
 import { randomUUID } from 'node:crypto';
 import { agentOutput, ancestors, commit, createRun, fail, getNode, reserveDispatches, prepare, resume, schema, summarize, validateGraph, worktreeDefaults } from '@weave/core';
 import type { AgentNode, AgentRequest, Cli, Data, DiscussionNode, Graph, Json, RunState, Token, Transition } from '@weave/core';
@@ -49,6 +49,7 @@ export class Engine {
   private readonly activeDiscussions=new Set<string>();
   private readonly planningProcesses=new Map<number,ProcessIdentity>();
   private readonly active = new Map<string, Active>();
+  private readonly retryWaits=new Map<string,number>();
   private readonly plans = new Map<string, Plan>();
   private readonly queuedPlans = new Set<string>();
   private scheduled = false;
@@ -897,7 +898,10 @@ export class Engine {
       catch(error){
         if(!(error instanceof TurnFailure)||error.kind!=='rate_limit'||attempt>=this.retry.rateRetries||
           signal.aborted||this.channels.pending(dispatch.id))throw error;
-        const wait=this.retry.retryDelayMs*2**attempt;
+        const waited=this.retryWaits.get(dispatch.id)??0;
+        const wait=retryDelay(this.retry.retryDelayMs,attempt,waited);
+        if(!wait)throw error;
+        this.retryWaits.set(dispatch.id,waited+wait);
         const detail='提供方限流或过载，'+Math.ceil(wait/1000)+' 秒后进行第 '+(attempt+1)+' 次重试。';
         this.store.log(dispatch.run_id,[{title:'限流退避',nodeId:node.id,output:detail}]);
         this.emitTurnEvent(dispatch,this.sessions.sequence(dispatch.id)+1,{kind:'message',text:detail});
@@ -1142,6 +1146,7 @@ export class Engine {
     const controller = new AbortController();
     const done = Promise.resolve().then(() => operation(controller.signal)).catch(onError).finally(() => {
       this.active.delete(id);
+      this.retryWaits.delete(id);
       if(this.sharedWriter===id)this.sharedWriter=undefined;
       if(!this.closed)this.cleanWorktrees();
       if(discussionId)this.activeDiscussions.delete(discussionId);

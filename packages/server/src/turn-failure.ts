@@ -27,3 +27,10 @@ export class TurnFailure extends Error {
     super([guidance[kind],reason].filter(Boolean).join(' '));
   }
 }
+
+
+// Bound the time one dispatch can keep a slot while waiting for a provider.
+const retryBudgetMs=30_000;
+export function retryDelay(baseMs:number,attempt:number,waitedMs:number):number{
+  return Math.max(0,Math.min(baseMs*2**attempt,retryBudgetMs-waitedMs));
+}

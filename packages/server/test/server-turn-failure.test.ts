@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
 import { startServer } from '../src/server.js';
-import { classifyFailure } from '../src/turn-failure.js';
+import { classifyFailure, retryDelay } from '../src/turn-failure.js';
 import { agent, app, directory, launch, linear, replaceApp, runStatus } from './server-fixture.js';
 
 test('distinguishes quota, rate limits, and other CLI failures',()=>{
@@ -13,6 +13,17 @@ test('distinguishes quota, rate limits, and other CLI failures',()=>{
   expect(classifyFailure('connect ECONNRESET')).toBe('network');
   expect(classifyFailure('CLI timed out')).toBe('timeout');
   expect(classifyFailure('exited 7')).toBe('other');
+});
+
+test('caps cumulative rate backoff at thirty seconds even with a large base delay',()=>{
+  let total=0;
+  const delays=Array.from({length:6},(_,attempt)=>{
+    const wait=retryDelay(12000,attempt,total);
+    total+=wait;
+    return wait;
+  });
+  expect(delays).toEqual([12000,18000,0,0,0,0]);
+  expect(retryDelay(60000,0,0)).toBe(30000);
 });
 
 test.each([
