@@ -298,7 +298,27 @@ if(planning&&inputs.protocol===1){
   role.permission='workspace-write';
   restatement.scope='current-branch';
  }
- if(browserExample&&allowed.includes('plan')){
+ if(key==='human-approval-intent'){
+  data.stage='restate';
+  data.restatement={...restatement,scope:'result-branch',roles:[{...role,permission:'workspace-write'},
+    {...role,id:'judge',name:'静态审核',responsibility:'核对候选'}]};
+ }else if(key==='human-approval-outline'&&allowed.includes('plan')){
+  const candidate={name:'candidate',source:'worker.artifact',type:'artifact',first:true,rework:true};
+  data.stage='plan';
+  data.change={reset:true,name:'带人工审批的发布',goal:'实施并核对改动',limit:40,nodes:[
+   {id:'start',type:'start'},
+   {id:'worker',type:'agent',cli:'codex',name:'实现',prompt:'实施改动',workspace:'worktree',
+    permission:'workspace-write',inputs:[],fields:[{name:'artifact',type:'artifact',artifactKind:'git-commit'}]},
+   {id:'judge',type:'agent',cli:'codex',name:'静态审核',prompt:'核对改动',permission:'read-only',
+    inputs:[candidate],fields:[{name:'approved',type:'boolean'}]},
+   {id:'human',type:'approval',name:'人工审批',prompt:'检查冻结候选',inputs:[candidate]},
+   {id:'end',type:'end',deliver:'worker.artifact',requiredHumanApproval:'human'},
+   {id:'rejected',type:'end',deliver:'human.comment'},
+  ],edges:[{from:'start',to:'worker'},{from:'worker',to:'judge'},
+   {from:'judge',to:'human',when:{op:'equals',field:'approved',value:true}},
+   {from:'human',to:'end',when:{op:'equals',field:'approved',value:true}},
+   {from:'human',to:'rejected',when:{op:'equals',field:'approved',value:false}}]};
+ }else if(browserExample&&allowed.includes('plan')){
   const accepted=inputs.intent.restatement.roles[0];
   data.stage='plan';
   data.walkthrough='开始接收目标，交付检查核对工作区并写明证据，最后交付检查报告。';

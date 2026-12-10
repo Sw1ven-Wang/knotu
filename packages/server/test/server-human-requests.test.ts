@@ -1,0 +1,200 @@
+import { join } from 'node:path';
+import { expect, test, vi } from 'vitest';
+import type { ApprovalNode, Graph, Token } from '@weave/core';
+import { startServer } from '../src/server.js';
+import { Store } from '../src/store.js';
+import { agent, api, app, directory, end, fixtureRoot, graph, initArtifactRepo, launch, link,
+  replaceApp, runStatus, start } from './server-fixture.js';
+
+const approval:ApprovalNode={id:'verify',type:'approval',name:'候选审批',prompt:'检查冻结材料'};
+const ordinary=()=>graph('人工决定',[start,approval,end],[link('start','verify'),link('verify','end')]);
+const reviewInput={name:'artifact',type:'artifact',source:'writer.artifact',first:true,rework:true} as const;
+const artifact={name:'artifact',type:'artifact',artifactKind:'git-commit'} as const;
+
+async function open(id:string,round=1){
+  return vi.waitFor(async()=>{
+    const view=await api('runs/'+id);
+    const request=view.interactions.find((item:{status:string;snapshot:{round:number}})=>item.status==='open'&&item.snapshot.round===round);
+    expect(request,JSON.stringify(view.records)).toBeDefined();
+    return request;
+  },{timeout:9000,interval:40});
+}
+
+function decision(runId:string,request:{id:string;revision:number},value:'approve'|'reject',comment='',status=200){
+  return api('runs/'+runId+'/interactions/'+request.id,'POST',{expectedRevision:request.revision,decision:value,comment},status);
+}
+
+test('snapshots unmanaged input without starting a CLI and serializes two operators and identical retries',async()=>{
+  const run=await launch(ordinary());
+  const request=await open(run.id);
+  expect(request).toMatchObject({status:'open',candidate:null,revision:0,snapshot:{title:'候选审批',instructions:'检查冻结材料',round:1}});
+  expect(JSON.parse(request.snapshot.summary).inputs.goal).toBe('完成目标');
+  expect(app.store.dispatches(run.id)).toEqual([]);
+  expect((await api('runs/'+run.id)).waitReasons).toEqual({verify:'approval'});
+  const [first,retry]=await Promise.all([
+    decision(run.id,request,'approve','同意'),decision(run.id,request,'approve','同意'),
+  ]);
+  expect(first).toEqual(retry);
+  expect(first).toMatchObject({status:'resolved',revision:1,actor:'local-operator',answer:{decision:'approve',comment:'同意'}});
+  await decision(run.id,request,'reject','不同决定',409);
+  const finished=await runStatus(run.id,'done');
+  expect(finished.count).toBe(3);
+  expect(finished.records.filter((record:{title:string})=>record.title==='人工批准')).toHaveLength(1);
+  await api('runs/'+run.id+'/interactions/'+request.id+'/diff','GET',undefined,404);
+});
+
+test('keeps the same open request through pause and conservative crash recovery, and cancels it on terminate',async()=>{
+  const run=await launch(ordinary());
+  const request=await open(run.id);
+  await api('runs/'+run.id+'/pause','POST');
+  await decision(run.id,request,'approve','',409);
+  await api('runs/'+run.id+'/continue','POST',{});
+  expect(await open(run.id)).toEqual(request);
+  await app.close({crash:true});
+  replaceApp(await startServer({workspace:directory,database:join(directory,'weave.sqlite'),port:0}));
+  expect((await runStatus(run.id,'paused')).interactions).toEqual([request]);
+  await decision(run.id,request,'reject','',409);
+  await api('runs/'+run.id+'/continue','POST',{});
+  expect(await open(run.id)).toEqual(request);
+  await api('runs/'+run.id+'/pause','POST');
+  const terminated=await api('runs/'+run.id+'/terminate','POST',{});
+  expect(terminated.interactions[0]).toMatchObject({id:request.id,status:'cancelled',revision:1});
+  await decision(run.id,request,'approve','',409);
+});
+
+test.each(['pipeline','serial'] as const)('preserves %s ordering and releases the single CLI slot while waiting',async dispatch=>{
+  await app.close();
+  replaceApp(await startServer({workspace:directory,database:join(directory,'weave.sqlite'),port:0,maxCli:1}));
+  const worker=agent('worker','codex',{permission:'read-only'});
+  const run=await launch({...graph('并行审批',[start,approval,worker,end],
+    [link('start','verify'),link('start','worker'),link('verify','end'),link('worker','end')]),dispatch});
+  const request=await open(run.id);
+  if(dispatch==='serial'){
+    expect(app.store.dispatches(run.id)).toEqual([]);
+    expect((await api('runs/'+run.id)).waitReasons.worker).toBe('serial');
+  }
+  else await vi.waitFor(()=>expect(app.store.dispatches(run.id).find(turn=>turn.node_key==='worker')?.status).toBe('done'),
+    {timeout:7000});
+  await decision(run.id,request,'approve');
+  expect((await runStatus(run.id,'done')).outputs).toHaveLength(2);
+});
+
+test('a first finish cancels open approval without routing a late decision',async()=>{
+  const design=ordinary();
+  design.nodes.push({...end,id:'first',type:'end',finish:'first'});
+  design.edges.push(link('start','first'));
+  const run=await launch(design);
+  const done=await runStatus(run.id,'done');
+  expect(done.interactions).toHaveLength(1);
+  expect(done.interactions[0]).toMatchObject({status:'cancelled',revision:1});
+  await decision(run.id,{id:done.interactions[0].id,revision:0},'approve','',409);
+});
+
+test('quota continuation reopens scheduling without deciding the frozen approval',async()=>{
+  await app.close();
+  replaceApp(await startServer({workspace:directory,database:join(directory,'weave.sqlite'),port:0,quotaDelayMs:1200}));
+  const worker=agent('worker','codex',{permission:'read-only',prompt:'[quota-once='+join(fixtureRoot,'human-quota')+']'});
+  const design=graph('额度与审批',[start,approval,worker,end],
+    [link('start','verify'),link('start','worker'),link('verify','end'),link('worker','end')]);
+  const run=await launch(design);
+  const paused=await runStatus(run.id,'paused');
+  const request=paused.interactions[0];
+  expect(paused.quotaPaused).toBe(true);
+  expect(request.status).toBe('open');
+  await decision(run.id,request,'approve','',409);
+  const resumed=await runStatus(run.id,'running');
+  expect(resumed.interactions).toEqual([request]);
+  await vi.waitFor(()=>expect(app.store.dispatches(run.id).at(-1)?.status).toBe('done'),{timeout:7000});
+  await decision(run.id,request,'approve');
+  await runStatus(run.id,'done');
+});
+
+test('migrates a v26 frozen graph and retains the old dispatch without guessing its waiting reason',()=>{
+  const db=join(directory,'v26.sqlite');
+  const legacy=new Store(db);
+  const wf=legacy.saveWorkflow(graph('旧画布',[start,end],[link('start','end')]),'old',true);
+  legacy.db.exec('DROP TABLE human_requests; ALTER TABLE dispatches DROP COLUMN wait_reason; PRAGMA user_version=26;');
+  legacy.db.prepare("INSERT INTO runs(id,workflow_id,workflow_version_id,status,state_json,started_at) VALUES ('legacy',?,?,'paused','{}','before')")
+    .run(wf.id,wf.versionId);
+  legacy.db.exec(`INSERT INTO dispatches(id,run_id,token_id,node_key,attempt,status,started_at) VALUES
+    ('legacy-dispatch','legacy','1','start',1,'waiting','before'),
+    ('legacy-parent','legacy','2','start',1,'waiting','before');
+    INSERT INTO delegations(id,run_id,parent_dispatch_id,from_node,to_node,task_json,status)
+      VALUES ('legacy-delegation','legacy','legacy-parent','start','end','{}','queued');`);
+  legacy.db.close();
+  const upgraded=new Store(db);
+  try{
+    expect(upgraded.db.prepare('PRAGMA user_version').get()?.user_version).toBe(27);
+    expect(upgraded.version(wf.versionId).nodes).toEqual([start,end]);
+    expect(upgraded.db.prepare('PRAGMA table_info(dispatches)').all()).toContainEqual(expect.objectContaining({name:'wait_reason'}));
+    expect(upgraded.dispatch('legacy-dispatch')).toMatchObject({status:'waiting',wait_reason:null});
+    expect(upgraded.dispatch('legacy-parent')).toMatchObject({status:'waiting',wait_reason:'delegation'});
+    expect(upgraded.db.prepare('SELECT * FROM human_requests').all()).toEqual([]);
+  }finally{upgraded.db.close();}
+});
+
+function publication(mode:'both'|'no-static'|'other-candidate'|'reject-to-end'|'rework'):Graph{
+  const writer=agent('writer','codex',{workspace:'worktree',fields:[artifact],prompt:'[node=writer] [write=a.txt:approved-content]'});
+  const other=agent('other','codex',{workspace:'worktree',fields:[artifact],prompt:'[node=other] [write=b.txt:different-content]'});
+  const source=mode==='other-candidate'?'other.artifact':'writer.artifact';
+  const judge=agent('judge','codex',{permission:'read-only',prompt:'[node=judge] [approve-artifact]',
+    fields:[{name:'approved',type:'boolean'}],inputs:[{...reviewInput,source}]});
+  const nodes:Graph['nodes']=[start,writer,...(mode==='other-candidate'?[other]:[]),...(mode==='no-static'?[]:[judge]),
+    {...approval,inputs:[reviewInput]},{...end,type:'end',deliver:source,requiredHumanApproval:'verify'}];
+  const path=['start','writer',...(mode==='other-candidate'?['other']:[]),...(mode==='no-static'?[]:['judge']),'verify','end'];
+  const edges=path.slice(1).map((item,i)=>link(path[i],item));
+  if(mode==='rework'){
+    nodes.push({id:'loop',name:'返工',type:'loop',maxReworks:2});
+    edges.at(-1)!.op='equals';edges.at(-1)!.field='approved';edges.at(-1)!.value='true';
+    edges.push(link('verify','loop',{op:'equals',field:'approved',value:'false'}),link('loop','judge'));
+  }
+  return graph('双门禁',nodes,edges);
+}
+
+test.each(['no-static','other-candidate','reject-to-end'] as const)('refuses to publish when %s',async mode=>{
+  await initArtifactRepo();
+  const run=await launch(publication(mode));
+  const request=await open(run.id);
+  await decision(run.id,request,mode==='reject-to-end'?'reject':'approve');
+  const paused=await runStatus(run.id,'paused');
+  expect(paused.reason).toContain(mode==='no-static'?'没有通过审核的同一提交':'没有批准这一候选产物');
+  await api('runs/'+run.id+'/result','GET',undefined,404);
+});
+
+test('publishes the frozen full SHA once, refusing same-SHA approval with a different output revision',async()=>{
+  const base=await initArtifactRepo();
+  const run=await launch(publication('both'));
+  const request=await open(run.id);
+  expect(request.candidate.sha).toMatch(/^[a-f0-9]{40}$/);
+  const url='runs/'+run.id+'/interactions/'+request.id;
+  expect(await api(url+'/diff')).toMatchObject({base,sha:request.candidate.sha,diff:expect.stringContaining('+approved-content')});
+  await api('runs/'+run.id+'/result','GET',undefined,404);
+  await decision(run.id,request,'approve','检查过差异');
+  const done=await runStatus(run.id,'done');
+  expect(done.release.sha).toBe(request.candidate.sha);
+  await decision(run.id,request,'approve','检查过差异');
+  expect((await api('runs/'+run.id)).records.filter((record:{title:string})=>record.title==='人工批准')).toHaveLength(1);
+  const row=app.store.run(run.id);
+  const ref=app.engine.artifacts.reference(run.id,{...request.candidate,kind:'git-commit'})!;
+  const stamp=Number(app.store.db.prepare('SELECT output_revision FROM human_requests WHERE id=?').get(request.id)?.output_revision);
+  const token:Token={id:'end',uid:'parallel',taskId:'root',round:1,state:{'verify.approved':true},
+    message:{fields:{}},version:{'verify.approved':stamp+1}};
+  expect(()=>app.engine.humanRequests.assertPublication(row,token,'verify',ref)).toThrow('没有批准');
+  expect(()=>app.engine.humanRequests.assertPublication(row,{...token,version:{}},'verify',ref)).toThrow('没有批准');
+  expect(()=>app.engine.humanRequests.assertPublication(row,{...token,version:{'verify.approved':stamp}},'verify',ref)).not.toThrow();
+});
+
+test('rejection starts a new approval activation even when the re-reviewed SHA is unchanged',async()=>{
+  await initArtifactRepo();
+  const run=await launch(publication('rework'));
+  const first=await open(run.id);
+  await decision(run.id,first,'reject','再检查一次');
+  const second=await open(run.id,2);
+  expect(second.id).not.toBe(first.id);
+  expect(second.tokenId).not.toBe(first.tokenId);
+  expect(second.candidate).toEqual(first.candidate);
+  await decision(run.id,first,'approve','迟到批准',409);
+  await api('runs/'+run.id+'/result','GET',undefined,404);
+  await decision(run.id,second,'approve');
+  expect((await runStatus(run.id,'done')).release.sha).toBe(second.candidate.sha);
+});

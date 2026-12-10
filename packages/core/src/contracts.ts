@@ -6,6 +6,7 @@ export const goalInput = (): Input => ({ name: 'goal', type: 'string', source: '
 
 export function schema(node: Node): Field[] {
   if (node.type === 'agent') return node.fields ?? [{ name: 'result', type: 'string', note: '节点的工作成果', publish: '' }];
+  if (node.type === 'approval') return [{name:'approved',type:'boolean'},{name:'comment',type:'string'}];
   if (node.type === 'discussion') return [
     { name: 'conclusion', type: 'string' }, { name: 'transcript', type: 'array' }, { name: 'consensus', type: 'boolean' }, { name:'rounds', type:'number' }, {name:'budget_exhausted',type:'boolean'},
   ];
@@ -103,7 +104,7 @@ export function readInputs(graph: Graph, node: Node, state: Data, round: number,
     if (issue) throw Error(node.name + ' · ' + issue);
   }
   const mapped = new Set(map?.links.map(link => link.target));
-  for (const field of ((node.type === 'agent'||node.type==='discussion') && node.inputs) || [goalInput()]) {
+  for (const field of ((node.type === 'agent'||node.type==='discussion'||node.type==='approval') && node.inputs) || [goalInput()]) {
     if (!hasInputSource(catalog, field)) throw Error(node.name + ' · ' + field.name + ' 的来源已失效，请重新绑定');
     const override = map ? undefined : edge?.inputMap?.[field.name];
     if (override !== undefined && from && !schema(from).some(output => output.name === override && output.type === field.type)) {

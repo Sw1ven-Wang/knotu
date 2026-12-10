@@ -88,3 +88,14 @@ svg path.planRemoved{stroke-dasharray:4 7;opacity:.62;pointer-events:none}
 .teamMeetingCard .teamConclusion { margin-top:8px; white-space:pre-line; }
 .onboardingCard .onboardingDirectory{display:block;overflow-wrap:anywhere;line-height:1.5}
 .onboardingCard .planActions{flex-wrap:wrap}
+
+.approvalCard { border: 1px solid var(--line); border-radius: 10px; padding: 12px; margin-block: 8px; overflow-wrap: anywhere; }
+.approvalCard p { white-space: pre-wrap; }
+.approvalCard .approvalTitle { font-weight: 650; margin-bottom: 2px; }
+.approvalSha { display: block; font-size: .8rem; overflow-wrap: anywhere; margin-block: 8px; }
+.approvalCard details { margin-block: 10px; }
+.approvalCard details small { white-space: pre-wrap; display: block; }
+.approvalCard pre, .approvalDiff { padding: 10px; border: 1px solid var(--line); border-radius: 6px; overflow: auto; }
+.approvalCard pre { max-height: 6.5rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.approvalCard textarea { min-height: 56px; resize: vertical; }
+.approvalDiff { max-height: 65vh; white-space: pre; }

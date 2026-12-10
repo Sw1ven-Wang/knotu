@@ -145,3 +145,25 @@ test('rejects unknown, unreserved and completed token IDs for both callbacks', (
   expect(result.applied).toBe(true);
   expect(fail(graph, result.state, token.uid, 'late')).toEqual({ applied: false, state: result.state, log: [] });
 });
+
+test('routes approval decisions through the declared schema and creates a fresh revision on rework',()=>{
+  const approval:Node={id:'approve',name:'人工审批',type:'approval',inputs:[]};
+  const loop:Node={id:'rework',name:'返工',type:'loop',maxReworks:1};
+  const graph=workflow([start,approval,loop,{...end,type:'end',deliver:'approve.comment'}],[
+    edge('start','approve'),edge('approve','end',{op:'equals',field:'approved',value:'true'}),
+    edge('approve','rework',{op:'equals',field:'approved',value:'false'}),edge('rework','approve'),
+  ]);
+  const [reserved,first]=next(graph,step(graph,createRun(graph)));
+  expect(prepare(graph,reserved,first)).toMatchObject({kind:'control',node:{type:'approval'},data:{}});
+  expect(()=>commit(graph,reserved,first.uid,{approved:'true',comment:''})).toThrow(/approved/);
+  expect(()=>commit(graph,reserved,first.uid)).toThrow(/approved/);
+  const rejected=commit(graph,reserved,first.uid,{approved:false,comment:'再检查'}).state;
+  expect(rejected.queue[0]).toMatchObject({id:'rework',state:{'approve.comment':'再检查'}});
+  const [rerun,second]=next(graph,step(graph,rejected));
+  expect(second).toMatchObject({id:'approve',round:2});
+  expect(second.uid).not.toBe(first.uid);
+  expect(commit(graph,rerun,first.uid,{approved:true,comment:'过期'}).applied).toBe(false);
+  const approved=commit(graph,rerun,second.uid,{approved:true,comment:'已核实'}).state;
+  expect(approved.queue[0].version['approve.approved']).toBeGreaterThan(rejected.queue[0].version['approve.approved']);
+  expect(step(graph,approved).outputs).toEqual(['已核实']);
+});

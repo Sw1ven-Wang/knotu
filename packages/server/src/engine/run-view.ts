@@ -9,16 +9,21 @@ import type { EngineRuntime } from './runtime.js';
 export class RunView {
   constructor(private readonly ctx: Pick<EngineRuntime,
     | 'artifactFlow' | 'artifacts' | 'meetings' | 'quota' | 'recovery' | 'runGraph' | 'runner'
-    | 'staticIsolation' | 'store' | 'supervisors' | 'usage' | 'waitingShared'
+    | 'humanRequests' | 'staticIsolation' | 'store' | 'supervisors' | 'usage' | 'waitingShared'
   >) {}
 
-  private runNodeProgress(row: RunRow, dispatches = this.ctx.store.dispatches(row.id)) {
+  private runNodeProgress(row: RunRow, dispatches = this.ctx.store.dispatches(row.id), interactions = this.ctx.humanRequests.view(row.id)) {
     const latest = new Map<string,DispatchRow>();
     for (const dispatch of dispatches) if(dispatch.turn_kind!=='takeover')latest.set(dispatch.node_key,dispatch);
     const recorded=this.ctx.store.db.prepare('SELECT last_summary,last_summary_seq FROM dispatches WHERE id=?');
     const eventFor = this.ctx.store.db.prepare(`SELECT seq,payload_json FROM events WHERE dispatch_id=?
       AND kind IN ('message','tool_call','command','error') ORDER BY seq DESC LIMIT 1`);
-    return this.ctx.store.version(row.workflow_version_id).nodes.filter(node => node.type === 'agent' || node.type === 'discussion').map(node => {
+    return this.ctx.store.version(row.workflow_version_id).nodes.filter(node => node.type === 'agent' || node.type === 'discussion'||node.type==='approval').map(node => {
+      if(node.type==='approval'){
+        const request=interactions.find(item=>item.nodeId===node.id);
+        return {id:node.id,name:node.name,status:request?.status==='open'?'waiting':request?.status==='resolved'?'done':request?.status,
+          seq:0,summary:request?.answer?.decision==='approve'?'已批准':request?.answer?.decision==='reject'?'已驳回':''};
+      }
       const dispatch = latest.get(node.id);
       const cached=dispatch&&recorded.get(dispatch.id);
       const event=dispatch&&cached?.last_summary_seq==null?eventFor.get(dispatch.id):undefined;
@@ -41,10 +46,28 @@ export class RunView {
   view(id: string) {
     const row = this.ctx.store.run(id), state = this.ctx.store.state(row);
     const dispatches = this.ctx.store.dispatches(id), cleanup = this.ctx.recovery.blockedProcesses(row.workflow_id);
+    const interactions=this.ctx.humanRequests.view(id);
+    const openApprovals=interactions.filter(request=>request.status==='open');
+    const graph=this.ctx.store.version(row.workflow_version_id);
+    const blockedSteps=new Map<string,'serial'|'merge'>();
+    if(row.status==='running'&&openApprovals.length){
+      const reservations=new Set(state.running);
+      const merges=new Set(graph.nodes.filter(node=>node.type==='join'&&node.mergeArtifacts).map(node=>node.id));
+      for(const token of state.queue){
+        if(reservations.has(token.uid))continue;
+        if(graph.dispatch==='serial')blockedSteps.set(token.id,'serial');
+        else if(merges.has(token.id))blockedSteps.set(token.id,'merge');
+      }
+    }
+    const waitReasons=Object.fromEntries([
+      ...blockedSteps,
+      ...dispatches.filter(dispatch=>dispatch.status==='waiting').map(dispatch=>[dispatch.node_key,dispatch.wait_reason??'unknown']),
+      ...openApprovals.map(request=>[request.nodeId,'approval']),
+    ]);
     return { id, terminatedAt:row.terminated_at??null, reworkExhausted:this.reworkExhausted(row), reviewRejected:row.status==='done'&&Boolean(row.reason?.startsWith('返工已达到上限')), workflowId: row.workflow_id, versionId: row.workflow_version_id, versionNumber:this.ctx.store.versionNumber(row.workflow_id,row.workflow_version_id), status: row.status,
       autoResumeAt:row.status==='paused'?this.ctx.quota.view(id):null, manualReplay:row.status==='paused'&&Boolean(row.manual_replay), quotaPaused:row.status==='paused'&&!row.manual_replay&&classifyFailure(row.reason??'')==='quota_exhausted',
       projectConfigWarning:this.ctx.store.db.prepare("SELECT json_extract(payload_json,'$.output') AS output FROM orchestration_log WHERE run_id=? AND json_extract(payload_json,'$.title')='项目配置警告' ORDER BY id DESC LIMIT 1").get(id)?.output,
-      nodeProgress:this.runNodeProgress(row,dispatches),
+      nodeProgress:this.runNodeProgress(row,dispatches,interactions),
       teams:this.ctx.supervisors.view(id),usage:this.ctx.usage.view({runId:id}),
       members:this.ctx.supervisors.members(id),
       meetings:this.ctx.meetings.view(id),
@@ -54,9 +77,9 @@ export class RunView {
         WHERE run_id=? AND kind='record' AND json_extract(payload_json,'$.title')='团队产物合并' ORDER BY id DESC LIMIT 1`).get(id)?.output,
       rejectedReview:this.ctx.store.db.prepare(`SELECT json_extract(payload_json,'$.output') AS output FROM orchestration_log
         WHERE run_id=? AND kind='record' AND json_extract(payload_json,'$.title')='审核驳回' ORDER BY id DESC LIMIT 1`).get(id)?.output,
-      outputs: state.outputs, missing: summarize(this.ctx.store.version(row.workflow_version_id), state).missing,
+      outputs: state.outputs, missing: summarize(graph,state).missing,
       active: dispatches.filter(dispatch => dispatch.status === 'running' && dispatch.turn_kind !== 'takeover').map(dispatch => dispatch.node_key),
-      waiting: dispatches.filter(dispatch=>dispatch.status==='waiting').map(dispatch=>dispatch.node_key),
+      waiting:Object.keys(waitReasons),interactions,waitReasons,
       discussions:this.ctx.store.db.prepare('SELECT id,node_key,status,transcript_json,summary FROM discussions WHERE run_id=? ORDER BY rowid').all(id)
         .map(item=>({id:item.id,nodeId:item.node_key,status:item.status,state:JSON.parse(String(item.transcript_json)) as DiscussionState})),
       interrupted: dispatches.filter(dispatch => dispatch.status === 'interrupted' && (dispatch.turn_kind === 'workflow'||dispatch.turn_kind==='discussion'&&!dispatch.team_id)), records: this.ctx.store.logs(id) };

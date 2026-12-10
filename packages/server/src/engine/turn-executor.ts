@@ -459,7 +459,8 @@ export class TurnExecutor {
         }
         if(!this.ctx.closed&&this.ctx.store.dispatch(dispatch.id)?.status==='running'&&
           (error instanceof WaitingForDelegation||!persistedEffects&&this.ctx.channelFlow.waitingForTeam(dispatch))){
-          this.ctx.store.db.prepare("UPDATE dispatches SET status='waiting' WHERE id=?").run(dispatch.id);
+          const reason=this.ctx.channels.pending(dispatch.id)?'delegation':'meeting';
+          this.ctx.store.db.prepare("UPDATE dispatches SET status='waiting',wait_reason=? WHERE id=?").run(reason,dispatch.id);
           this.ctx.dispatchEvent(dispatch,'waiting');
           this.ctx.changed(dispatch.run_id);
           return;

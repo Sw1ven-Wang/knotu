@@ -15,6 +15,7 @@ export type DispatchRow = {
   process_json: string | null; process_clean: number; cleanup_error: string | null;
   team_id?: string | null; team_mail_id?: string | null;
   side_effects?:number;
+  wait_reason?:'delegation'|'meeting'|'human'|null;
   status: 'running' | 'waiting' | 'interrupted' | 'retrying' | 'retried' | 'cancelled' | 'done' | 'failed';
 };
 type WorkflowRow = { id: string; name: string; pinned: number; version_id: string; graph_json: string };
@@ -73,7 +74,7 @@ export class Store {
     try {
       this.db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
       const version = Number(this.db.prepare('PRAGMA user_version').get()?.user_version);
-      if (version > 26) throw Error('此工作区数据库需要更新版本的 Weave。');
+      if (version > 27) throw Error('此工作区数据库需要更新版本的 Weave。');
       if (version === 0) this.db.exec('PRAGMA auto_vacuum=INCREMENTAL');
       if (version === 0) this.transaction(() => this.db.exec(
         'CREATE TABLE workflows (id TEXT PRIMARY KEY, name TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);' +
@@ -290,6 +291,25 @@ export class Store {
       if(version<26)this.transaction(()=>this.db.exec(
         "ALTER TABLE workflow_versions ADD COLUMN project_config TEXT; PRAGMA user_version=26;"
       ));
+      if(version<27)this.transaction(()=>this.db.exec(`
+        ALTER TABLE dispatches ADD COLUMN wait_reason TEXT;
+        UPDATE dispatches AS d SET wait_reason=CASE
+          WHEN EXISTS (SELECT 1 FROM delegations WHERE parent_dispatch_id=d.id) THEN 'delegation'
+          WHEN EXISTS (SELECT 1 FROM team_meetings WHERE team_id=d.team_id AND status IN ('queued','running')) THEN 'meeting'
+        END WHERE d.status='waiting';
+        CREATE TABLE human_requests (
+          id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+          workflow_version_id TEXT NOT NULL REFERENCES workflow_versions(id), token_uid TEXT NOT NULL,
+          node_key TEXT NOT NULL, sequence INTEGER NOT NULL, dispatch_id TEXT REFERENCES dispatches(id),
+          kind TEXT NOT NULL, status TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0,
+          prompt_json TEXT NOT NULL, token_digest TEXT NOT NULL, candidate_artifact_id TEXT, candidate_sha TEXT,
+          answer_json TEXT, actor TEXT, created_at TEXT NOT NULL, decided_at TEXT, consumed_at TEXT, output_revision INTEGER,
+          UNIQUE(run_id,token_uid,sequence)
+        );
+        CREATE UNIQUE INDEX human_requests_open ON human_requests(run_id,token_uid) WHERE status='open';
+        CREATE INDEX human_requests_publication ON human_requests(run_id,node_key,output_revision);
+        PRAGMA user_version=27;
+      `));
     } catch (error) { this.db.close(); throw error; }
   }
   transaction<T>(fn: () => T): T {
@@ -450,6 +470,18 @@ export class Store {
     this.db.prepare('UPDATE dispatches SET process_clean=?,cleanup_error=? WHERE id=?')
       .run(Number(clean), clean ? null : '需要人工确认上一派发的残留进程已结束。确认前此工作流无法重试。', id);
   }
+  restoreHumanWait(id:string,state:RunState):RunState{
+    const waiting=this.db.prepare(`SELECT h.token_uid FROM human_requests h LEFT JOIN dispatches d ON d.id=h.dispatch_id
+      WHERE h.run_id=? AND h.status IN ('open','resolved') AND h.consumed_at IS NULL
+      AND (h.kind='approval' OR (d.status='waiting' AND d.wait_reason='human' AND d.process_clean=1 AND d.cleanup_error IS NULL))`).all(id);
+    const reserved=new Set([...state.running,...waiting.map(row=>String(row.token_uid))]);
+    return {...state,running:state.queue.filter(token=>reserved.has(token.uid)).map(token=>token.uid)};
+  }
+
+  cancelHumanRequests(id:string){
+    this.db.prepare("UPDATE human_requests SET status='cancelled',revision=revision+1 WHERE run_id=? AND status IN ('open','resolved') AND consumed_at IS NULL").run(id);
+  }
+
   recover(reset: (state: RunState) => RunState) {
     this.transaction(() => {
       const ids = this.runningIds(), now = this.timestamp();
@@ -462,11 +494,15 @@ export class Store {
         SELECT 1 FROM dispatches d WHERE d.run_id=runs.id AND d.side_effects=1 AND d.status IN ('running','waiting','retrying')
       );`);
       const quotaPaused="run_id IN (SELECT id FROM runs WHERE status='paused' AND reason LIKE '额度等待 · %')";
-      this.db.prepare("UPDATE dispatches SET status='interrupted',ended_at=? WHERE status IN ('running','waiting','retrying') AND NOT (status='waiting' AND "+quotaPaused+")").run(now);
+      this.db.prepare(`UPDATE dispatches SET status='interrupted',ended_at=?
+        WHERE status IN ('running','waiting','retrying') AND NOT (status='waiting' AND (
+          (${quotaPaused} AND coalesce(wait_reason,'') IN ('delegation','meeting')) OR
+          (wait_reason IS 'human' AND process_clean=1 AND cleanup_error IS NULL)
+        ))`).run(now);
       this.db.exec(`UPDATE delegations SET status='cancelled',team_reserved=0 WHERE team_id IS NULL AND status IN ('queued','running') AND NOT (${quotaPaused});
         UPDATE delegations SET status='interrupted',team_reserved=0 WHERE team_id IS NOT NULL AND status='running';
         UPDATE mailbox SET status='cancelled',team_reserved=0 WHERE status='queued' AND team_id IS NULL AND NOT (${quotaPaused});`);
-      for (const id of ids) this.writeRun(id, reset(this.state(this.run(id))), 'paused', this.dispatches(id).find(dispatch=>dispatch.cleanup_error)?.cleanup_error ?? 'Weave 已重启，请确认后重试。');
+      for (const id of ids) this.writeRun(id, this.restoreHumanWait(id,reset(this.state(this.run(id)))), 'paused', this.dispatches(id).find(dispatch=>dispatch.cleanup_error)?.cleanup_error ?? 'Weave 已重启，请确认后重试。');
     });
   }
 }

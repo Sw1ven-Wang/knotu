@@ -3,13 +3,14 @@ const cliTools={
   antigravity:{title:'Antigravity CLI',command:'agy',logo:'antigravity-color',color:'lilac',docs:'https://antigravity.google/docs/cli/tutorial/'},
   claude:{title:'Claude Code',command:'claude',logo:'claude-color',color:'peach',docs:'https://code.claude.com/docs/en/quickstart'}
 };
-const codingExamples=['code-audit','code-review','discussion','dynamic-read'];
+const codingExamples=['code-audit','code-review','human-approval','discussion','dynamic-read'];
 const cliStarters={
   'code-audit':{title:'只读代码审查',description:'梳理项目结构，交付带文件路径的审查报告。',icon:'file-text',color:'mint'},
   'dynamic-read':{title:'动态团队 · 只读调研',description:'主管按发现招募和召集只读成员，最后汇总。',icon:'workflow',color:'lilac'},
   'dynamic-write':{title:'动态团队 · 可写编码',description:'隔离修改代码，独立只读审核同一个提交后发布。',icon:'git-branch',color:'blue'},
   discussion:{title:'多 Agent 讨论',description:'两位 Agent 分别评估实现和维护成本，由主持人汇总。',icon:'workflow',color:'lilac'},
   leader:{title:'指导者委托',description:'分别委托实现分析和风险核对，最后汇总。',icon:'git-branch',color:'lilac'},
+  'human-approval':{title:'静态审核 → 人工审批 → 发布/返工',description:'人工确认静态审核通过的 Git 候选，驳回意见进入返工。',icon:'clipboard-list',color:'lilac'},
   'code-review':{title:'修复、测试与审核',description:'在独立工作树修复并验证，审核通过后发布结果分支。',icon:'git-branch',color:'blue'},
   'code-parallel':{title:'并行编码后发布',description:'两路隔离编码，汇合 Git 产物后审核发布。',icon:'git-branch',color:'lilac'},
   blank:{title:'空白工作流',description:'描述你的目标，或在画布上添加步骤。',icon:'plus',color:'mint'},
@@ -134,6 +135,31 @@ function createCodeReviewDesign(parallel,available=readyTemplateClis()){
  Object.assign(flow,{name:parallel?'并行编码后发布':'修复、测试与审核',
   goal:'按任务材料实现并审核 Git 改动，将通过审核的产物发布到结果分支。',
   nodes:[start,...producers,review,end,rejected],edges:[...edges,edge(source.id,review.id),approved,reject]});
+ arrange(flow);
+ return flow;
+}
+
+function createHumanApprovalDesign(){
+ const flow=createCodeReviewDesign(false);
+ const [,writer,review,end]=flow.nodes;
+ review.name='静态审核';
+ review.reviewTests=undefined;
+ review.prompt='静态核对候选改动是否满足目标，输出是否通过及审核意见。';
+ end.name='发布结果分支';
+ const approval=Object.assign(control('approval','human-approval'),{
+  prompt:'查看静态审核意见和冻结候选的 diff，再决定发布或退回修改。',
+  inputs:[input('artifact','artifact',end.deliver),input('review','string',review.id+'.feedback')]
+ });
+ const rework=Object.assign(control('loop','human-rework'),{maxReworks:2});
+ const reviewToEnd=flow.edges.find(item=>item.from===review.id&&item.to===end.id);
+ reviewToEnd.to=approval.id;
+ end.requiredHumanApproval=approval.id;
+ writer.prompt+=' 返工时，根据人工审批意见修订候选。';
+ writer.inputs.push(input('comment','string',approval.id+'.comment',false,true));
+ flow.name=cliStarters['human-approval'].title;
+ flow.nodes.push(approval,rework);
+ flow.edges.push({...edge(approval.id,end.id,'equals','true'),field:'approved'},
+  {...edge(approval.id,rework.id,'equals','false'),field:'approved'},edge(rework.id,writer.id));
  arrange(flow);
  return flow;
 }

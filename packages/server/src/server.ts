@@ -174,7 +174,8 @@ export async function startServer(options: ServerOptions) {
   async function api(request: IncomingMessage, response: ServerResponse, pathname: string) {
     const method = request.method, [, , resource, id, action, child, extra] = pathname.split('/');
     const artifactContent=resource==='runs'&&id&&action==='artifacts'&&child&&extra==='content'&&pathname.split('/').length===7;
-    if (extra !== undefined&&!artifactContent) throw new HttpError(404, 'API 不存在。');
+    const interactionDiff=resource==='runs'&&id&&action==='interactions'&&child&&extra==='diff'&&pathname.split('/').length===7;
+    if (extra !== undefined&&!artifactContent&&!interactionDiff) throw new HttpError(404, 'API 不存在。');
     if (resource === 'status' && !id && method === 'GET') return send(response, 200, { workspace, gitWorkspace:Boolean(await engine.worktrees.baseline()), tools: await engine.detected(), enabledClis:engine.clis.enabled, plannerVersion: 1, maxCli, turnPeerVerified:process.platform==='linux', capabilities: engine.capabilities() });
     const query=new URL(request.url??'/', 'http://127.0.0.1').searchParams;
     if(artifactContent){
@@ -360,6 +361,9 @@ export async function startServer(options: ServerOptions) {
       }
     }
     if (resource === 'runs' && id) {
+      if(interactionDiff&&method==='GET')return send(response,200,await engine.humanRequests.diff(id,child));
+      if(action==='interactions'&&child&&extra===undefined&&method==='POST')
+        return send(response,200,engine.decideInteraction(id,child,await body(request)));
       if(action==='graph'&&!child&&method==='GET'){
         const run=store.run(id);
         return send(response,200,{versionId:run.workflow_version_id,graph:store.version(run.workflow_version_id)});

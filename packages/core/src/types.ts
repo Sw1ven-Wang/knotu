@@ -25,13 +25,14 @@ export type ControlNode = NodeBase & (
   { type: 'start' | 'branch' } |
   { type: 'join'; joinMode?: 'all' | 'any'; pairMode?: 'task' | 'arrival'; mergeArtifacts?:boolean } |
   { type: 'loop'; maxReworks?: number } |
-  { type: 'end'; deliver?: string; finish?: 'all' | 'first' }
+  { type: 'end'; deliver?: string; finish?: 'all' | 'first'; requiredHumanApproval?: string }
 );
 export type DiscussionNode = NodeBase & {
   type: 'discussion'; participants: string[]; moderator?: string; topic?: string; topicSource?: string; inputs?: Input[];
   maxRounds: number; endWhen: 'consensus' | 'moderator' | 'maxRounds'; keepRecentRounds?: number;
 };
-export type Node = AgentNode | ControlNode | DiscussionNode;
+export type ApprovalNode = NodeBase & {type:'approval'; inputs?:Input[]};
+export type Node = AgentNode | ControlNode | DiscussionNode | ApprovalNode;
 export type Channel = { id: string; from: string; to: string; kinds: ('delegate' | 'message')[]; maxCalls: number };
 export type Phase = 'first' | 'rework';
 export type Condition = {

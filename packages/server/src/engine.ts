@@ -6,11 +6,12 @@ import { CliSettings } from './cli-settings.js';
 import type { DeepResult } from './environment-deep.js';
 import { AgentTools } from './agent-tools.js';
 import { AgentChannels } from './agent-channels.js';
+import { HumanRequests } from './human-requests.js';
 import { Artifacts } from './artifacts.js';
 import { Worktrees } from './worktrees.js';
 import { classifyFailure } from './turn-failure.js';
 import { randomUUID } from 'node:crypto';
-import { getNode, reserveDispatches, prepare, resume, summarize } from '@weave/core';
+import { fail, getNode, reserveDispatches, prepare, resume, summarize } from '@weave/core';
 import type { AgentNode, AgentRequest, Cli, Graph, RunState, Token } from '@weave/core';
 import { cliCapabilities, cliIds } from './runner.js';
 import type { PromptInput } from './runner.js';
@@ -55,6 +56,7 @@ export class Engine {
   readonly worktrees: Worktrees;
   readonly clis: CliSettings;
   readonly artifacts: Artifacts;
+  readonly humanRequests: HumanRequests;
   readonly tools = new AgentTools();
   readonly channels: AgentChannels;
   readonly sessions: Sessions;
@@ -89,6 +91,7 @@ export class Engine {
     this.clis = new CliSettings(store,workspace);
     this.worktrees = new Worktrees(store,workspace,stateRoot,worktreeRetentionDays);
     this.artifacts = new Artifacts(store,this.worktrees);
+    this.humanRequests = new HumanRequests(store,this.artifacts);
     this.runner=runner??new LocalExecutionRunner({
       workspace,worktreeRoot:this.worktrees.root,tools:this.tools,turnFiles,artifacts:this.artifacts,
       providerDirectory:providers.directory,protectedPaths:()=>[...protectedPaths,...store.databasePaths()],
@@ -109,6 +112,7 @@ export class Engine {
       activeDiscussions:this.activeDiscussions,
       get artifactFlow(){return engine.artifactFlow;},
       artifacts:this.artifacts,
+      humanRequests:this.humanRequests,
       assertPermission:this.assertPermission.bind(this),
       changed:this.changed.bind(this),
       get channelFlow(){return engine.channelFlow;},
@@ -304,9 +308,9 @@ export class Engine {
     if (cleanup) {
       if (!this.store.dispatches(id).some(item=>this.active.has(item.id))) {
         this.store.transaction(()=>{
-          this.store.db.prepare("UPDATE dispatches SET status='interrupted',ended_at=? WHERE run_id=? AND status='waiting'").run(this.store.timestamp(),id);
+          this.store.db.prepare("UPDATE dispatches SET status='interrupted',ended_at=? WHERE run_id=? AND status='waiting' AND NOT (wait_reason IS 'human' AND process_clean=1 AND cleanup_error IS NULL)").run(this.store.timestamp(),id);
           this.channelFlow.cancelChannels(id,false,true);
-          this.store.writeRun(id,resume(state),'paused',cleanup.reason);
+          this.store.writeRun(id,this.store.restoreHumanWait(id,resume(state)),'paused',cleanup.reason);
         });
         this.changed(id);
       }
@@ -334,19 +338,33 @@ export class Engine {
       await this.reserve(row, graph, state, token);
       return true;
     }
-    if (state.running.length || candidates.length || this.store.dispatches(id).some(item=>item.status==='running'||item.status==='waiting')) return false;
+    const awaitingApproval=state.failure?new Set(this.humanRequests.openTokenIds(id)):null;
+    const unfinished=state.running.some(uid=>!awaitingApproval?.has(uid));
+    if (unfinished || candidates.length || this.store.dispatches(id).some(item=>item.status==='running'||item.status==='waiting')) return false;
     const summary = summarize(graph, state);
     const failure=state.failure?.replace('可调整此节点的返工上限后继续。','可以结束运行并保留候选提交。');
     const reason = failure ?? (blocked.size ? '请重试被中断的派发。' : summary.pending ? '已到执行上限，请调整上限' : null);
     this.store.transaction(() => {
       this.store.writeRun(id, state, reason ? 'paused' : 'done', reason);
-      if (!reason) this.artifactFlow.logFinished(id, state, graph);
+      if (!reason) {
+        this.store.cancelHumanRequests(id);
+        this.artifactFlow.logFinished(id,state,graph);
+      }
     });
     if(!reason)this.maintenance.cleanWorktrees();
     if(reason&&classifyFailure(reason)==='quota_exhausted')this.quota.ready(id);
     else if(this.quota.view(id)!==null)this.quota.cancel(id);
     this.changed(id);
     return false;
+  }
+
+  decideInteraction(runId:string,id:string,input:Record<string,unknown>){
+    const interaction=this.humanRequests.decide(runId,id,input,row=>this.runGraph(row),
+      (graph,transition)=>this.completion.apply(runId,graph,transition));
+    this.completion.cancelInactive(runId);
+    this.changed(runId);
+    this.schedule();
+    return interaction;
   }
 
   mergeRelease(id:string,mode:unknown){return this.artifactFlow.mergeRelease(id,mode);}
@@ -359,6 +377,18 @@ export class Engine {
     const node = getNode(graph, token.id);
     if(node.type==='discussion'){
       this.store.writeRun(row.id,reserved,'running');
+      this.changed(row.id);
+      return;
+    }
+    if(node.type==='approval'){
+      try{
+        this.store.transaction(()=>{
+          this.humanRequests.openApproval(row,graph,reserved,token,node);
+          this.store.writeRun(row.id,reserved,'running');
+        });
+      }catch(error){
+        this.store.transaction(()=>this.completion.apply(row.id,graph,fail(graph,reserved,token.uid,message(error))));
+      }
       this.changed(row.id);
       return;
     }
@@ -383,9 +413,11 @@ export class Engine {
       this.store.db.prepare("UPDATE dispatches SET status='retried' WHERE run_id=? AND token_id=? AND status='retrying'").run(row.id, token.uid);
       this.store.db.prepare("INSERT INTO dispatches (id,run_id,token_id,node_key,attempt,status,started_at,session_id,team_id) VALUES (?,?,?,?,?,?,?,?,?)")
         .run(dispatch.id,row.id,token.uid,node.id,attempt,dispatch.status,this.store.timestamp(),session.id,dispatch.team_id);
-      if(this.supervisors.rebind(dispatch)||this.meetings.pending(dispatch.team_id)){
+      const rebound=this.supervisors.rebind(dispatch), meeting=this.meetings.pending(dispatch.team_id);
+      if(rebound||meeting){
         dispatch.status='waiting';
-        this.store.db.prepare("UPDATE dispatches SET status='waiting' WHERE id=?").run(dispatch.id);
+        dispatch.wait_reason=rebound?'delegation':'meeting';
+        this.store.db.prepare("UPDATE dispatches SET status='waiting',wait_reason=? WHERE id=?").run(dispatch.wait_reason,dispatch.id);
       }
       this.store.writeRun(row.id, reserved, 'running');
       return dispatch;

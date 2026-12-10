@@ -69,6 +69,7 @@ function tokenContext(token: Token, node: Node) {
 
 export function prepare(graph: Graph, state: RunState, token: Token): Prepared {
   const node = getNode(graph, token.id), { round, incoming, variables } = tokenContext(token, node);
+  if(node.type==='approval')return {kind:'control',node,data:readInputs(graph,node,variables,round,graph.edges.find(edge=>edge.id===token.message.edge))};
   if(node.type==='discussion')return {kind:'discussion',node,request:{round,inputs:readInputs(graph,node,variables,round,graph.edges.find(edge=>edge.id===token.message.edge))}};
   if (node.type === 'agent') {
     const edge = graph.edges.find(edge => edge.id === token.message.edge);
@@ -170,7 +171,9 @@ export function commit(graph: Graph, previous: RunState, uid: string, raw?: unkn
   if (!token) return { state: previous, log: [], applied: false };
   const prepared = prepare(graph, previous, token), node = prepared.node;
   const { round, incoming, loopCounts, variables } = tokenContext(token, node);
-  const result = prepared.kind === 'agent' ? agentOutput(prepared.node, prepared.request, raw) : { data: prepared.kind==='discussion'?raw as Data:node.type==='join'&&node.mergeArtifacts?{...prepared.data,artifact:(raw as Data|undefined)?.artifact??null}:prepared.data };
+  const result = prepared.kind==='agent' ? agentOutput(prepared.node,prepared.request,raw) :
+    {data:prepared.kind==='discussion'||node.type==='approval' ? raw as Data :
+      node.type==='join'&&node.mergeArtifacts ? {...prepared.data,artifact:(raw as Data|undefined)?.artifact??null} : prepared.data};
   const { data, cursor } = result;
   const issue = prepared.kind !== 'agent' && protocolError(node, data);
   if (issue) throw Error(issue);

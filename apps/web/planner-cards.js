@@ -124,22 +124,103 @@ function teamBudgetPanel(run,team){
  }
  return section;
 }
+function waitLabel(run,nodeId){
+ const reasons=nodeId?[run.waitReasons?.[nodeId]]:Object.values(run.waitReasons??{});
+ if(reasons.includes('approval'))return '等待人工审批';
+ if(reasons.includes('human'))return '等待人工回应';
+ if(reasons.includes('meeting')||waitingForMeeting(run,nodeId))return '等待讨论结论';
+ if(reasons.includes('delegation'))return '等待委托结果';
+ if(reasons.includes('serial'))return '串行等待前序完成';
+ if(reasons.includes('merge'))return '等待其余步骤完成后合并';
+ return '等待恢复';
+}
+let approvalDraftRun;
+const approvalDrafts=new Map();
+function approvalCards(run){
+ if(approvalDraftRun!==run.id){approvalDraftRun=run.id;approvalDrafts.clear()}
+ return (run.interactions??[]).map(request=>{
+  const draft=approvalDrafts.get(request.id)??{comment:'',pending:false,error:''};
+  if(request.status==='open')approvalDrafts.set(request.id,draft);else approvalDrafts.delete(request.id);
+  const {snapshot,candidate,answer}=request;
+  const state=request.status==='open'?'等待人工审批':request.status==='cancelled'?'审批已取消':
+   answer?.decision==='approve'?'已批准':'已驳回';
+  const card=planCard(state,'clipboard-list','','approvalCard');
+  const heading=document.createElement('p');heading.className='approvalTitle';heading.textContent=snapshot.title;card.append(heading);
+  const version=document.createElement('small');version.textContent='正式版本 v'+run.versionNumber+' · 第 '+snapshot.round+' 轮';card.append(version);
+  if(snapshot.instructions){const instructions=document.createElement('p');instructions.textContent=snapshot.instructions;card.append(instructions)}
+  if(candidate){
+   const sha=document.createElement('code');sha.className='approvalSha';sha.textContent=candidate.sha;card.append(sha);
+   const button=planButton('查看候选 diff',()=>openApprovalDiff(run,request));card.append(button);
+  }
+  const details=document.createElement('details');details.open=request.status==='open';
+  const label=document.createElement('summary');label.textContent='冻结摘要';
+  const context=document.createElement('pre');context.textContent=snapshot.summary;
+  const binding=document.createElement('small');
+  binding.textContent=['运行 '+request.runId,'版本 '+request.versionId,'令牌 '+request.tokenId,
+   ...(candidate?['产物 '+candidate.id]:[]),...(request.outputRevision!=null?['决定版本 '+request.outputRevision]:[])].join('\n');
+  details.append(label,context);card.append(details);
+  const identity=document.createElement('details'),identityLabel=document.createElement('summary');
+  identityLabel.textContent='审批绑定';identity.append(identityLabel,binding);card.append(identity);
+  if(answer){
+   const audit=document.createElement('p');audit.textContent=(request.actor==='local-operator'?'本机操作员':request.actor??'')+
+    ' · '+new Date(request.decidedAt).toLocaleString('zh-CN')+(answer.comment?'\n'+answer.comment:'');card.append(audit);
+  }
+  if(request.status!=='open')return card;
+  const comment=document.createElement('textarea');comment.rows=2;comment.maxLength=3000;comment.value=draft.comment;
+  const commentLabel=document.createElement('label');commentLabel.append('审批意见（可选）',comment);card.append(commentLabel);
+  comment.oninput=()=>{draft.comment=comment.value};
+  const error=document.createElement('p');error.setAttribute('role','status');error.textContent=draft.error;card.append(error);
+  const reject=planButton('驳回',()=>submit('reject')),approve=planButton('批准',()=>submit('approve'),true);
+  const sync=()=>{comment.disabled=reject.disabled=approve.disabled=run.status!=='running'||draft.pending};
+  if(run.status==='paused')error.textContent='继续运行后可提交审批决定。';
+  sync();planActions(card,reject,approve);
+  async function submit(decision){
+   if(run.status!=='running'||draft.pending)return;
+   draft.pending=true;draft.error='';error.textContent='';sync();
+   try{
+    await cliApi('runs/'+run.id+'/interactions/'+request.id,'POST',{expectedRevision:request.revision,decision,comment:draft.comment});
+   }catch(failure){draft.error=failure.message}
+   finally{
+    draft.pending=false;error.textContent=draft.error;sync();
+    try{
+     const refreshed=await cliApi('runs/'+run.id);
+     if(currentRun?.id===run.id){
+      applyRun(refreshed);
+      if(panelView==='run')renderRunner();
+     }
+    }catch{}
+   }
+  }
+  return card;
+ });
+}
+async function openApprovalDiff(run,request){
+ openDialog('候选 diff','<p role="status" data-diff-status>正在读取登记候选的差异…</p><code class="approvalSha"></code><pre class="approvalDiff" tabindex="0" aria-label="只读候选差异"></pre>');
+ const status=dlg.querySelector('[data-diff-status]'),sha=dlg.querySelector('.approvalSha'),diff=dlg.querySelector('.approvalDiff');
+ sha.textContent=request.candidate.sha;
+ try{
+  const result=await cliApi('runs/'+run.id+'/interactions/'+request.id+'/diff');
+  if(result.sha!==request.candidate.sha)throw Error('候选版本已变化，请刷新运行。');
+  status.textContent='只读差异 · 基准 '+result.base;diff.textContent=result.diff||'此候选与基准没有文件差异。';
+ }catch(error){status.textContent=error.message}
+}
 function runCard(run){
  const details=run.waitingSharedWorkspace?'等待共享工作区':run.reason||
-  (run.waiting?.length?(waitingForMeeting(run)?'等待讨论结论':'等待委托结果'):run.status==='done'?'已完成 '+run.count+' 步':'');
+  (run.waiting?.length?(waitLabel(run)):run.status==='done'?'已完成 '+run.count+' 步':'');
  const label={running:'运行中',paused:'已暂停',done:'已结束'}[run.status]||run.status;
  const card=planCard('运行 · '+label,'activity','<p class="runVersion">正式版本 v'+esc(run.versionNumber)+'</p>'+
   (details?'<p class="runReason">'+esc(details)+'</p>':'')+
   '<ul class="planRunNodes">'+(run.nodeProgress||[]).map(node=>{
    const live=runProgress.get(node.id), summary=live&&live.dispatchId===node.dispatchId&&live.seq>=node.seq?live.summary:node.summary;
    const status=node.status;
-   const phase=status==='waiting'&&waitingForMeeting(run,node.id)?'等待讨论':runStageLabels[status];
+   const phase=status==='waiting'||!status&&run.waitReasons?.[node.id]?waitLabel(run,node.id):runStageLabels[status];
    return '<li><div><b>'+esc(node.name)+'</b><span class="runBadge '+esc(status||'queued')+'">'+esc(phase||'等待交接')+'</span></div>'+
     (summary?'<small>'+esc(summary)+'</small>':'')+'</li>';
   }).join('')+'</ul>'+
   (run.release?'<p class="planSha">已审核产物 <code>'+esc(run.release.sha.slice(0,12))+'</code></p>':''),'planRunCard');
  if(run.projectConfigWarning){const warning=document.createElement('p');warning.textContent=run.projectConfigWarning;card.append(warning)}
  const scheduled=autoResumeCard(run);
+ card.append(...approvalCards(run));
  if(run.usage)card.append(usageCard(run.usage));
  if(scheduled)card.append(scheduled);
  for(const meeting of run.meetings??[])card.append(teamMeetingCard(run,meeting));

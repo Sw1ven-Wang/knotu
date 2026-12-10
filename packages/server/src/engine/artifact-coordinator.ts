@@ -11,7 +11,7 @@ import { message } from './runtime.js';
 
 export class RunArtifacts {
   constructor(private readonly ctx: Pick<EngineRuntime,
-    | 'active' | 'artifacts' | 'assertPermission' | 'changed' | 'channelFlow' | 'closed' | 'completion'
+    | 'active' | 'artifacts' | 'assertPermission' | 'changed' | 'channelFlow' | 'closed' | 'completion' | 'humanRequests'
     | 'dispatchEvent' | 'maintenance' | 'maxCli' | 'planning' | 'publish' | 'quota' | 'recovery' | 'runGraph'
     | 'runView' | 'schedule' | 'sessions' | 'sharedBusy' | 'sharedWriter' | 'store' | 'track' | 'turn'
     | 'workspace' | 'worktrees'
@@ -31,11 +31,14 @@ export class RunArtifacts {
         output:JSON.stringify({sha:reviewed[0].sha,reason:typeof data.reason==='string'?data.reason.slice(0,3000):''})}]);
   }
 
-  private async publishArtifact(row:RunRow,graph:Graph,token:Token,deliver?:string){
+  private async publishArtifact(row:RunRow,graph:Graph,token:Token,deliver?:string,requiredHumanApproval?:string){
     const choice=deliver&&deliver!=='auto'?token.state[deliver]:
       Object.keys(token.message.fields).length===1?Object.values(token.message.fields)[0]:undefined;
     const ref=this.ctx.artifacts.reference(row.id,choice);
-    if(!ref||ref.kind!=='git-commit')return;
+    if(!ref||ref.kind!=='git-commit'){
+      if(requiredHumanApproval)throw new HttpError(409,'发布门禁要求登记的 Git 候选产物。');
+      return;
+    }
     if(!artifactDeliverySources(graph,token.id).length)throw new HttpError(409,'Git 交付必须使用明确的产物字段。');
     this.ctx.planning.assertPublication(row.workflow_version_id);
     const reviews=ancestors(graph,token.id).flatMap(node=>{
@@ -46,6 +49,7 @@ export class RunArtifacts {
     const matching=reviews.filter(review=>review.sha===ref.sha);
     if(!matching.length||matching.some(review=>review.approved!==1))
       throw new HttpError(409,'拒绝发布 '+ref.sha+'：当前交付路径没有通过审核的同一提交。');
+    if(requiredHumanApproval)this.ctx.humanRequests.assertPublication(row,token,requiredHumanApproval,ref);
     await this.ctx.artifacts.release(row,ref.sha);
   }
 
@@ -144,7 +148,7 @@ export class RunArtifacts {
             this.ctx.store.transaction(()=>{
               this.ctx.store.db.prepare('INSERT INTO artifact_conflicts(run_id,token_id,path,payload) VALUES(?,?,?,?) ON CONFLICT(run_id) DO UPDATE SET payload=excluded.payload')
                 .run(row.id,token.uid,path,JSON.stringify(files));
-              this.ctx.store.writeRun(row.id,resume(this.ctx.store.state(this.ctx.store.run(row.id))),'paused','产物合并冲突，请解决后继续。');
+              this.ctx.store.writeRun(row.id,this.ctx.store.restoreHumanWait(row.id,resume(this.ctx.store.state(this.ctx.store.run(row.id)))),'paused','产物合并冲突，请解决后继续。');
             });
             this.ctx.changed(row.id);
             return;
@@ -154,7 +158,7 @@ export class RunArtifacts {
       }
       if(node.type==='end'){
         commit(graph,reserved,token.uid,{artifact});
-        await this.publishArtifact(row,graph,token,node.deliver);
+        await this.publishArtifact(row,graph,token,node.deliver,node.requiredHumanApproval);
       }
     }catch(error){failure=message(error);}
     this.ctx.store.transaction(()=>{

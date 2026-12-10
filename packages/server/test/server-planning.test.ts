@@ -2,7 +2,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, test, vi } from 'vitest';
 import { startServer } from '../src/server.js';
-import { agent, api, app, connect, directory, fixtureRoot, event, linear, replaceApp, runStatus } from './server-fixture.js';
+import { agent, api, app, connect, directory, fixtureRoot, initArtifactRepo, event, linear, replaceApp, runStatus } from './server-fixture.js';
 
 type Session = ReturnType<typeof app.engine.planning.create>;
 const revision = (session: Session) => ({ sessionId: session.id, expectedRevision: session.revision });
@@ -410,3 +410,24 @@ test('retries a transient planning error within the same planning turn',async()=
   const value=await say(url,session,'planning-retry','只读调查 [retry-once='+join(fixtureRoot,'planning')+']');
   expect(value.stage).toBe('awaiting_intent');
 });
+
+
+test('plans and persists a gated approval after intent and structure confirmations',async()=>{
+  await initArtifactRepo();
+  const {workflow,url,session,versionId}=await begin();
+  const stated=await say(url,session,'human-approval-intent','修改代码，静态审核和人工批准后发布');
+  expect(stated.restatement?.scope).toBe('result-branch');
+  await api(url+'/confirm-intent','POST',{...revision(stated),requestKey:'no-human-approval-grant'},422);
+  await accept(url,stated,'human-approval-outline',{
+    approval:{scope:'result-branch',roles:[{id:'worker',cli:'codex',permission:'workspace-write'}]},
+  });
+  const draft=await finished(url,'human-approval-outline');
+  expect((await api(workflow)).versionId).toBe(versionId);
+  expect(draft.draft?.nodes.find(node=>node.id==='human')).toMatchObject({
+    type:'approval',inputs:[{source:'worker.artifact',type:'artifact'}],
+  });
+  const confirmed=await api(url+'/confirm-structure','POST',structure(draft));
+  expect(confirmed.versionId).not.toBe(versionId);
+  expect((await api(workflow)).graph.nodes.find((node:{id:string})=>node.id==='end'))
+    .toMatchObject({deliver:'worker.artifact',requiredHumanApproval:'human'});
+},12000);

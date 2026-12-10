@@ -3,6 +3,7 @@ const controlRoles = {
   end:{title:'交付结果',action:'收集最终成果',icon:'package-check',color:'mint'},
   branch:{title:'分派任务',action:'分头处理同一份材料',icon:'git-branch',color:'neutral'},
   join:{title:'汇合结果',action:'汇集各路成果',icon:'merge',color:'neutral'},
+  approval:{title:'人工审批',action:'等待人工决定',icon:'clipboard-list',color:'lilac'},
   discussion:{title:'多 Agent 讨论',action:'按轮汇集观点',icon:'workflow',color:'lilac'},
   loop:{title:'退回修改',action:'带上意见再做一轮',icon:'repeat',color:'rose'}
 };

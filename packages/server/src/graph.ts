@@ -45,7 +45,7 @@ export function graphFrom(raw: unknown): Graph {
   for (const rawNode of graph.nodes) {
     const node = asObject(rawNode);
     requireShape(id(node.id) && text(node.name, 100) && String(node.name).trim() &&
-      typeof node.type === 'string' && ['agent', 'start', 'end', 'branch', 'join', 'loop','discussion'].includes(node.type) &&
+      typeof node.type === 'string' && ['agent', 'start', 'end', 'branch', 'join', 'loop','discussion','approval'].includes(node.type) &&
       optional(node.x, value => Number.isFinite(value)) && optional(node.y, value => Number.isFinite(value)), '节点格式无效。');
     requireShape(node.team===undefined||node.type==='agent','只有 Agent 节点支持主管团队。');
     if (node.type === 'agent') {
@@ -69,6 +69,10 @@ export function graphFrom(raw: unknown): Graph {
       if (node.fields !== undefined) { fields(node.fields); requireShape((node.fields as unknown[]).length, '至少声明一个交付字段。'); }
       if (node.inputs !== undefined) fields(node.inputs, true);
     }
+    if(node.type==='approval'){
+      requireShape(optional(node.prompt,value=>text(value,3000)),'人工审批说明格式无效。');
+      if(node.inputs!==undefined)fields(node.inputs,true);
+    }
     if(node.type==='join')requireShape(optional(node.mergeArtifacts,value=>typeof value==='boolean'),'汇合产物设置无效。');
     if(node.type==='discussion'){
       requireShape(Array.isArray(node.participants)&&node.participants.every(id)&&optional(node.moderator,id)&&
@@ -80,7 +84,7 @@ export function graphFrom(raw: unknown): Graph {
     }
     if (node.type === 'join') requireShape(optional(node.joinMode, value => value === 'all' || value === 'any') &&
       optional(node.pairMode, value => value === 'task' || value === 'arrival'), '汇合格式无效。');
-    if (node.type === 'end') requireShape(optional(node.deliver, value => text(value, 220)) &&
+    if (node.type === 'end') requireShape(optional(node.requiredHumanApproval,id)&&optional(node.deliver, value => text(value, 220)) &&
       optional(node.finish, value => value === 'all' || value === 'first'), '交付格式无效。');
     if (node.type === 'loop') requireShape(optional(node.maxReworks, count), '返工上限无效。');
   }

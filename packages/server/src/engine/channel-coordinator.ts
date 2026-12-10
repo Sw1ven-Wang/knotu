@@ -59,7 +59,8 @@ export class Channels {
   }
 
   advanceChannels(row:RunRow,graph:Graph,state:RunState):boolean {
-    const dispatches=this.ctx.store.dispatches(row.id);
+    const dispatches=this.ctx.store.dispatches(row.id).filter(dispatch=>
+      dispatch.status==='waiting'&&(dispatch.wait_reason==='delegation'||dispatch.wait_reason==='meeting'));
     for(const dispatch of dispatches){
       if(dispatch.status==='waiting'&&!this.ctx.active.has(dispatch.id)&&this.ctx.discussionFlow.advanceTeamMeeting(row,dispatch))return true;
     }
@@ -68,13 +69,13 @@ export class Channels {
       const node=this.channelNode(graph,row.id,dispatch.node_key,dispatch.team_id);
       if(node?.type!=='agent'||!this.ctx.mayWriteShared(node))continue;
       const request=dispatch.turn_kind==='delegate'?this.delegateRequest(dispatch):this.workflowRequest(graph,state,dispatch);
-      this.ctx.store.db.prepare("UPDATE dispatches SET status='running' WHERE id=?").run(dispatch.id);
+      this.ctx.store.db.prepare("UPDATE dispatches SET status='running',wait_reason=NULL WHERE id=?").run(dispatch.id);
       this.ctx.dispatchEvent(dispatch,'running');
       this.ctx.changed(row.id);
       this.ctx.turn.launchDispatch(dispatch,node,request,true);
       return true;
     }
-    const queued=this.ctx.store.db.prepare("SELECT g.* FROM delegations g JOIN dispatches d ON d.id=g.parent_dispatch_id WHERE g.run_id=? AND g.status='queued' AND d.status='waiting' ORDER BY g.rowid")
+    const queued=this.ctx.store.db.prepare("SELECT g.* FROM delegations g JOIN dispatches d ON d.id=g.parent_dispatch_id WHERE g.run_id=? AND g.status='queued' AND d.status='waiting' AND d.wait_reason IN ('delegation','meeting') ORDER BY g.rowid")
       .all(row.id) as Delegation[];
     for(const assignment of queued){
       if(this.ctx.supervisors.expired(assignment.team_id)){

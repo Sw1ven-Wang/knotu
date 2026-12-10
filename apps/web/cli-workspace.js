@@ -121,7 +121,7 @@ function cliStepLibrary(edgeId,preferred){
   const initial=edges.find(e=>e.id===edgeId)||defaultInsertion(edges);
   const locations=Object.fromEntries(edges.map(e=>[e.id,find(e.from).name+' → '+find(e.to).name]));
   const picks=enabledCliEntries().map(([k,t])=>pickButton(k,{...cliBadge(k),action:t.command})).join('');
-  const controls=['branch','join','loop','end','discussion'].map(k=>pickButton(k,controlRoles[k])).join('');
+  const controls=['branch','join','loop','end','discussion','approval'].map(k=>pickButton(k,controlRoles[k])).join('');
   openDialog('添加步骤','<h3>执行工具</h3><div class="pickGrid cliPicks">'+picks+'</div><details class="settingsDetails"><summary>流程控制</summary><div class="pickGrid">'+controls+'</div></details>'+
     select('insertion','放置位置',{...locations,'detached':'单独放置到画布'},initial?.id||'detached')+'<footer><span class="grow"></span><button class="dark" id="insertStep">添加到流程</button></footer>');
   let chosen=enabledCliIds().includes(preferred)?preferred:enabledCliIds()[0]??'branch';

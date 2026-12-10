@@ -232,6 +232,15 @@ function paintPlanningBanner(){
  const counts=['added','changed','removed'].map(key=>['nodes','edges','channels'].reduce((n,group)=>n+(diff[group]?.[key]?.length||0),0));
  const canConfirm=!plannerBusy&&!canvasDraft.unsaved&&planningSession?.stage==='awaiting_structure'&&!planningSession.activeTurnId;
  banner.innerHTML='<div><strong>草稿预览</strong><span class="planLegend"><span class="planAdded">新增 '+counts[0]+'</span><span class="planChanged">修改 '+counts[1]+'</span><span class="planRemoved">删除 '+counts[2]+'</span></span></div>';
+ const approvals=graph.nodes.filter(node=>node.type==='approval');
+ if(approvals.length){
+  const summary=document.createElement('p');
+  const names=new Map(approvals.map(node=>[node.id,node.name]));
+  const gates=graph.nodes.filter(node=>node.type==='end'&&node.requiredHumanApproval);
+  summary.textContent='人工审批：'+approvals.map(node=>node.name).join('、')+
+   (gates.length?'。Git 发布仍需同 SHA 静态审核，并经过 '+gates.map(end=>names.get(end.requiredHumanApproval)+' → '+end.name).join('、')+'。':'');
+  banner.append(summary);
+ }
  const confirm=planButton('确认结构',confirmPlanningStructure,true);confirm.disabled=!canConfirm;
  const actions=[planButton('放弃草稿',abandonPlanning),confirm];
  if(canvasDraft.formalConflict)actions.unshift(planButton('对照正式版本',reviewPlanningBase));
@@ -368,6 +377,7 @@ function newPlannerWorkspace(id){
   if(id==='code-audit')return createReadOnlyAuditDesign(available);
   if(id==='discussion')return createDiscussionDesign();
   if(id==='leader')return createLeaderDesign();
+  if(id==='human-approval')return createHumanApprovalDesign();
   if(id==='code-review')return createCodeReviewDesign(false);
   if(id==='code-parallel')return createCodeReviewDesign(true);
   if(id==='dynamic-read'||id==='dynamic-write'){

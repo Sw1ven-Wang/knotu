@@ -51,7 +51,7 @@ export function assertPlanPermissions(graph: Graph, env: CompilePlanEnv) {
 }
 
 type PlanNode = Exclude<Node, AgentNode>;
-const controlNames = { start: '开始', end: '交付结果', branch: '分派任务', join: '汇合结果', loop: '退回修改', discussion: '多 Agent 讨论' };
+const controlNames = { start: '开始', end: '交付结果', branch: '分派任务', join: '汇合结果', loop: '退回修改', discussion: '多 Agent 讨论', approval:'人工审批' };
 function controlNode(type: PlanNode['type'], id: string): PlanNode {
   const base = { id, name: controlNames[type], x: 0, y: 0 };
   if (type === 'loop') return { ...base, type, maxReworks: 3 };
@@ -139,13 +139,13 @@ function rule(raw: unknown): Condition {
 function changeNode(flow: Graph, patch: Record<string, unknown>, env: CompilePlanEnv, path:string) {
   const nodeId = id(patch.id);
   let node = flow.nodes.find(item => item.id === nodeId);
-  const kind = choice(patch.type ?? node?.type, ['agent','start','end','branch','join','loop','discussion'], '节点类型');
+  const kind = choice(patch.type ?? node?.type, ['agent','start','end','branch','join','loop','discussion','approval'], '节点类型');
   if (node && node.type !== kind) throw Error('已有节点 '+nodeId+' 的类型不同，请使用新 ID');
   const common = ['id','type','name'];
   const options = {
     agent: ['team','cli','prompt','inputs','fields','delivery','permission','workspace','sessionPolicy','shareContext','summaryLimit','providerProfile'],
     discussion: ['topic','topicSource','inputs','participants','moderator','maxRounds','endWhen','keepRecentRounds'],
-    loop: ['maxReworks'], join: ['joinMode','pairMode','mergeArtifacts'], end: ['finish','deliver'], branch: [], start: [],
+    approval: ['inputs','prompt'], loop: ['maxReworks'], join: ['joinMode','pairMode','mergeArtifacts'], end: ['finish','deliver','requiredHumanApproval'], branch: [], start: [],
   };
   keys(patch, [...common, ...options[kind]], '节点');
   if (!node) {
@@ -186,6 +186,10 @@ function changeNode(flow: Graph, patch: Record<string, unknown>, env: CompilePla
     }
     if (patch.providerProfile !== undefined) node.providerProfile = patch.providerProfile === '' ? '' : id(patch.providerProfile);
   }
+  if(node.type==='approval'){
+    if(patch.inputs!==undefined)node.inputs=at(path+'.inputs',patch.inputs,()=>fields(patch.inputs,true));
+    if(patch.prompt!==undefined)node.prompt=patch.prompt===''?'':text(patch.prompt,'审批说明',3000);
+  }
   if (node.type === 'discussion') {
     if (patch.topic !== undefined) node.topic = text(patch.topic, '议题', 24000);
     if (patch.topicSource !== undefined) node.topicSource = text(patch.topicSource, '议题来源', 220);
@@ -201,6 +205,9 @@ function changeNode(flow: Graph, patch: Record<string, unknown>, env: CompilePla
   if (node.type === 'join' && patch.mergeArtifacts !== undefined) node.mergeArtifacts = flag(patch.mergeArtifacts, false);
   if (node.type === 'join' && patch.pairMode !== undefined) node.pairMode = at(path+'.pairMode',patch.pairMode,()=>
     choice(patch.pairMode,['task','arrival'],'汇合配对方式'));
+  if(node.type==='end'&&Object.hasOwn(patch,'requiredHumanApproval'))
+    node.requiredHumanApproval=patch.requiredHumanApproval==null||patch.requiredHumanApproval===''?undefined:
+      at(path+'.requiredHumanApproval',patch.requiredHumanApproval,()=>id(patch.requiredHumanApproval));
   if (node.type === 'end' && patch.finish !== undefined) node.finish = choice(patch.finish, ['all','first'], '交付方式');
   if (node.type === 'end' && Object.hasOwn(patch,'deliver')) node.deliver = at(path+'.deliver',patch.deliver,()=>delivery(patch.deliver));
 }

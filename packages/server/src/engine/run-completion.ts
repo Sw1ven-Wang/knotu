@@ -21,6 +21,7 @@ export class RunCompletion {
       throw new HttpError(409,'此运行不能以审核未通过结束。');
     this.ctx.store.transaction(()=>{
       this.ctx.channelFlow.cancelChannels(id);
+      this.ctx.store.cancelHumanRequests(id);
       this.ctx.quota.cancel(id);
       this.ctx.store.writeRun(id,this.ctx.store.state(row),'done','返工已达到上限，审核未通过，候选提交仍可检查。');
       this.ctx.store.log(id,[{title:'审核未通过',output:'用户结束已达到返工上限的运行。'}]);
@@ -39,6 +40,7 @@ export class RunCompletion {
       this.ctx.store.db.prepare("UPDATE dispatches SET status='cancelled',ended_at=? WHERE run_id=? AND status IN ('running','waiting','interrupted','retrying')")
         .run(this.ctx.store.timestamp(), id);
       this.ctx.channelFlow.cancelChannels(id,true);
+      this.ctx.store.cancelHumanRequests(id);
       this.ctx.artifactFlow.logFinished(id, state, graph);
     }
   }

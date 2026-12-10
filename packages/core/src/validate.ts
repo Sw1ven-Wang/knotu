@@ -68,7 +68,7 @@ export function validateGraph(graph: Graph, { connected = true }: { connected?: 
         issues.push({code:'discussion',nodeId:node.id,message:node.name+' 的参与者、主持人或讨论设置无效。'});
       }
     }
-    if (node.type !== 'agent'&&node.type!=='discussion') continue;
+    if (node.type !== 'agent'&&node.type!=='discussion'&&node.type!=='approval') continue;
     const catalog = inputSources(graph, node);
     if(node.type==='discussion'&&node.topicSource&&catalog.get(node.topicSource)?.type!=='string'&&
       !node.inputs?.some(input=>input.name===node.topicSource&&input.type==='string')){
@@ -108,7 +108,7 @@ export function validateGraph(graph: Graph, { connected = true }: { connected?: 
       if (!schema(from).some(field => field.name === binding.source)) issue('binding', prefix + '消息字段 ' + binding.source + ' 已失效');
     }
     for (const [name, source] of Object.entries(edge.inputMap ?? {})) {
-      const target = (((to.type === 'agent'||to.type==='discussion') && to.inputs) || [goalInput()]).find(field => field.name === name);
+      const target = (((to.type === 'agent'||to.type==='discussion'||to.type==='approval') && to.inputs) || [goalInput()]).find(field => field.name === name);
       if (!target || !schema(from).some(field => field.name === source && field.type === target.type)) {
         issue('input-map', prefix + source + ' → ' + name + ' 不存在或类型不匹配');
       }
@@ -150,6 +150,18 @@ export function validateGraph(graph: Graph, { connected = true }: { connected?: 
     return seen;
   }
   const reachable = walk([starts[0].id], 'from', 'to'), deliverable = walk(ends.map(node => node.id), 'to', 'from');
+  for(const end of ends){
+    if(end.type!=='end'||!end.requiredHumanApproval)continue;
+    const approval=byId.get(end.requiredHumanApproval);
+    const withoutApproval=new Set<string>([starts[0].id]);
+    for(const id of withoutApproval)for(const edge of graph.edges){
+      if(edge.from===id&&edge.to!==end.requiredHumanApproval)withoutApproval.add(edge.to);
+    }
+    if(approval?.type!=='approval'||!reachable.has(approval.id)||withoutApproval.has(end.id)||
+      approval.inputs?.filter(input=>input.type==='artifact').length!==1||
+      !end.deliver||end.deliver==='auto'||!artifactDeliverySources(graph,end.id,(_node,field)=>field.artifactKind!=='file').length)
+      issues.push({code:'human-approval',nodeId:end.id,message:end.name+'：发布门禁需要每条路径经过同一个人工审批节点，并明确绑定一个 Git 候选产物。'});
+  }
   const channelReachable = new Set(reachable);
   for(const node of graph.nodes)if(node.type==='discussion'&&reachable.has(node.id)){
     for(const id of [...(node.participants??[]),node.moderator])if(id)channelReachable.add(id);

@@ -3,13 +3,15 @@ function editNode(n){
   if(n?.type==='agent')return !running&&(canvasDraft||!currentRun&&!webState.designs.some(entry=>entry.id===graph.uid&&entry.hasRuns))?
     editCliStep(n):openNodeSession(n);
   if(running||!n)return;
+  if(n.type==='approval')return editApproval(n);
   const meta=appearance(n);
   let options='';
   if(n.type==='join')options=select('joinMode','何时继续',{all:'同一任务的各路结果都到齐',any:'每收到一路就继续'},n.joinMode||'all')+select('pairMode','多条数据如何配对',{task:'按同一任务配对',arrival:'按各路到达顺序'},n.pairMode||'task')+select('mergeArtifacts','合并 Git 产物',{no:'关闭',yes:'按输入顺序合并'},n.mergeArtifacts?'yes':'no');
   if(n.type==='end'){
     const sources={'auto':'自动选择交付物'};
     for(const prior of ancestors(n.id))for(const f of schema(prior))sources[prior.id+'.'+f.name]=prior.name+' · '+(f.note||f.name);
-    options=select('deliver','交付内容',sources,n.deliver||'auto')+select('finish','到达后',{all:'收集全部交付',first:'获得首个合格结果即停止'},n.finish||'all');
+    options=select('deliver','交付内容',sources,n.deliver||'auto')+select('finish','到达后',{all:'收集全部交付',first:'获得首个合格结果即停止'},n.finish||'all')+
+      select('requiredHumanApproval','Git 发布前人工审批',{'':'未配置',...Object.fromEntries(ancestors(n.id).filter(node=>node.type==='approval').map(node=>[node.id,node.name]))},n.requiredHumanApproval??'');
   }
   if(n.type==='start')options='<p>从运行面板的任务目标与原始材料开始。</p>';
   if(n.type==='loop')options=field('maxReworks','最多返工几次？',n.maxReworks??0,'number')+'<small>达到上限时保存稿件并暂停。填 0 可持续返工，直至检查通过或达到工作流总步数上限。</small>';
@@ -27,6 +29,7 @@ function editNode(n){
       patch.maxReworks=limit;
     }
     for(const prop of ['deliver','finish','joinMode','pairMode'])if(v[prop])patch[prop]=v[prop];
+    if(n.type==='end')patch.requiredHumanApproval=v.requiredHumanApproval||undefined;
     if(n.type==='join')patch.mergeArtifacts=v.mergeArtifacts==='yes';
     Object.assign(n,patch);
     return true;
@@ -161,6 +164,18 @@ function paintDiscussion(node){
     }).join('')+state.briefings.filter(brief=>brief.round===round).map(brief=>'<p><b>主持人小结</b> '+esc(brief.summary)+'</p>').join('')+
     '</section>').join('')+(state.conclusion?'<h3>最终结论</h3><p>'+esc(state.conclusion)+'</p>':'');
  }).join('');
+}
+function editApproval(node){
+ form('编辑人工审批',field('name','名称',node.name)+area('prompt','审批说明',node.prompt??'')+
+  '<p>连线可根据 approved 选择发布或返工。驳回意见可通过 comment 传给返工步骤。</p>'+inputPickerMarkup+
+  nextStepOptions(node),values=>{
+   const inputs=readInputs();if(!inputs||!values.name.trim()||values.prompt.length>3000)return false;
+   Object.assign(node,{name:values.name.trim(),prompt:values.prompt,inputs});
+  },()=>{
+   graph.nodes=graph.nodes.filter(other=>other!==node);
+   graph.edges=graph.edges.filter(edge=>edge.from!==node.id&&edge.to!==node.id);
+  });
+ const readInputs=mountInputPicker(node);
 }
 function editDiscussion(node){
  const agents=graph.nodes.filter(isTaskNode);

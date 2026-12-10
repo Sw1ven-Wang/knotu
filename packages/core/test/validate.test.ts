@@ -34,3 +34,18 @@ test('rejects cycles without a bounded loop while editing and running',()=>{
     [edge('start','a'),edge('a','loop'),edge('loop','a'),edge('a','end')],{limit:0});
   expect(validateGraph(unbounded,{connected:false}).map(issue=>issue.code)).toContain('unbounded-loop');
 });
+
+test('requires a reachable approval with one candidate binding on every gated delivery path',()=>{
+  const writer=agent('writer',{fields:[{name:'artifact',type:'artifact',artifactKind:'git-commit'}]});
+  const candidate={name:'candidate',type:'artifact',source:'writer.artifact',first:true,rework:true} as const;
+  const gate={id:'review',name:'人工审批',type:'approval',inputs:[candidate]} as const;
+  const gatedEnd={...end,type:'end',deliver:'writer.artifact',requiredHumanApproval:'review'} as const;
+  const build=(nodes= [start,writer,{...gate,inputs:[candidate]},gatedEnd])=>
+    workflow(nodes,[edge('start','writer'),edge('writer','review'),edge('review','end')]);
+  const valid=build();
+  expect(validateGraph(valid)).toEqual([]);
+  expect(validateGraph({...valid,edges:[...valid.edges,edge('writer','end')]}).map(issue=>issue.code)).toContain('human-approval');
+  expect(validateGraph(build([start,writer,{...gate,inputs:[]},gatedEnd])).map(issue=>issue.code)).toContain('human-approval');
+  expect(validateGraph(build([start,writer,{...gate,inputs:[candidate]},
+    {...gatedEnd,requiredHumanApproval:'writer'}])).map(issue=>issue.code)).toContain('human-approval');
+});

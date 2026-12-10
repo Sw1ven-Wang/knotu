@@ -4,7 +4,7 @@ function report(text){message=text;$('#status').textContent=text;drawLogs()}
 function record(title,output,details){records.push({title,output,...details});if(records.length>200)records.shift();drawLogs()}
 async function launch(){
  if(running||runAction||preflightBusy)return;
- if(!canvasDraft&&!graph.nodes.some(n=>n.type==='agent')){openPanel('chat');return report('请先在画布上添加 CLI 步骤。')}
+ if(!canvasDraft&&!graph.nodes.some(n=>n.type==='agent'||n.type==='approval')){openPanel('chat');return report('请先在画布上添加 CLI 或人工审批步骤。')}
  preflightBusy=true;
  try{
   const id=graph.uid, result=await preflight({show:false,committed:true});

@@ -26,7 +26,7 @@ function engineName(){
 function nodeSub(n){
   const isolation=currentRun?.nodeProgress?.find(node=>node.id===n.id)?.isolationWarning;
   if(isolation)return '外层隔离未启用';
-  if(waiting.has(n.id))return waitingForMeeting(currentRun,n.id)?'等待讨论结论':'等待委托结果';
+  if(waiting.has(n.id))return waitLabel(currentRun,n.id);
  if(active.has(n.id))return '正在处理';
   const meta=appearance(n);
   if(badgesDone.has(n.id))return '已完成 '+badgesDone.get(n.id)+' 次';
@@ -110,8 +110,8 @@ function renderStepList(){
   }).join('');
 }
 function progressView(){
-  const list=graph.nodes.filter(isTaskNode);
-  return '<div class="progressList">'+list.map(n=>'<div class="'+(active.has(n.id)?'working':badgesDone.has(n.id)?'finished':'')+'">'+roleBadge(appearance(n))+'<b>'+esc(n.name)+'</b><small>'+ (waiting.has(n.id)?'等待委托结果':active.has(n.id)?'处理中':badgesDone.has(n.id)?'已完成':'等待交接')+'</small></div>').join('')+'</div>';
+  const list=graph.nodes.filter(node=>isTaskNode(node)||node.type==='approval');
+  return '<div class="progressList">'+list.map(n=>'<div class="'+(active.has(n.id)?'working':badgesDone.has(n.id)?'finished':'')+'">'+roleBadge(appearance(n))+'<b>'+esc(n.name)+'</b><small>'+ (waiting.has(n.id)?waitLabel(currentRun,n.id):active.has(n.id)?'处理中':badgesDone.has(n.id)?'已完成':'等待交接')+'</small></div>').join('')+'</div>';
 }
 function reportMarkup(value){
   const text=typeof value==='string'?value:JSON.stringify(value,null,2);
@@ -160,6 +160,8 @@ function renderRunner(){
     if($('#viewPausedNode'))$('#viewPausedNode').onclick=()=>editNode(find(paused.failedNode));
     if($('#showRunnerTask'))$('#showRunnerTask').onclick=()=>{sideTab='task';renderRunner()};
   }
+  if(currentRun&&(sideTab==='result'||currentRun.interactions?.some(request=>request.status==='open')))
+    body.prepend(...approvalCards(currentRun));
   if(currentRun?.conflict)renderArtifactConflict(body,currentRun);
   if(sideTab==='result'&&currentRun?.release)renderPublishedArtifact(body,currentRun);
   if(sideTab==='result'&&currentRun){

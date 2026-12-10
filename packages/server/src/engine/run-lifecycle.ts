@@ -26,7 +26,7 @@ export class RunLifecycle {
     if (issues.length) throw new HttpError(422, issues.map(issue => issue.message).join('\n'));
     const releaseIssues=teamReleaseIssues(graph,Boolean(base));
     if(releaseIssues.length)throw new HttpError(422,releaseIssues.map(issue=>issue.summary).join('\n'));
-    if (!graph.goal.trim() || !graph.nodes.some(node => node.type === 'agent')) throw new HttpError(422, '请填写任务目标并添加 Agent。');
+    if (!graph.goal.trim() || !graph.nodes.some(node => node.type === 'agent'||node.type==='approval')) throw new HttpError(422, '请填写任务目标并添加 Agent 或人工审批。');
     if (graph.nodes.some(node => node.type === 'agent' && (!cliIds.includes(node.cli) || !node.prompt.trim()))) {
       throw new HttpError(422, '请为每个 Agent 选择 CLI 并填写任务。');
     }
@@ -75,8 +75,11 @@ export class RunLifecycle {
     const cancelled = this.ctx.store.transaction(() => {
       const row = this.ctx.store.run(id);
       if (row.status !== 'running') return [];
-      const dispatches = this.ctx.store.dispatches(id).filter(item => item.status === 'running'||item.status==='waiting');
-      this.ctx.store.db.prepare("UPDATE dispatches SET status='cancelled',ended_at=? WHERE run_id=? AND status IN ('running','waiting')").run(this.ctx.store.timestamp(), id);
+      const dispatches = this.ctx.store.dispatches(id).filter(item =>
+        (item.status==='running'||item.status==='waiting')&&
+        !(item.status==='waiting'&&item.wait_reason==='human'&&item.process_clean===1&&!item.cleanup_error));
+      const cancel=this.ctx.store.db.prepare("UPDATE dispatches SET status='cancelled',ended_at=? WHERE id=?");
+      for(const dispatch of dispatches)cancel.run(this.ctx.store.timestamp(),dispatch.id);
       this.ctx.channelFlow.cancelChannels(id,false,true);
       this.ctx.supervisors.suspend(id);
       for(const dispatch of dispatches)this.ctx.sessions.idle(dispatch.session_id);
@@ -84,7 +87,7 @@ export class RunLifecycle {
       if(manual)this.ctx.store.requireManualReplay(id);
       const pauseReason=manual&&!manualReplayRequired(reason)?reason+' '+manualReplayNotice:reason;
       const previous=this.ctx.store.state(row);
-      const state=resume(previous);
+      const state=this.ctx.store.restoreHumanWait(id,resume(previous));
       if(manual&&previous.failedNode){
         state.failedNode=previous.failedNode;
         state.failure=previous.failure;
@@ -116,6 +119,7 @@ export class RunLifecycle {
       store.db.prepare("UPDATE dispatches SET status='cancelled',ended_at=? WHERE run_id=? AND status IN ('running','waiting','interrupted','retrying')").run(now,id);
       store.db.prepare("UPDATE discussions SET status='cancelled' WHERE run_id=? AND status IN ('running','interrupted')").run(id);
       this.ctx.channelFlow.cancelChannels(id);
+      store.cancelHumanRequests(id);
       this.ctx.supervisors.suspend(id);
       this.ctx.quota.cancel(id);
       for(const dispatch of pending)this.ctx.sessions.idle(dispatch.session_id);
@@ -165,11 +169,10 @@ export class RunLifecycle {
       if(this.ctx.closed)throw new HttpError(409,'Weave 正在关闭。');
       this.ctx.quota.consume(id,scheduledAt);
       this.ctx.store.db.prepare("UPDATE runs SET manual_replay=0 WHERE id=?").run(id);
-      const state=resume(this.ctx.store.state(row));
-      if(row.reason?.startsWith('额度等待 · ')){
-        const waiting=new Set(allDispatches.filter(dispatch=>dispatch.turn_kind==='workflow'&&dispatch.status==='waiting').map(dispatch=>dispatch.token_id));
-        state.running=this.ctx.store.state(row).running.filter(token=>waiting.has(token));
-      }
+      const state=this.ctx.store.restoreHumanWait(id,resume(this.ctx.store.state(row)));
+      const waiting=new Set(allDispatches.filter(dispatch=>dispatch.turn_kind==='workflow'&&dispatch.status==='waiting'&&
+        (dispatch.wait_reason==='delegation'||dispatch.wait_reason==='meeting')).map(dispatch=>dispatch.token_id));
+      for(const token of state.queue)if(waiting.has(token.uid)&&!state.running.includes(token.uid))state.running.push(token.uid);
       this.ctx.store.writeRun(id,state,'running');
     });
     this.ctx.quota.disarm(id);

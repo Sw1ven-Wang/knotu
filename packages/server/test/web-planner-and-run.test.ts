@@ -97,3 +97,47 @@ test('workflow switch flushes the pending save and ignores the previous workflow
   expect(b.evaluate('graph.goal')).toBe('初始目标');
   expect(b.requests.some(request=>request.method==='PUT')).toBe(false);
 });
+
+test('approval cards restore from run state, render untrusted strings as text and disable paused or stale decisions',async()=>{
+  const sha='f'.repeat(40), untrusted='<img src=x onerror="alert(1)">';
+  const approval={id:'approval',runId:'run-a',versionId:'v-a',nodeId:'human',tokenId:'4',
+    status:'open',revision:2,snapshot:{title:untrusted,instructions:untrusted,summary:untrusted,round:1},
+    candidate:{id:'artifact',sha}};
+  const run={...webRun('run-a','a'),status:'running',revision:3,waiting:['human'],
+    waitReasons:{human:'approval'},interactions:[approval]};
+  const cancelled={...run,status:'done',revision:4,interactions:[{...approval,revision:3,status:'cancelled'}]};
+  const web=await loadWeb({handle:request=>{
+    if(request.path.endsWith('/diff'))return {sha,base:'0'.repeat(40),diff:untrusted};
+    if(request.method==='POST')return Response.json({error:'审批已失效'},{status:409});
+    if(request.path==='/api/runs/run-a')return cancelled;
+  }});
+  web.socket.receive({type:'run',run:{...run,status:'paused'}});
+  let card=web.select('.approvalCard');
+  expect(card.textContent).toContain('等待人工审批');
+  expect(card.textContent).toContain(sha);
+  expect(card.textContent).toContain(untrusted);
+  expect(card.querySelector('img')).toBeNull();
+  expect(button(card,'批准').disabled).toBe(true);
+  button(card,'查看候选 diff').click();
+  await vi.waitFor(()=>expect(web.select('.approvalDiff').textContent).toBe(untrusted));
+  expect(web.select('.approvalDiff').querySelector('img')).toBeNull();
+  web.evaluate('dlg.close()');
+  web.socket.receive({type:'run',run});
+  web.input('.approvalCard textarea','请核对','input');
+  web.socket.receive({type:'run',run});
+  card=web.select('.approvalCard');
+  expect(card.querySelector('textarea')?.value).toBe('请核对');
+  button(card,'驳回').click();
+  await vi.waitFor(()=>expect(web.select('.approvalCard').textContent).toContain('审批已取消'));
+  expect(web.requests).toContainEqual({path:'/api/runs/run-a/interactions/approval',method:'POST',
+    body:{expectedRevision:2,decision:'reject',comment:'请核对'}});
+  expect(button(web.select('.approvalCard'),'批准')).toBeUndefined();
+});
+
+test('the human approval template includes a valid gated release and the rejection feedback loop',async()=>{
+  const web=await loadWeb();
+  const design=web.evaluate<ReturnType<typeof webGraph>>('createHumanApprovalDesign()');
+  expect(design.nodes.find(node=>node.id==='end')).toMatchObject({requiredHumanApproval:'human-approval'});
+  expect(design.edges).toContainEqual(expect.objectContaining({from:'human-approval',to:'human-rework',field:'approved',value:'false'}));
+  expect(web.evaluate('WeaveCore.validateGraph(createHumanApprovalDesign())')).toEqual([]);
+});
