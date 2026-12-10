@@ -254,6 +254,28 @@ test('downloads and extracts the fixed socat package without invoking a shell or
   expect(dependencyCommand(['socat'],'apt')).toBe('sudo apt install socat');
 });
 
+test.each([['libwrap.so.0','libwrap0'],['libssl.so.3','socat']])(
+  'reports the loader error for %s and offers a fixed system command',async(library,packageName)=>{
+    const run:NonNullable<Parameters<typeof installSocat>[0]>=async(file,args,options)=>{
+      expect(options.shell).toBe(false);
+      if(file==='/usr/bin/apt-get')await writeFile(join(options.cwd,'socat_fixture.deb'),'fake');
+      else if(file==='/usr/bin/dpkg-deb'){
+        const dir=join(options.cwd,'extracted','usr','bin');
+        await mkdir(dir,{recursive:true});
+        await writeFile(join(dir,'socat'),'fake binary');
+      }else{
+        expect(args).toEqual(['-V']);
+        throw Object.assign(Error('exited'),{code:127,stderr:file+': error while loading shared libraries: '+library+': cannot open shared object file'});
+      }
+    };
+    const destination=join(directory,'library-check');
+    await expect(installSocat(run,destination)).rejects.toMatchObject({
+      status:422,message:expect.stringContaining(library),command:'sudo apt install '+packageName,
+    });
+    await expect(stat(destination)).rejects.toMatchObject({code:'ENOENT'});
+  }
+);
+
 test('collects a completed registered tree and preserves a user worktree',async()=>{
   if(process.platform!=='linux')return;
   const base=await initArtifactRepo();

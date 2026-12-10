@@ -38,7 +38,7 @@ function envRepairNotice(value){
   '<dl><dt>修复前</dt><dd>'+esc(before.summary)+'</dd><dt>修复后</dt><dd>'+
   esc(after?.summary??(outcome.status==='done'?'请查看检测结果。':'可返回检测项查看手动操作说明。'))+'</dd></dl>'+
   (outcome.output?'<details open><summary>命令输出</summary><pre>'+esc(outcome.output)+'</pre></details>':'')+
-  (outcome.next?'<p>'+esc(outcome.next.effect)+'</p>':'')+'</div>';
+  (outcome.next?'<p>'+esc(outcome.next.effect)+'</p>'+envCommandMarkup(outcome.next.command):'')+'</div>';
 }
 function askEnvironmentRepair(check,remedy,back){
  openDialog(remedy.title,'<section class="envView"><dl class="envConfirm"><dt>会改变什么</dt><dd>'+esc(remedy.effect)+

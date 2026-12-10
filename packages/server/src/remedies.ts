@@ -5,7 +5,7 @@ import type { Cli } from '@weave/core';
 import { localDependencies, redactSecrets } from './cli-environment.js';
 import type { Engine } from './engine.js';
 import type { Check, CheckEvent, Environment } from './environment.js';
-import { canInstallSocat, dependencyCommand, fixMode, installCli, installSocat, modeMismatch, npmCommand, packages, pinnedPackage } from './remedy-host.js';
+import { canInstallSocat, dependencyCommand, fixMode, installCli, installSocat, MissingSocatLibrary, modeMismatch, npmCommand, packages, pinnedPackage } from './remedy-host.js';
 import type { ModeItem } from './remedy-host.js';
 import { claudeSandbox, cliIds, resolveCommand } from './runner.js';
 import { HttpError } from './store.js';
@@ -217,6 +217,8 @@ export class Remedies {
   }
 
   private async errorDetails(error:unknown){
+    if(error instanceof MissingSocatLibrary)return {summary:error.message,
+      next:manual('安装缺失的共享库','请在 Orca 或本机终端运行命令，完成后重新检测。',error.command)};
     if(error instanceof HttpError)return {summary:error.message};
     const err=error as {code?:number|string;stderr?:string;stdout?:string};
     const secrets=Object.entries(process.env).flatMap(([key,value])=>value&&/SECRET|TOKEN|KEY|PASSWORD|AUTH|PROXY/i.test(key)?[value]:[]);
@@ -267,14 +269,14 @@ export class Remedies {
 
   private execute(task:Task,trigger:'auto'|'confirmed'):Promise<Result>{
     const {remedy}=task,key=this.runningKey(task);
-    const result=(status:Result['status'],summary:string,output?:string):Result=>{
+    const result=(status:Result['status'],summary:string,output?:string,manualNext?:Remedy):Result=>{
       this.audit(remedy.id,remedy.tier,status,summary,trigger,this.taskTarget(task));
-      const next=status==='failed'?(trigger==='auto'?this.manualFailure(task,summary):
-        manual('下一步','按检测项的终端说明手动处理，完成后重新检测。')):undefined;
+      const next=status==='failed'?(manualNext??(trigger==='auto'?this.manualFailure(task,summary):
+        manual('下一步','按检测项的终端说明手动处理，完成后重新检测。'))):undefined;
       return {id:remedy.id,title:remedy.title,status,summary,output,next};
     };
     const promise=Promise.resolve().then(task.run).then(summary=>result('done',summary),async error=>{
-      const {summary,output}=await this.errorDetails(error);return result('failed',summary,output);
+      const {summary,output,next}=await this.errorDetails(error);return result('failed',summary,output,next);
     }).finally(()=>this.running.delete(key));
     this.running.set(key,promise);
     return promise;

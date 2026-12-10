@@ -60,6 +60,15 @@ export function canInstallSocat(){
   return distribution()==='apt'&&existsSync('/usr/bin/apt-get')&&existsSync('/usr/bin/dpkg-deb');
 }
 
+export class MissingSocatLibrary extends HttpError {
+  readonly command:string;
+  constructor(library:string){
+    const packageName=library==='libwrap.so.0'?'libwrap0':undefined;
+    super(422,'socat 缺少系统共享库 '+library+(packageName?'（软件包 '+packageName+'）':'')+'，请先在系统中安装依赖。');
+    this.command='sudo apt install '+(packageName??'socat');
+  }
+}
+
 export async function installSocat(run:RunCommand=execute, destination=localDependencies()){
   const env=cliEnvironment(process.env);
   const temp=await realpath(await mkdtemp(join(tmpdir(),'weave-deps-')));
@@ -71,7 +80,13 @@ export async function installSocat(run:RunCommand=execute, destination=localDepe
     await run('/usr/bin/dpkg-deb',['--extract',join(temp,files[0]),join(temp,'extracted')],options);
     const binary=join(temp,'extracted','usr','bin','socat');
     if(!(await lstat(binary)).isFile()||await realpath(binary)!==binary)throw new HttpError(422,'软件包不含可用的 socat 文件。');
-    await run(binary,['-V'],options);
+    try{await run(binary,['-V'],options);}
+    catch(error){
+      const stderr=(error as {stderr?:string}|null)?.stderr??'';
+      const library=stderr.match(/(?:error while loading shared libraries:|Error loading shared library)\s+([A-Za-z0-9_.+-]+):/i)?.[1];
+      if(library)throw new MissingSocatLibrary(library);
+      throw error;
+    }
     await privateDir(destination);
     const stage=await mkdtemp(join(destination,'.install-'));
     try{
