@@ -134,31 +134,6 @@ export class Artifacts {
     if(createHash('sha256').update(content).digest('hex')!==ref.sha)throw new HttpError(409,'文件产物的内容校验失败。');
     return {content,name:basename(String(ref.path))};
   }
-  async materialize(run:string,inputs:Data,directory:string):Promise<Data>{
-    const paths=new Map<string,string>();
-    let bytes=0;
-    for(const ref of this.references(run,inputs)){
-      if(ref.kind!=='file')continue;
-      bytes+=Number(ref.bytes);
-      if(paths.size>=64||bytes>64*1024*1024)throw new HttpError(422,'本回合文件产物超过物化上限。');
-      const file=await this.content(run,ref.id);
-      const folder=join(directory,'inputs',ref.id);
-      await mkdir(folder,{recursive:true,mode:0o700});
-      const name=file.name.replace(/[^\p{L}\p{N}_. -]/gu,'_').slice(0,120);
-      const path=join(folder,name&&name!=='.'&&name!=='..'?name:'artifact');
-      await writeFile(path,file.content,{flag:'wx',mode:0o444});
-      paths.set(ref.id,path);
-    }
-    if(!paths.size)return inputs;
-    const visit=(value:unknown,depth:number):unknown=>{
-      if(!value||typeof value!=='object'||depth>24)return value;
-      const ref=this.reference(run,value), localPath=ref&&paths.get(ref.id);
-      if(ref&&localPath)return {...ref,localPath};
-      if(Array.isArray(value))return value.map(item=>visit(item,depth+1));
-      return Object.fromEntries(Object.entries(value).map(([key,item])=>[key,visit(item,depth+1)]));
-    };
-    return visit(inputs,0) as Data;
-  }
   gitReferences(run:string,value:unknown):Artifact[]{
     const raw=Array.isArray(value)?value:[value];
     if(!raw.length||raw.length>8)throw new HttpError(422,'请选择 1–8 个本次运行的 Git 产物。');

@@ -389,12 +389,26 @@ export class Store {
         run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
         token_uid TEXT NOT NULL, sha TEXT NOT NULL
       ); PRAGMA user_version=40;`));
+      // An additive journal can be ignored by the previous in-process reader.
+      this.db.exec(`CREATE TABLE IF NOT EXISTS runner_tool_calls(
+        dispatch_id TEXT NOT NULL REFERENCES dispatches(id) ON DELETE CASCADE,
+        turn_id TEXT NOT NULL, attempt INTEGER NOT NULL, call_id TEXT NOT NULL,
+        request_hash TEXT NOT NULL, result TEXT,
+        PRIMARY KEY(dispatch_id,turn_id,attempt,call_id)
+      );`);
     } catch (error) { this.db.close(); throw error; }
   }
   transaction<T>(fn: () => T): T {
-    this.db.exec('BEGIN IMMEDIATE');
-    try { const result = fn(); this.db.exec('COMMIT'); return result; }
-    catch (error) { this.db.exec('ROLLBACK'); throw error; }
+    const nested=this.db.isTransaction;
+    this.db.exec(nested?'SAVEPOINT weave_transaction':'BEGIN IMMEDIATE');
+    try {
+      const result=fn();
+      this.db.exec(nested?'RELEASE weave_transaction':'COMMIT');
+      return result;
+    }catch(error){
+      this.db.exec(nested?'ROLLBACK TO weave_transaction; RELEASE weave_transaction':'ROLLBACK');
+      throw error;
+    }
   }
   // Call only with the separate SQLite owner lock held. Acquiring it proves
   // any previous writer has released the OS-level lock, even after a crash.

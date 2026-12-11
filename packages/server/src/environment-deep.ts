@@ -74,8 +74,8 @@ export async function deepTurn(options:{
       signal:AbortSignal.any([options.signal,delay]),
       mcp:mcp?{command:process.execPath,args:[entry,'mcp','--credential-file',credential.path]}:undefined,
       toolRule:fallback?.rule,
-      onProcess:processIdentity=>{
-        identity=processIdentity;options.onProcess(processIdentity);
+      onProcess:async processIdentity=>{
+        await options.onProcess(processIdentity);identity=processIdentity;
         launch=true;set('start','ok','以'+(permission==='read-only'?'只读':'工作区可写')+'权限启动。');
       },
       onCleanup:options.onCleanup,

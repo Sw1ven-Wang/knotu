@@ -1,12 +1,13 @@
+import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { Cli, Data, Permission } from '@weave/core';
+import type { Cli, Permission } from '@weave/core';
 import { adapters } from './adapters/index.js';
 import { encodeToolArguments, fallbackCommand } from './agent-tools.js';
 import type { AgentTools, Tool } from './agent-tools.js';
-import type { Artifacts } from './artifacts.js';
+import { wire } from './runner-protocol.js';
 import { deepTurn } from './environment-deep.js';
-import type { DeepTurn, ExecutionRunner, ProcessIdentity, RunnerTurn, TurnIsolation, TurnToolAccess } from './execution-runner.js';
+import type { DeepTurn, ExecutionRunner, ProcessIdentity, RunnerTurn, TurnToolAccess } from './execution-runner.js';
 import { homeIsolationStatus, homeMounts, isolateRepository, isolateTurn, probeBwrap, staticIsolationWarning } from './member-isolation.js';
 import { connectionOwner, ownsTurnConnection, stopRecordedProcess } from './process-tree.js';
 import { makeAdapter, resolveCommand } from './runner.js';
@@ -25,7 +26,6 @@ export type LocalExecutionRunnerOptions = {
   providerDirectory:string;
   tools:AgentTools;
   turnFiles:TurnFiles;
-  artifacts:Artifacts;
   timeoutOverride?:number;
   idleTimeoutMs:number;
   turnTimeoutMs:number;
@@ -33,8 +33,7 @@ export type LocalExecutionRunnerOptions = {
 
 export class LocalExecutionRunner implements ExecutionRunner {
   private readonly native = new Map<Cli,CliAdapter>();
-  private readonly launchers = new WeakMap<TurnIsolation,string>();
-  private readonly transports = new WeakMap<TurnToolAccess,ToolTransport>();
+  private readonly transports = new Map<string,ToolTransport>();
 
   constructor(private readonly options:LocalExecutionRunnerOptions){
     const {workspace,timeoutOverride,idleTimeoutMs,turnTimeoutMs}=options;
@@ -62,26 +61,27 @@ export class LocalExecutionRunner implements ExecutionRunner {
       homeStatus:homeIsolationStatus(cli,permission,Boolean(planning||member||staticIsolation()),bubblewrap||{nested:false}),
       mountState:Boolean(outer&&permission!=='full'&&(planning||member||staticIsolation())&&!nestedUnavailable),
     };
-    if(outer)this.launchers.set(isolation,outer);
     return isolation;
   }
 
   createTurnDirectory(){return this.options.turnFiles.create();}
   removeTurnDirectory(directory:string){this.options.turnFiles.remove(directory);}
   sweepTurnDirectories(){this.options.turnFiles.sweep();}
-  materializeInputs(runId:string,inputs:Data,directory:string){
-    return this.options.artifacts.materialize(runId,inputs,directory);
-  }
-
   openTools(directory:string,offers:Tool[],options:Parameters<ExecutionRunner['openTools']>[2]){
-    const credential=this.options.tools.open(directory,offers,(name,args)=>options.call(name,args,credential.token),(client,server)=>{
+    const id=randomUUID();
+    const credential=this.options.tools.open(directory,offers,async(name,args,callId)=>{
+      const request=wire({...options.address,type:'toolRequest',name,args:options.scrub(args,credential.token),callId});
+      const result=await options.call(request.name,request.args,credential.token,request.callId);
+      const reply=wire({...options.address,type:'toolReply',callId,result:options.scrub(result,credential.token)});
+      return reply.result;
+    },(client,server)=>{
       const allowed=ownsTurnConnection(options.process(),client,server);
       if(!allowed)options.onUnauthorized();
       return allowed;
     });
     const transport:ToolTransport={path:credential.path,token:credential.token};
     const access:TurnToolAccess={
-      close:credential.close,
+      id,close:()=>{this.transports.delete(id);credential.close();},
       fallbackExample(name,args){
         const fallback=fallbackCommand(credential.path,offers.map(tool=>tool.name));
         transport.rule=fallback?.rule;
@@ -90,7 +90,7 @@ export class LocalExecutionRunner implements ExecutionRunner {
         return {example:launcher+' '+example,encoded:Boolean(fallback)};
       },
     };
-    this.transports.set(access,transport);
+    this.transports.set(id,transport);
     return access;
   }
 
@@ -102,7 +102,7 @@ export class LocalExecutionRunner implements ExecutionRunner {
 
     const restricted=projectConfigRestricted&&adapter.restrictedProject!=='settings';
     const launchCwd=planning||restricted||trustedReview&&!adapter.reviewInCheckout?undefined:cwd;
-    const outer=this.launchers.get(isolation);
+    const outer=isolation.outerAvailable?probeBwrap().outer:undefined;
     const boundedWrite=Boolean(outer&&isolation.mountState&&!planning&&permission!=='read-only'&&permission!=='full');
     const homeCli=boundedWrite||planning||trustedReview||permission==='read-only'?cli:undefined;
     const blocked=protectedPaths(), privateDirs=[turnFiles.root,providerDirectory];
@@ -122,7 +122,7 @@ export class LocalExecutionRunner implements ExecutionRunner {
       protectCheckoutMetadata:request.reviewTests||boundedWrite,blocked,privateDirs,
     }):outer&&repositoryOnly?isolateRepository(outer,launchCwd,repositoryRoots,home?.mounts):undefined;
     const stateDirectory=homeCli&&adapters[homeCli].isolatedState?.directory;
-    const transport=tools&&this.transports.get(tools);
+    const transport=tools?.id&&this.transports.get(tools.id)||undefined;
     return this.native.get(cli)!.startTurn({
       ...request,denyRead,launcher,
       denyWrite:isolation.nestedUnavailable?readOnlyRoots:undefined,

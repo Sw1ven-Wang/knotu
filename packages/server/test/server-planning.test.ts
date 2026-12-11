@@ -313,9 +313,18 @@ test('keeps both diagnostic outputs when a delivery reference and its repair fai
 });
 
 test('captures and redacts malformed model text before JSON parsing and caps its byte size', async () => {
+  const gate=join(fixtureRoot,'repair-planning-gate');
+  vi.stubEnv('FAKE_PLANNING_REPAIR_GATE',gate);
   const {url,session}=await begin();
   const stated=await say(url,session,'restate','只读检查并交付结果');
   await accept(url,stated,'repair-diagnostic');
+  await vi.waitFor(async()=>{
+    expect(await readFile(gate+'.started','utf8')).toContain('repair received');
+    const stored=app.store.db.prepare('SELECT initial_answer_json,repair_answer_json FROM planning_turns WHERE request_key=?').get('repair-diagnostic');
+    expect(JSON.parse(String(stored?.initial_answer_json))).toMatchObject({truncated:true});
+    expect(stored?.repair_answer_json).toBeNull();
+  },{timeout:5000});
+  await writeFile(gate,'continue');
   const retrieved=await finished(url,'repair-diagnostic');
   const response=await api(url+'?diagnosticTurnId='+retrieved.turns.at(-1)!.id);
   const {initial,repair}=response.turns.at(-1).diagnostics;

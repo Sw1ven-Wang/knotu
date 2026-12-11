@@ -3,6 +3,8 @@ import type { Tool } from './agent-tools.js';
 import type { DeepResult } from './environment-deep.js';
 import type { ProviderConfig } from './providers.js';
 import type { HomeIsolationStatus } from './member-isolation.js';
+export type { TurnEnvelope,RunnerEvent,RunnerCommand,ToolRequest,ToolReply,WorkspaceLeaseRef,ArtifactRef,CredentialRef } from './runner-protocol.js';
+import type { TurnAddress } from './runner-protocol.js';
 import type { PromptSection } from './turn-prompt.js';
 
 // Persisted by the orchestrator and interpreted by the runner that owns the process.
@@ -15,6 +17,7 @@ export type TurnIsolation = {
   homeStatus?:HomeIsolationStatus;
 };
 export type TurnToolAccess = {
+  id?:string;
   fallbackExample(name:string,args:unknown):{example:string; encoded:boolean};
   close():void;
 };
@@ -39,7 +42,7 @@ export type TurnRequest = {
   outputSchema?:Record<string,unknown>;
   promptSections?:PromptSection[];
   onPrompt?:(sections:PromptSection[],isolated:boolean)=>void;
-  onProcess?:(identity:ProcessIdentity)=>void;
+  onProcess?:(identity:ProcessIdentity)=>void|Promise<void>;
   onCleanup?:(clean:boolean)=>void;
   onPlanningAnswer?:(text:string)=>void;
 };
@@ -55,7 +58,7 @@ export type RunnerTurn = TurnRequest & {
 export type DeepTurn = {
   cli:Cli; secrets:string[]; signal:AbortSignal;
   update:(result:DeepResult)=>void;
-  onProcess:(identity:ProcessIdentity)=>void;
+  onProcess:(identity:ProcessIdentity)=>void|Promise<void>;
   onCleanup:(clean:boolean)=>void;
   observe?:(event:WeaveEvent)=>void;
 };
@@ -75,9 +78,10 @@ export interface ExecutionRunner {
   createTurnDirectory():string;
   removeTurnDirectory(directory:string):void;
   sweepTurnDirectories():void;
-  materializeInputs(runId:string,inputs:Data,directory:string):Promise<Data>;
   openTools(directory:string,offers:Tool[],options:{
-    call:(name:string,args:Record<string,unknown>,token:string)=>Data|Promise<Data>;
+    address:TurnAddress;
+    scrub:<T>(value:T,token:string)=>T;
+    call:(name:string,args:Record<string,unknown>,token:string,callId:string)=>Data|Promise<Data>;
     process:()=>ProcessIdentity|undefined;
     onUnauthorized:()=>void;
   }):TurnToolAccess;

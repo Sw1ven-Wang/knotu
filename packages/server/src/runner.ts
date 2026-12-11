@@ -266,10 +266,16 @@ export function makeAdapter<Id extends string = Cli>(id:Id, workspace:string, ti
           drain.unref();
         };
         let forceSettle = () => {};
+        let rejectRegistration:((error:Error)=>void)|undefined;
+        let cleanupNotice:Promise<void>|undefined;
+        const reportCleanup=()=>cleanupNotice??=(async()=>{
+          if(identity)options.onCleanup?.(Boolean(await cleanTree()));
+        })();
         const notify = () => { wake?.(); wake = undefined; };
         const stop = (reason: Error) => {
           if (failure || closed) return;
           failure = reason;
+          rejectRegistration?.(reason);
           if (identity) void cleanTree()?.then(clean => {
             if (!clean) {
               // The server keeps this dispatch blocked across restarts.
@@ -280,6 +286,7 @@ export function makeAdapter<Id extends string = Cli>(id:Id, workspace:string, ti
             }
           });
           else if (child.pid) killTree(child.pid, () => child.kill('SIGKILL'));
+          if(identity)void reportCleanup().catch(error=>{failure=error;notify();});
         };
         const abort = () => stop(Error('本次执行已暂停。'));
         const timer = setTimeout(() => stop(new TurnFailure('CLI 超出等候时间上限。','timeout')),
@@ -374,6 +381,7 @@ export function makeAdapter<Id extends string = Cli>(id:Id, workspace:string, ti
               }
               failure = Error(spec.label + ' 退出 (' + code + ')。' + detail);
             }
+            rejectRegistration?.(failure??Error('CLI 在启动确认前退出。'));
             notify();
             resolveExit();
           };
@@ -384,7 +392,17 @@ export function makeAdapter<Id extends string = Cli>(id:Id, workspace:string, ti
         try {
           if (child.pid && options.onProcess) {
             identity = await identifyProcess(child.pid);
-            options.onProcess(identity);
+            const registration=options.onProcess(identity);
+            if(registration){
+              const cancelled=Promise.withResolvers<never>();
+              const reject=()=>cancelled.reject(signal.reason);
+              rejectRegistration=cancelled.reject;
+              signal.addEventListener('abort',reject,{once:true});
+              try{
+                if(signal.aborted)reject();
+                await Promise.race([registration,cancelled.promise]);
+              }finally{rejectRegistration=undefined;signal.removeEventListener('abort',reject);}
+            }
           }
           if (gated && !signal.aborted && child.connected) child.send('start', error => { if (error) stop(error); });
           stdin.end(input);
@@ -427,7 +445,7 @@ export function makeAdapter<Id extends string = Cli>(id:Id, workspace:string, ti
           clearTimeout(idle);
           signal.removeEventListener('abort', abort);
           if (!closed) { stop(Error('执行已结束。')); await exited; }
-          if (identity) options.onCleanup?.(Boolean(await cleanTree()));
+          if (identity) await reportCleanup();
         }
       } finally {
         turns.delete(controller);

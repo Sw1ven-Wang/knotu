@@ -15,9 +15,9 @@ export const submitTool: Tool = {
 
 export class AgentTools {
   origin = '';
-  private turns = new Map<string, {expires: number; list: Tool[]; call: (name: string,args: Record<string,unknown>)=>unknown; authorize?: (client:number,server:number)=>boolean}>();
+  private turns = new Map<string, {expires: number; list: Tool[]; call: (name: string,args: Record<string,unknown>,callId:string)=>unknown; authorize?: (client:number,server:number)=>boolean}>();
 
-  open(directory: string, list: Tool[], call: (name: string,args: Record<string,unknown>)=>unknown, authorize?: (client:number,server:number)=>boolean) {
+  open(directory: string, list: Tool[], call: (name: string,args: Record<string,unknown>,callId:string)=>unknown, authorize?: (client:number,server:number)=>boolean) {
     const token = randomBytes(32).toString('base64url'), path = join(directory,'capability.json');
     writeFileSync(path,JSON.stringify({origin:this.origin,token}),{mode:0o600,flag:'wx'});
     this.turns.set(token,{expires:Date.now()+60*60*1000,list,call,authorize});
@@ -38,7 +38,9 @@ export class AgentTools {
       if(input.action!=='call'||typeof input.name!=='string'||!turn.list.some(t=>t.name===input.name))throw new HttpError(403,'本回合不允许调用该工具。');
       const args=input.arguments;
       if(!args||typeof args!=='object'||Array.isArray(args))throw new HttpError(400,'工具参数必须为对象。');
-      return turn.call(input.name,args as Record<string,unknown>);
+      const callId=input.callId??randomUUID();
+      if(typeof callId!=='string'||!(/^[A-Za-z0-9._:-]{1,160}$/).test(callId))throw new HttpError(400,'工具调用 ID 无效。');
+      return turn.call(input.name,args as Record<string,unknown>,callId);
     });
   }
 }

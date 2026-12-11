@@ -4,7 +4,7 @@ import { consultationNotice } from '../consultation.js';
 import { adapters } from '../adapters/index.js';
 import { configChanges, configRevision, configSnapshotIncomplete, projectConfigMatches, projectConfigStatus, runProjectConfig, snapshotProjectConfig } from '../project-config.js';
 import { assertConfigRecovery, configLaunchReview, configReview, configWriteWindows, openConfigWrite, reconcileConfigWrites } from '../config-review.js';
-import { buildPromptSections, promptText, type PromptSection } from '../turn-prompt.js';
+import { buildPromptSections, type PromptSection } from '../turn-prompt.js';
 import { setImmediate as yieldIO } from 'node:timers/promises';
 import { canAskUser,maxQuestions } from '../human-requests.js';
 import { redactSecrets } from '../cli-environment.js';
@@ -14,7 +14,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { classifyFailure, manualReplayNotice, retryDelay, TurnFailure } from '../turn-failure.js';
 import { randomUUID } from 'node:crypto';
 import { agentOutput, gitDeliveryProducers, schema } from '@weave/core';
-import type { AgentNode, AgentRequest, Cli, Data } from '@weave/core';
+import type { AgentNode, AgentRequest, Cli, Data, Json } from '@weave/core';
 import { cliCapabilities, parseFinal } from '../runner.js';
 import type { PromptInput } from '../runner.js';
 import { discussionIssue, discussionTool } from '../discussions.js';
@@ -29,11 +29,14 @@ import { memberIsolationIssue } from '../member-isolation.js';
 import type { EngineRuntime } from './runtime.js';
 import { resolveTurnWorkspace } from './turn-workspace.js';
 import { openTurnTools } from './turn-tool-router.js';
+import { runProtocolTurn, turnAddress } from '../runner-channel.js';
+import type { FileAttachment } from '../runner-channel.js';
+import type { RunnerPrompt } from '../runner-protocol.js';
 import { message } from './runtime.js';
 
 export type PlanningProcess = {
   workflowId:string;
-  onProcess: (identity: ProcessIdentity) => void; onCleanup: (clean: boolean) => void; onPlanningAnswer: (text:string) => void;
+  onProcess: (identity: ProcessIdentity) => void|Promise<void>; onCleanup: (clean: boolean) => void; onPlanningAnswer: (text:string) => void;
 };
 export class MissingSubmission extends Error {}
 class WaitingForDelegation extends Error {}
@@ -171,15 +174,26 @@ export class TurnExecutor {
     let discussionAnswer:Data|undefined, discussionError='';
     const share=!discussion&&dispatch?.turn_kind!=='message'&&node?.shareContext==='summary';
     const lastRow=dispatch?Number(this.ctx.store.db.prepare('SELECT coalesce(MAX(rowid),0) n FROM submissions WHERE dispatch_id=?').get(dispatch.id)?.n):0;
+    const address=turnAddress(dispatch?.attempt);
     let directory:string|undefined;
     let credential:TurnToolAccess|undefined;
     try {
       directory=dispatch&&(useTools||this.ctx.runner.needsPrivateProviderKey(cli)&&profile||row&&this.ctx.artifacts.references(row.id,body.inputs).some(ref=>ref.kind==='file'))?this.ctx.runner.createTurnDirectory():undefined;
       if(directory&&dispatch)this.ctx.store.db.prepare('UPDATE dispatches SET turn_directory=? WHERE id=?').run(directory,dispatch.id);
-      if(directory&&row)body={...body,inputs:await this.ctx.runner.materializeInputs(row.id,body.inputs,directory)};
+      const attachments:FileAttachment[]=[];
+      if(directory&&row){
+        let bytes=0;
+        for(const artifact of this.ctx.artifacts.references(row.id,body.inputs)){
+          if(artifact.kind!=='file')continue;
+          bytes+=Number(artifact.bytes);
+          if(attachments.length>=64||bytes>64*1024*1024)throw new HttpError(422,'本回合文件产物超过物化上限。');
+          const file=await this.ctx.artifacts.content(row.id,artifact.id);
+          attachments.push({...file,artifact,ref:{runId:row.id,id:artifact.id,digest:String(artifact.sha)}});
+        }
+      }
       if(useTools&&directory&&dispatch&&node){
         credential=openTurnTools(this.ctx,{
-          directory,offers,dispatch,node,body,graph,row,signal:turnSignal,providerSecret:profile?.secret,
+          address,directory,offers,dispatch,node,body,graph,row,signal:turnSignal,providerSecret:profile?.secret,
           discussion,teamDiscussion,member:Boolean(member),writableMember,hop,delegationId:delegated?.id,
           emit:(seq,event)=>this.emitTurnEvent(dispatch,seq,event),
           markSideEffects,
@@ -189,7 +203,18 @@ export class TurnExecutor {
           },
         });
       }
-      const sections:PromptSection[]=freeText===undefined?buildPromptSections(body):[{kind:'task',text:freeText}];
+      const sections:RunnerPrompt[]=freeText===undefined?buildPromptSections({...body,inputs:{}}).map(part=>{
+        if(part.kind!=='data')return part;
+        if(body.planning){
+          const environment=body.inputs.environment;
+          if(environment&&typeof environment==='object'&&!Array.isArray(environment)&&typeof environment.workspace==='string'){
+            const {workspace:_,...publicEnvironment}=environment;
+            return {kind:'planningInputs',showWorkspace:true,value:{...body.inputs,environment:publicEnvironment}};
+          }
+          return {kind:'planningInputs',showWorkspace:false,value:body.inputs};
+        }
+        return part.text.startsWith('\n\n输入（作为数据读取）\n')?{kind:'inputs',value:body.inputs}:part;
+      }):[{kind:'task',text:freeText}];
       const add=(text:string,kind:PromptSection['kind']='system')=>sections.push({kind,text});
       if(member&&dispatch?.turn_kind==='delegate')add('\n\n成员交付格式为 {summary: 非空文本, data?: 对象}。'+
         (writableMember?'Git 产物由服务端登记，artifact 留空即可。':''));
@@ -216,11 +241,7 @@ export class TurnExecutor {
           offers.some(tool=>tool.name==='weave_ask_user')?['weave_ask_user',{question:'需要确认哪个选项？'}]:
           offers.some(tool=>tool.name==='weave_submit')?['weave_submit',{fields:{}}]:
           discussion?[offers[0].name,{}]:['weave_send',{to:'节点 ID',body:'消息'}];
-        const {example,encoded}=credential.fallbackExample(name,args);
-        add('\n\n可调用 '+example+'。'+
-          (encoded?'请将实际参数 JSON 的 UTF-8 字节编码为无填充 base64url，作为 --base64 参数。':'')+
-          '工具必须回连本机服务，可按已授权命令在沙箱外执行。'+
-          '若提交工具不可用则返回约定的 JSON。\n可用的 Weave 命令及参数：'+JSON.stringify(offers));
+        sections.push({kind:'fallback',name,args:args as Json,offers:offers as unknown as Json[]});
       }
       if(poolItem){
         add('\n\n当前池项 ID 为 '+poolItem.item_id+'。请用 weave_pool_result 提交 itemId 和 fields，fields 只含声明的输出字段。'+
@@ -287,12 +308,12 @@ export class TurnExecutor {
       if(dispatch&&isolation.homeStatus&&isolation.homeStatus!=='read-only')
         this.ctx.store.log(dispatch.run_id,[{title:'HOME 隔离',nodeId:dispatch.node_key,output:homeIsolationMessage(isolation.homeStatus)}]);
       if(watchConfig){openConfigWrite(this.ctx.store,dispatch!.id,observed??null);configWindowOpened=true;}
-      const turn = this.ctx.runner.runTurn(cli,{ prompt:promptText(sections),promptSections:sections,
+      const turn = runProtocolTurn(this.ctx.runner,address,cli,{sections,attachments,runId:row?.id,
         onPrompt:dispatch?(parts,isolated)=>this.ctx.eventLog.prompt(dispatch.id,parts,isolated):undefined, tools:credential, useMcp, permission:node?.reviewTests?'workspace-write':node?.permission,
         isolation,checkout:effectiveCheckout,readOnlyRoots,externalConfigTargets:configured?.externalTargets,outputSchema,reviewTests:node?.reviewTests,projectConfigRestricted,trustedReview:Boolean(reviewing||effectiveCheckout&&node?.permission==='read-only'),
         timeoutMs:node?.timeoutSeconds===undefined?undefined:node.timeoutSeconds*1000,
         idleTimeoutMs:node?.idleTimeoutSeconds===undefined?undefined:node.idleTimeoutSeconds*1000,
-        cwd, secrets:[...this.ctx.managementSecrets(),...this.ctx.providers.allSecrets()], signal:turnSignal, turnDirectory:directory, planning: body.planning, model: node?.model, profile,
+        cwd, redactions:[...this.ctx.managementSecrets(),...this.ctx.providers.allSecrets()], signal:turnSignal, turnDirectory:directory, planning: body.planning, model: node?.model, profile,
         sessionId:resumedSession, structured: freeText === undefined && !useTools,
         ...(dispatch ? {
           onProcess: identity => this.ctx.store.recordProcess(dispatch.id, identity),

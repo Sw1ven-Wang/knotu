@@ -21,10 +21,9 @@ test('the engine drives a workflow through an injected runner without a CLI proc
     connectionOwner:()=>undefined,
     probeIsolation:()=>({outerAvailable:false,nestedUnavailable:false,mountState:false}),
     isolationWarning:()=>undefined,
-    createTurnDirectory:()=> 'test-turn',
+    createTurnDirectory:()=>join(cwd,'test-turn'),
     removeTurnDirectory:()=>{},
     sweepTurnDirectories:()=>{},
-    materializeInputs:async(_id,inputs)=>inputs,
     openTools:()=>({close,fallbackExample:()=>({example:'test-tool',encoded:false})}),
     runDeepTurn:async()=>{throw Error('Unexpected deep turn');},
     async *runTurn(cli,request){

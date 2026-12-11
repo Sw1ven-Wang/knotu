@@ -1,3 +1,4 @@
+import { runProtocolDiagnostic, turnAddress } from '../runner-channel.js';
 import { pendingDeep } from '../environment-deep.js';
 import type { DeepResult } from '../environment-deep.js';
 import { randomUUID } from 'node:crypto';
@@ -35,8 +36,8 @@ export class Diagnostics {
     save(initial);
     const usageId=randomUUID();
     let usageIndex=0, nativeSession:string|undefined;
-    this.ctx.track(key,signal=>this.ctx.runner.runDeepTurn({cli,secrets:this.ctx.managementSecrets(),signal,update:save,
-      onProcess:identity=>this.ctx.store.db.prepare('UPDATE environment_deep SET process_json=? WHERE cli=?').run(JSON.stringify(identity),cli),
+    this.ctx.track(key,signal=>runProtocolDiagnostic(this.ctx.runner,turnAddress(),{cli,secrets:this.ctx.managementSecrets(),signal,update:save,
+      onProcess:identity=>{this.ctx.store.db.prepare('UPDATE environment_deep SET process_json=? WHERE cli=?').run(JSON.stringify(identity),cli);},
       onCleanup:clean=>{if(clean&&!this.ctx.crashing)this.ctx.store.db.prepare('UPDATE environment_deep SET process_json=NULL WHERE cli=?').run(cli);},
       observe:event=>{
         if(event.kind==='session')nativeSession=event.cliSessionId;

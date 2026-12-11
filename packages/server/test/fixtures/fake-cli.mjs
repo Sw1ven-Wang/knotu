@@ -205,6 +205,20 @@ if(boundedClaude){
  data.result=JSON.stringify({bytes:settings.length,denyRead:settingsValue().sandbox.filesystem.denyRead.length,
   accessible:proof.paths.map(path=>existsSync(path)),cwd:process.cwd()});
 }
+const wireRedact=/\[wire-redact=([^\]]+)\]/.exec(prompt)?.[1];
+if(wireRedact){
+ if(process.env.NODE_ENV!=='test'||format!=='codex')throw Error('Invalid redaction fixture');
+ const expected=JSON.parse(await readFile(wireRedact,'utf8'));
+ const mcpArgs=args.find(arg=>arg.startsWith('mcp_servers.weave.args=')).slice('mcp_servers.weave.args='.length);
+ const credential=JSON.parse(await readFile(JSON.parse(mcpArgs).at(-1),'utf8'));
+ const environment=JSON.stringify(process.env);
+ const sentinels=[expected.management,expected.other,expected.selected,credential.token];
+ if(process.env.WEAVE_PROVIDER_API_KEY!==expected.selected||
+  [expected.management,expected.other,credential.token].some(value=>environment.includes(value))||
+  sentinels.some(value=>args.join(' ').includes(value)||prompt.includes(value)))throw Error('Fixture isolation check failed');
+ data.result=sentinels.join(' ');
+ console.error('wire fixture diagnostic '+sentinels.join(' '));
+}
 const homeBoundary=/\[home-boundary=([^\]]+)\]/.exec(prompt)?.[1];
 if(homeBoundary){
  if(process.env.NODE_ENV!=='test')throw Error('HOME boundary fixture requires NODE_ENV=test');
@@ -859,6 +873,11 @@ if(finalQuestion||finalConsultation||finalAsk||poolOutput)answer=JSON.stringify(
 if (planning && inputs.protocol === 1 && inputs.turn.requestKey.startsWith('repair-json') && !inputs.repair) answer = 'invalid JSON';
 if (planning&&inputs.protocol===1&&inputs.turn.requestKey==='repair-diagnostic'&&!inputs.repair)
  answer='Authorization: Bearer fake-sensitive-credential\n'+'中'.repeat(7000);
+if(planning&&inputs.protocol===1&&inputs.turn.requestKey==='repair-diagnostic'&&inputs.repair&&process.env.FAKE_PLANNING_REPAIR_GATE){
+ const gate=process.env.FAKE_PLANNING_REPAIR_GATE;
+ await writeFile(gate+'.started','repair received its request');
+ for(let attempt=0;attempt<500&&!existsSync(gate);attempt++)await new Promise(resolve=>setTimeout(resolve,10));
+}
 if (planning&&inputs.protocol===1&&inputs.turn.requestKey.startsWith('replay-')){
  const label=inputs.turn.requestKey.slice('replay-'.length);
  const captured=JSON.parse(await readFile(new URL('./real-planning-replies.json',import.meta.url),'utf8'));

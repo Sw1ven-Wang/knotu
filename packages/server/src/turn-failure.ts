@@ -32,9 +32,9 @@ export function classifyFailure(reason:string):FailureKind {
 export class TurnFailure extends Error {
   afterSideEffects=false;
   readonly resetAt?:number;
-  constructor(reason:string,readonly kind=classifyFailure(reason)){
+  constructor(reason:string,readonly kind=classifyFailure(reason),resetAt?:number){
     super([guidance[kind],reason].filter(Boolean).join(' '));
-    if(kind==='quota_exhausted')this.resetAt=parseQuotaResetAt(reason);
+    if(kind==='quota_exhausted')this.resetAt=resetAt??parseQuotaResetAt(reason);
   }
 }
 

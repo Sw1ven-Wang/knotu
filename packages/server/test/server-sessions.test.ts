@@ -6,7 +6,7 @@ import { expect, test, vi } from 'vitest';
 import { prepare } from '@weave/core';
 import type { AgentNode } from '@weave/core';
 import { hasPosixFileModes } from './platform-skips.js';
-import { app, directory, fixtureRoot, messages, api, connect, event, start, end, link, agent, graph, linear, launch, runStatus } from './server-fixture.js';
+import { app, directory, fixtureRoot, messages, api, browserAuth, connect, event, start, end, link, agent, graph, linear, launch, runStatus } from './server-fixture.js';
 
 test.each([['fresh',3],['run',1],['persistent',1]] as const)('streaming uses %s session policy', async (sessionPolicy,count) => {
   await connect();
@@ -289,3 +289,30 @@ test('rechecks a legacy project snapshot on takeover without losing the native s
   expect(events).toContainEqual(expect.objectContaining({event:expect.objectContaining({kind:'session',cliSessionId:session.cli_session_id})}));
   expect(events).toContainEqual(expect.objectContaining({event:expect.objectContaining({kind:'message',text:expect.stringContaining('docs/AGENTS.md')})}));
 },14000);
+
+
+test('keeps management, profile and tool credentials out of observed output and persistence',async()=>{
+  await connect();
+  const management=(await browserAuth())['X-Weave-Session'];
+  const selected='selected-profile-fixture-do-not-expose',other='other-profile-fixture-do-not-expose';
+  const config={kind:'openai',baseUrl:'http://127.0.0.1:1',model:'fixture'};
+  await api('providers','POST',{...config,name:'Other profile',secret:other},201);
+  const profile=await api('providers','POST',{...config,name:'Selected profile',secret:selected},201);
+  const fixture=join(fixtureRoot,'wire-redaction-data.json');
+  await writeFile(fixture,JSON.stringify({management,selected,other}));
+  const run=await launch(linear('Runner cleanup and redaction',agent('a','codex',{
+    prompt:'[wire-redact='+fixture+'] [credential-probe]',providerProfile:profile.id,
+  })));
+  const done=await runStatus(run.id,'done',7000);
+  const [dispatch]=await api('runs/'+run.id+'/dispatches');
+  const {token}=JSON.parse(await readFile(join(directory,'credential-probe.json'),'utf8'));
+  const events=await api('dispatches/'+dispatch.id+'/events');
+  const sql=app.store.db.prepare('SELECT payload_json FROM events WHERE dispatch_id=?').all(dispatch.id);
+  const prompts=app.store.db.prepare('SELECT payload_json FROM turn_prompts WHERE dispatch_id=?').all(dispatch.id);
+  const submissions=app.store.db.prepare('SELECT payload_json FROM submissions WHERE dispatch_id=?').all(dispatch.id);
+  expect(done.outputs).toEqual(['[已隐藏] [已隐藏] [已隐藏] [已隐藏]']);
+  expect(events).toContainEqual(expect.objectContaining({event:expect.objectContaining({kind:'tool_result'})}));
+  expect(JSON.stringify(events)).toContain('wire fixture diagnostic');
+  const observed=JSON.stringify({events,sql,prompts,submissions,messages});
+  for(const secret of [management,selected,other,token])expect(observed).not.toContain(secret);
+},12000);

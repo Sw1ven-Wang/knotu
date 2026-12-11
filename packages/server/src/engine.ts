@@ -100,7 +100,7 @@ export class Engine {
     this.artifacts = new Artifacts(store,this.worktrees);
     this.humanRequests = new HumanRequests(store,this.artifacts);
     this.runner=runner??new LocalExecutionRunner({
-      workspace,worktreeRoot:this.worktrees.root,tools:this.tools,turnFiles,artifacts:this.artifacts,
+      workspace,worktreeRoot:this.worktrees.root,tools:this.tools,turnFiles,
       providerDirectory:providers.directory,protectedPaths:()=>[...protectedPaths,...store.databasePaths()],
       timeoutOverride,idleTimeoutMs:retry.idleTimeoutMs,turnTimeoutMs:retry.turnTimeoutMs,
     });
