@@ -79,29 +79,29 @@ it('counts failed and refused attempts, rejects oversized results, and resumes t
   expect(done.pools[0].items[2].error).toContain('4 KiB');
 });
 
-it('keeps frozen IDs through restart and retries interrupted dispatches explicitly in new sessions',async()=>{
-  const gate=join(fixtureRoot,'restart-pool');
-  const run=await launch(design([{hold:gate,description:'frozen'},{description:'other'}],{maxConcurrent:1},{prompt:'[pool-json]'}));
-  const running=await poolState(run.id,['running','queued']);
-  const first=app.store.dispatches(run.id)[0];
-  await vi.waitFor(()=>expect(app.store.dispatch(first.id)?.process_json).toBeTruthy(),{timeout:5000});
-  await app.close({crash:true});
-  replaceApp(await startServer({workspace:directory,database:join(directory,'weave.sqlite'),port:0}));
-  const paused=await runStatus(run.id,'paused');
-  expect(paused.pools[0].items.map((item:{status:string})=>item.status)).toEqual(['interrupted','queued']);
-  expect(paused.interrupted[0].id).toBe(first.id);
-  await api('runs/'+run.id+'/continue','POST',{},409);
-  await writeFile(gate,'ready');
-  await api('runs/'+run.id+'/retry/'+first.id,'POST',{});
+it.each(['pause','restart'] as const)('matrix pool × %s returns clean interrupted items to the queue at maxRetries=0',async reason=>{
+  const gate=join(fixtureRoot,'matrix-held-pool');
+  const run=await launch(design([{hold:gate,description:'one'},{hold:gate,description:'two'}],{maxConcurrent:2,maxRetries:0}));
+  const running=await poolState(run.id,['running','running']);
+  const original=app.store.dispatches(run.id);
+  await vi.waitFor(()=>expect(original.every(item=>app.store.dispatch(item.id)?.process_clean===0)).toBe(true));
+  if(reason==='restart'){
+    await app.close({crash:true});
+    replaceApp(await startServer({workspace:directory,database:join(directory,'weave.sqlite'),port:0}));
+  }else await api('runs/'+run.id+'/pause','POST',{});
+  const paused=await poolState(run.id,['queued','queued']);
+  expect(paused.status).toBe('paused');
+  expect(paused.interrupted).toEqual([]);
+  for(const item of paused.pools[0].items)expect(item).toMatchObject({attempts:0,dispatches:1,businessFailures:0,interruptions:1});
+  await writeFile(gate,'release');
+  await api('runs/'+run.id+'/continue','POST',{});
   const done=await runStatus(run.id,'done');
   expect(done.pools[0].id).toBe(running.pools[0].id);
   expect(done.pools[0].items.map((item:{itemId:string})=>item.itemId)).toEqual(running.pools[0].items.map((item:{itemId:string})=>item.itemId));
-  expect(done.pools[0].items[0]).toMatchObject({status:'done',attempts:2,output:{result:'frozen'}});
-  const newDispatches=app.store.dispatches(run.id);
-  expect(newDispatches.map(item=>item.status)).toEqual(['retried','done','done']);
-  expect(new Set(newDispatches.map(item=>item.session_id)).size).toBe(3);
-  expect(app.engine.pool.submit(first,{itemId:done.pools[0].items[0].itemId,fields:{result:'late'}})).toHaveProperty('error');
-});
+  for(const item of done.pools[0].items)expect(item).toMatchObject({status:'done',attempts:1,dispatches:2,businessFailures:0,interruptions:1});
+  expect(new Set(app.store.dispatches(run.id).map(item=>item.session_id)).size).toBe(4);
+  expect(app.engine.pool.submit(original[0],{itemId:done.pools[0].items[0].itemId,fields:{result:'late'}})).toHaveProperty('error');
+},18000);
 
 it('cancels unfinished work when a parallel first-delivery branch wins',async()=>{
   const flow=design([{hold:join(fixtureRoot,'never-release')},{description:'queued'}],{maxConcurrent:1});
@@ -231,3 +231,20 @@ it('gives queued planning work a free slot while a pool has more items',async()=
   await writeFile(hold,'ready');
   await runStatus(run.id,'done');
 },12000);
+
+it('matrix pool × quota preserves the absolute reset after a slower sibling drains',async()=>{
+  const gate=join(fixtureRoot,'release-after-original-reset');
+  const run=await launch(design([{quotaOnce:join(fixtureRoot,'absolute-quota-once')},{hold:gate}],
+    {maxConcurrent:2,maxRetries:0}));
+  await poolState(run.id,['quota','running']);
+  const quota=app.store.db.prepare("SELECT quota_reset_at, quota_provider FROM pool_items WHERE status='quota'").get()!;
+  expect(quota.quota_provider).toBe('codex');
+  const reset=Number(quota.quota_reset_at);
+  expect(reset).toBeGreaterThan(Date.now());
+  await new Promise(resolve=>setTimeout(resolve,Math.max(0,reset-Date.now())+50));
+  const scheduler=vi.spyOn(app.engine['quota'],'failure');
+  await writeFile(gate,'release');
+  const done=await runStatus(run.id,'done');
+  expect(scheduler.mock.calls[0]?.[1].resetAt).toBe(reset);
+  expect(done.pools[0].items[0]).toMatchObject({attempts:1,dispatches:2,businessFailures:0,interruptions:0});
+},14000);

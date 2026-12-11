@@ -8,7 +8,7 @@ import type { EngineRuntime } from './runtime.js';
 export class Recovery {
   constructor(private readonly ctx: Pick<EngineRuntime,
     | 'active' | 'changed' | 'maintenance' | 'planning' | 'planningProcesses' | 'quota' | 'runView'
-    | 'runner' | 'schedule' | 'sessions' | 'store' | 'worktrees'
+    | 'pool' | 'runner' | 'schedule' | 'sessions' | 'store' | 'worktrees'
   >) {}
 
   async recover() {
@@ -33,7 +33,12 @@ export class Recovery {
       this.ctx.runner.sweepTurnDirectories();
       this.ctx.store.db.prepare("UPDATE dispatches SET turn_directory=NULL WHERE turn_directory IS NOT NULL").run();
     }
+    const interruptedRuns=this.ctx.store.runningIds();
     this.ctx.store.recover(resume);
+    for(const id of interruptedRuns){
+      const row=this.ctx.store.run(id);
+      if(row.status==='paused')this.ctx.pool.quotaBlock(row,this.ctx.store.state(row));
+    }
     await this.ctx.maintenance.collectStorage();
     this.resetIdleSessions();
     this.ctx.quota.recover();
@@ -97,6 +102,7 @@ export class Recovery {
       if (!dispatch.cleanup_error || dispatch.status==='running' || this.ctx.active.has(id)) throw new HttpError(409,'此派发不等待人工确认。');
       const run=this.ctx.store.run(dispatch.run_id);
       this.ctx.store.recordCleanup(id,true);
+      this.ctx.store.resumeCleanPoolItems(id);
       this.ctx.sessions.idle(dispatch.session_id);
       this.ctx.store.log(run.id,[{title:'人工确认残留进程已结束',output:JSON.stringify({dispatchId:id,node:dispatch.node_key,reason:dispatch.cleanup_error})}]);
       this.ctx.store.writeRun(run.id,this.ctx.store.state(run),run.status,run.reason===dispatch.cleanup_error?'已确认进程清理，可以重试。':run.reason);

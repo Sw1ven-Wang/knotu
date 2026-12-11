@@ -76,7 +76,7 @@ export class Store {
     try {
       this.db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
       const version = Number(this.db.prepare('PRAGMA user_version').get()?.user_version);
-      if (version > 38) throw Error('此工作区数据库需要更新版本的 Weave。');
+      if (version > 39) throw Error('此工作区数据库需要更新版本的 Weave。');
       if (version === 0) this.db.exec('PRAGMA auto_vacuum=INCREMENTAL');
       if (version === 0) this.transaction(() => this.db.exec(
         'CREATE TABLE workflows (id TEXT PRIMARY KEY, name TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);' +
@@ -372,6 +372,18 @@ export class Store {
         workspace TEXT NOT NULL, revision TEXT NOT NULL, confirmed_at TEXT NOT NULL,
         PRIMARY KEY(workspace,revision)
       ); PRAGMA user_version=38;`));
+      if(version<39)this.transaction(()=>this.db.exec(`
+        ALTER TABLE pool_items ADD COLUMN dispatches INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE pool_items ADD COLUMN business_failures INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE pool_items ADD COLUMN interruptions INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE pool_items ADD COLUMN quota_provider TEXT;
+        ALTER TABLE pool_items ADD COLUMN quota_reset_at INTEGER;
+        UPDATE pool_items SET dispatches=max(attempts,(SELECT count(*) FROM dispatches d JOIN pool_activations a ON a.run_id=d.run_id
+          WHERE a.id=pool_items.activation_id AND d.token_id=pool_items.item_id AND d.turn_kind='pool_item')),
+          business_failures=max(0,attempts-CASE WHEN status IN ('done','running','interrupted') THEN 1 ELSE 0 END),
+          interruptions=CASE WHEN status='interrupted' THEN 1 ELSE 0 END,
+          attempts=attempts-CASE WHEN status='interrupted' AND attempts>0 THEN 1 ELSE 0 END;
+        PRAGMA user_version=39;`));
     } catch (error) { this.db.close(); throw error; }
   }
   transaction<T>(fn: () => T): T {
@@ -556,6 +568,18 @@ export class Store {
     return {...state,running:state.queue.filter(token=>reserved.has(token.uid)).map(token=>token.uid)};
   }
 
+  resumeCleanPoolItems(dispatchId?:string){
+    const rows=this.db.prepare(`SELECT d.id FROM dispatches d JOIN pool_items i ON i.current_dispatch_id=d.id
+      JOIN pool_activations a ON a.id=i.activation_id WHERE a.status='active' AND i.status='interrupted'
+      AND d.status='interrupted' AND d.process_clean=1 AND d.cleanup_error IS NULL AND (? IS NULL OR d.id=?)`)
+      .all(dispatchId??null,dispatchId??null);
+    for(const {id} of rows){
+      this.db.prepare("UPDATE pool_items SET status='queued',error=NULL,current_dispatch_id=NULL WHERE current_dispatch_id=?").run(String(id));
+      this.db.prepare("UPDATE dispatches SET status='retried' WHERE id=?").run(String(id));
+    }
+    return rows.length;
+  }
+
   restorePoolWait(id:string,state:RunState):RunState{
     const pools=this.db.prepare("SELECT token_uid FROM pool_activations WHERE run_id=? AND status='active'").all(id);
     const reserved=new Set([...state.running,...pools.map(row=>String(row.token_uid))]);
@@ -583,7 +607,8 @@ export class Store {
           (${quotaPaused} AND coalesce(wait_reason,'') IN ('delegation','meeting','ask')) OR
           (wait_reason IN ('human','submission') AND process_clean=1 AND cleanup_error IS NULL)
         ))`).run(now);
-      this.db.exec("UPDATE pool_items SET status='interrupted',error='Weave 已重启，请显式重试本项。' WHERE status='running'");
+      this.db.exec("UPDATE pool_items SET status='interrupted',attempts=max(0,attempts-1),interruptions=interruptions+1,error='Weave 已重启。' WHERE status='running'");
+      this.resumeCleanPoolItems();
       this.db.exec(`UPDATE delegations SET status='cancelled',team_reserved=0 WHERE team_id IS NULL AND status IN ('queued','running') AND NOT (${quotaPaused});
         UPDATE delegations SET status='interrupted',team_reserved=0 WHERE team_id IS NOT NULL AND status='running';
         UPDATE mailbox SET status='cancelled',team_reserved=0 WHERE status='queued' AND team_id IS NULL AND NOT (${quotaPaused});`);

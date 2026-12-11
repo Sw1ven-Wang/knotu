@@ -24,7 +24,7 @@ export class QuotaResume {
       WHERE r.status='paused' AND r.manual_replay=0 AND t.at IS NOT NULL`).all())this.arm(String(row.run_id),Number(row.at));
   }
 
-  failure(id:string,error:TurnFailure,safe:boolean){
+  failure(id:string,error:Pick<TurnFailure,'resetAt'|'afterSideEffects'>,safe:boolean){
     if(!safe||error.afterSideEffects||this.store.run(id).manual_replay)return;
     const previous=this.get(id);
     if(previous?.cancelled)return;

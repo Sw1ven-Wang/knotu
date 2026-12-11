@@ -481,6 +481,8 @@ export class Engine {
     const controller = new AbortController();
     const done = Promise.resolve().then(() => operation(controller.signal)).catch(onError).finally(() => {
       this.active.delete(id);
+      if(!this.crashing&&this.store.dispatch(id)?.turn_kind==='pool_item'&&
+        this.store.transaction(()=>this.store.resumeCleanPoolItems(id)))this.changed(this.store.dispatch(id)!.run_id);
       this.retryWaits.delete(id);
       if(this.sharedWriter===id)this.sharedWriter=undefined;
       if(!this.closed)this.maintenance.cleanWorktrees();

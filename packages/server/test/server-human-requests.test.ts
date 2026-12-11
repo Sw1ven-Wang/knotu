@@ -124,7 +124,7 @@ test('migrates a v26 frozen graph and retains the old dispatch without guessing 
   legacy.db.close();
   const upgraded=new Store(db);
   try{
-    expect(upgraded.db.prepare('PRAGMA user_version').get()?.user_version).toBe(38);
+    expect(upgraded.db.prepare('PRAGMA user_version').get()?.user_version).toBe(39);
     expect(upgraded.version(wf.versionId).nodes).toEqual([start,end]);
     expect(upgraded.db.prepare('PRAGMA table_info(dispatches)').all()).toContainEqual(expect.objectContaining({name:'wait_reason'}));
     expect(upgraded.dispatch('legacy-dispatch')).toMatchObject({status:'waiting',wait_reason:null});

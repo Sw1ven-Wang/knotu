@@ -11,7 +11,7 @@ type ItemStatus='queued'|'running'|'interrupted'|'quota'|'done'|'failed'|'refuse
 type PoolPolicy=Pick<PoolNode,'maxConcurrent'|'maxRetries'>;
 type Activation={id:string;run_id:string;token_uid:string;node_key:string;template_json:string;policy_json:string;status:string};
 type Item={activation_id:string;ordinal:number;item_id:string;input_json:string;status:ItemStatus;attempts:number;
-  current_dispatch_id:string|null;result_json:string|null;error:string|null};
+  dispatches:number;business_failures:number;interruptions:number;current_dispatch_id:string|null;result_json:string|null;error:string|null};
 type Assignment=Item & Pick<Activation,'run_id'|'node_key'|'template_json'|'policy_json'>;
 const terminal=(item:Item)=>item.status==='done'||item.status==='failed'||item.status==='refused'||item.status==='cancelled';
 const atLimit=(graph:Graph,state:RunState)=>Boolean(graph.limit&&state.count+state.running.length>=graph.limit);
@@ -83,7 +83,7 @@ export class Pools {
       try{store.transaction(()=>{
         const results=items.map(item=>{
           const input=JSON.parse(item.input_json) as Data;
-          return {itemId:item.item_id,index:item.ordinal,status:item.status,attempts:item.attempts,
+          return {itemId:item.item_id,index:item.ordinal,status:item.status,attempts:item.attempts,dispatches:item.dispatches,businessFailures:item.business_failures,interruptions:item.interruptions,
             ...(typeof input.taskId==='string'?{taskId:input.taskId}:{}),
             output:item.result_json?JSON.parse(item.result_json) as Data:null,error:item.error};
         });
@@ -120,7 +120,7 @@ export class Pools {
         .get(row.id,item.item_id)?.n)+1;
       store.db.prepare(`INSERT INTO dispatches(id,run_id,token_id,node_key,attempt,status,started_at,session_id,turn_kind)
         VALUES(?,?,?,?,?,'running',?,?,'pool_item')`).run(id,row.id,item.item_id,worker.id,attempt,store.timestamp(),session.id);
-      const reserved=store.db.prepare("UPDATE pool_items SET status='running',attempts=attempts+1,current_dispatch_id=?,error=NULL WHERE item_id=? AND status='queued'")
+      const reserved=store.db.prepare("UPDATE pool_items SET status='running',attempts=attempts+1,dispatches=dispatches+1,current_dispatch_id=?,error=NULL,quota_provider=NULL,quota_reset_at=NULL WHERE item_id=? AND status='queued'")
         .run(id,item.item_id);
       if(!reserved.changes)throw Error('池项已经被认领。');
       store.writeRun(row.id,{...state,count:state.count+1},'running');
@@ -193,8 +193,12 @@ export class Pools {
       const interrupted=current.process_clean!==1||Boolean(current.cleanup_error);
       const status:ItemStatus=interrupted?'interrupted':quota?'quota':error&&item.attempts<=maxRetries?'queued':
         refused?'refused':error?'failed':'done';
-      const updated=store.db.prepare("UPDATE pool_items SET status=?,result_json=?,error=?,attempts=attempts-? WHERE current_dispatch_id=? AND status='running'")
-        .run(status,output,error,Number(status==='quota'),dispatch.id);
+      const worker=JSON.parse(item.template_json) as AgentNode;
+      const updated=store.db.prepare(`UPDATE pool_items SET status=?,result_json=?,error=?,attempts=attempts-?,
+        business_failures=business_failures+?,interruptions=interruptions+?,quota_provider=?,quota_reset_at=?
+        WHERE current_dispatch_id=? AND status='running'`)
+        .run(status,output,error,Number(status==='quota'||interrupted),Number(Boolean(error&&!quota&&!interrupted)),Number(interrupted),
+          status==='quota'?worker.providerProfile||worker.cli:null,status==='quota'?quota?.resetAt??null:null,dispatch.id);
       if(!updated.changes)return;
       const dispatchStatus:DispatchRow["status"]=interrupted?'interrupted':error?'failed':'done';
       store.db.prepare('UPDATE dispatches SET status=?,ended_at=? WHERE id=?').run(dispatchStatus,store.timestamp(),dispatch.id);
@@ -210,43 +214,31 @@ export class Pools {
 
   quotaBlock(row:RunRow,state:RunState){
     const store=this.ctx.store;
-    const affected=store.db.prepare(`SELECT i.error FROM pool_items i JOIN pool_activations a ON a.id=i.activation_id
-      WHERE a.run_id=? AND a.status='active' AND i.status='quota' ORDER BY i.rowid LIMIT 1`).get(row.id);
+    const affected=store.db.prepare(`SELECT i.error,i.quota_reset_at FROM pool_items i JOIN pool_activations a ON a.id=i.activation_id
+      WHERE a.run_id=? AND a.status='active' AND i.status='quota' ORDER BY i.quota_reset_at DESC NULLS LAST,i.rowid LIMIT 1`).get(row.id);
     if(!affected)return undefined;
     const dispatches=store.dispatches(row.id);
     if(dispatches.some(item=>item.status==='running'||this.ctx.active.has(item.id)))return false;
     const reason=String(affected.error??'提供方额度耗尽。');
     store.writeRun(row.id,state,'paused','额度等待 · '+reason);
-    this.ctx.quota.failure(row.id,new TurnFailure(reason,'quota_exhausted'),
+    this.ctx.quota.failure(row.id,{resetAt:typeof affected.quota_reset_at==='number'?affected.quota_reset_at:undefined,afterSideEffects:false},
       !dispatches.some(item=>item.status==='interrupted'||item.process_clean!==1||item.cleanup_error));
     this.ctx.changed(row.id);
     return true;
   }
 
   interrupt(dispatchId:string){
-    return Boolean(this.ctx.store.db.prepare("UPDATE pool_items SET status='interrupted',error='派发中断，请显式重试。' WHERE current_dispatch_id=? AND status='running'")
+    return Boolean(this.ctx.store.db.prepare("UPDATE pool_items SET status='interrupted',attempts=max(0,attempts-1),interruptions=interruptions+1,error='等待清理中断进程。' WHERE current_dispatch_id=? AND status='running'")
       .run(dispatchId).changes);
   }
 
-  private requeue(item:Assignment){
-    const {maxRetries}=JSON.parse(item.policy_json) as PoolPolicy;
-    const status=item.attempts<=maxRetries?'queued':'failed';
-    this.ctx.store.db.prepare('UPDATE pool_items SET status=?,error=? WHERE item_id=?')
-      .run(status,status==='failed'?[item.error,'已达到单项尝试上限。'].filter(Boolean).join(' '):null,item.item_id);
-  }
-
   retry(dispatchId:string){
-    const item=this.assignment(dispatchId);
-    if(item?.status!=='interrupted')return false;
-    this.requeue(item);
-    this.ctx.store.db.prepare("UPDATE dispatches SET status='retried' WHERE id=? AND status='interrupted'").run(dispatchId);
-    return true;
+    return this.ctx.store.resumeCleanPoolItems(dispatchId)>0;
   }
 
   resumeQuota(runId:string){
-    const items=this.ctx.store.db.prepare(`SELECT i.*,a.run_id,a.node_key,a.template_json,a.policy_json FROM pool_items i
-      JOIN pool_activations a ON a.id=i.activation_id WHERE a.run_id=? AND a.status='active' AND i.status='quota'`).all(runId) as Assignment[];
-    for(const item of items)this.requeue(item);
+    this.ctx.store.db.prepare(`UPDATE pool_items SET status='queued',error=NULL,current_dispatch_id=NULL
+      WHERE activation_id IN (SELECT id FROM pool_activations WHERE run_id=? AND status='active') AND status='quota'`).run(runId);
   }
 
   view(runId:string){
@@ -254,7 +246,7 @@ export class Pools {
     return activations.map(activation=>({id:activation.id,nodeId:activation.node_key,status:activation.status,
       maxConcurrent:(JSON.parse(activation.policy_json) as PoolPolicy).maxConcurrent,items:this.items(activation.id).map(item=>{
         const input=JSON.parse(item.input_json) as Data;
-        return {itemId:item.item_id,index:item.ordinal,status:item.status,attempts:item.attempts,
+        return {itemId:item.item_id,index:item.ordinal,status:item.status,attempts:item.attempts,dispatches:item.dispatches,businessFailures:item.business_failures,interruptions:item.interruptions,
           taskId:typeof input.taskId==='string'?input.taskId:undefined,
           label:typeof input.description==='string'?input.description.slice(0,150):undefined,
           output:item.result_json?JSON.parse(item.result_json) as Data:null,error:item.error};
