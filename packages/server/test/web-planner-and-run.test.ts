@@ -205,3 +205,22 @@ test('renders a consultation as text and opens its selected isolated session',as
   expect(web.select('.sessionMenu').getAttribute('aria-label')).toBe('选择会话');
   expect(web.evaluate("newPlannerWorkspace('agent-consultation').channels[0].kinds")).toEqual(['ask']);
 });
+
+test('renders frozen approval inputs as named text fields and folds internal bindings',async()=>{
+  const web=await loadWeb();
+  const cards=web.evaluate<HTMLElement[]>(`approvalCards({
+    id:'approval-structured',status:'running',versionNumber:2,interactions:[{
+      id:'request',runId:'internal-run',versionId:'internal-version',tokenId:'internal-token',kind:'approval',status:'open',
+      snapshot:{title:'审核交付',round:2,summary:JSON.stringify({inputs:{note:'<img src=x>',artifact:{kind:'git-commit',id:'internal-artifact',sha:'abc'}}})},
+      candidate:{id:'internal-artifact',sha:'abc'}
+    }]
+  })`);
+  const card=cards[0];
+  expect([...card.querySelectorAll('dt')].map(item=>item.textContent)).toEqual(['note','artifact']);
+  expect([...card.querySelectorAll('dd')].map(item=>item.textContent)).toEqual(['<img src=x>','abc']);
+  expect(card.querySelector('img')).toBeNull();
+  const detail=[...card.querySelectorAll('details')].find(item=>item.querySelector('summary')?.textContent==='详情');
+  expect(detail?.open).toBe(false);
+  expect(detail?.textContent).toContain('internal-artifact');
+  expect(card.querySelector('.approvalFields')?.textContent).not.toContain('internal-artifact');
+});

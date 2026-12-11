@@ -104,3 +104,7 @@ svg path.planRemoved{stroke-dasharray:4 7;opacity:.62;pointer-events:none}
 .questionOptions { display: flex; flex-wrap: wrap; gap: 6px; margin-block: 8px; }
 .questionOptions button { white-space: normal; text-align: left; height: auto; min-height: 34px; overflow-wrap: anywhere; }
 .questionOptions button[aria-pressed="true"] { outline: 2px solid var(--blue); outline-offset: -2px; }
+
+.approvalFields { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,2fr); gap: 6px 12px; }
+.approvalFields dt { font-weight: 600; }
+.approvalFields dd { margin: 0; white-space: pre-wrap; }

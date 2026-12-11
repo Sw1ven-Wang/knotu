@@ -138,6 +138,33 @@ function waitLabel(run,nodeId){
 }
 let approvalDraftRun;
 const approvalDrafts=new Map();
+function frozenApprovalSummary(summary){
+ const box=document.createElement('div');
+ let frozen;
+ try{frozen=JSON.parse(summary)}catch{
+  const legacy=document.createElement('pre');legacy.textContent=summary??'';box.append(legacy);return box;
+ }
+ for(const [key,title] of [['inputs','输入字段'],['incoming','上游交付']]){
+  if(!frozen?.[key]||typeof frozen[key]!=='object')continue;
+  const entries=Object.entries(frozen[key]);
+  if(!entries.length)continue;
+  const heading=document.createElement('h4');heading.textContent=title;
+  const list=document.createElement('dl');list.className='approvalFields';
+  for(const [name,value] of entries){
+   const field=document.createElement('dt'),data=document.createElement('dd');
+   field.textContent=name;
+   if(value?.kind==='git-commit'||value?.kind==='file')data.textContent=value.sha??value.path??'已绑定产物';
+   else data.textContent=typeof value==='object'?JSON.stringify(value,null,2):String(value??'');
+   list.append(field,data);
+  }
+  box.append(heading,list);
+ }
+ if(frozen?.contextSummary){
+  const title=document.createElement('h4'),text=document.createElement('p');
+  title.textContent='上游摘要';text.textContent=frozen.contextSummary;box.append(title,text);
+ }
+ return box;
+}
 function approvalCards(run){
  if(approvalDraftRun!==run.id){approvalDraftRun=run.id;approvalDrafts.clear()}
  return (run.interactions??[]).filter(request=>request.kind!=='question').map(request=>{
@@ -157,13 +184,13 @@ function approvalCards(run){
   }
   const details=document.createElement('details');details.open=request.status==='open';
   const label=document.createElement('summary');label.textContent='冻结摘要';
-  const context=document.createElement('pre');context.textContent=snapshot.summary;
+  const context=frozenApprovalSummary(snapshot.summary);
   const binding=document.createElement('small');
   binding.textContent=['运行 '+request.runId,'版本 '+request.versionId,'令牌 '+request.tokenId,
    ...(candidate?['产物 '+candidate.id]:[]),...(request.outputRevision!=null?['决定版本 '+request.outputRevision]:[])].join('\n');
   details.append(label,context);card.append(details);
   const identity=document.createElement('details'),identityLabel=document.createElement('summary');
-  identityLabel.textContent='审批绑定';identity.append(identityLabel,binding);card.append(identity);
+  identityLabel.textContent='详情';identity.append(identityLabel,binding);card.append(identity);
   if(answer){
    const audit=document.createElement('p');audit.textContent=(request.actor==='local-operator'?'本机操作员':request.actor??'')+
     ' · '+new Date(request.decidedAt).toLocaleString('zh-CN')+(answer.comment?'\n'+answer.comment:'');card.append(audit);
