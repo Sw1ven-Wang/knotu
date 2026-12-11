@@ -16,7 +16,7 @@ Codex 使用本次进程的 `-c model_provider`、`base_url`、`wire_api="respon
 
 本机模拟端点确认 Codex 访问 `/v1/responses`，配置了密钥时只发送配置值，未配置时不发送认证头。Claude Code 访问 `/v1/messages`，通过本回合的 `apiKeyHelper` 读取 0600 临时文件。模拟端点确认收到的认证值都来自该 helper，且没有 OAuth beta。模拟任务中的 Bash 环境探针未发现密钥。可运行 `npm run smoke:cli` 复测认证、原生工具、项目级 `CLAUDE.md` 和 hooks，所有模型答复由本机 HTTP 模拟端点生成。
 
-Claude 自定义提供方必须填写密钥。端点与模型使用 `ANTHROPIC_BASE_URL` 和 `ANTHROPIC_MODEL`，认证使用 helper。启动时移除环境中的 OAuth 值、其他 Anthropic 认证源及云端路由覆盖。Knotu 保持项目工作目录和 Claude 的会话目录一致，以便同一会话可 headless 或在终端续接。命令行 settings 同时覆盖端点与模型，并清空其它认证变量。不使用 `--bare`，项目 CLAUDE.md、hooks 和原生工具继续生效。
+Claude 自定义提供方必须填写密钥。端点与模型使用 `ANTHROPIC_BASE_URL` 和 `ANTHROPIC_MODEL`，认证使用 helper。启动时移除环境中的 OAuth 值、其他 Anthropic 认证源及云端路由覆盖。Knotu 保持项目工作目录和 Claude 的会话目录一致，以便同一会话可 headless 或在终端续接。命令行 settings 同时覆盖端点与模型，并清空其它认证变量。正常可信回合保留用户及项目原生行为，受限与审核回合使用独立的设置和工具策略。参见[项目配置信任](reference/config-trust.md)。
 
 子进程默认继承工具链、SSH、桌面及云配置环境。Runner 剔除父 Orca、Claude、Codex 的会话或通信变量与 Knotu 令牌。密钥存储使用 Linux 0600 文件和 Windows 用户目录 ACL。状态 API 只返回是否设置密钥。Claude 的密钥文件由临时目录管理，回合结束后清除。输出与日志替换已知密钥。helper 只把密钥移出环境，同一操作系统用户权限下的文件访问仍由 CLI 自身权限和沙箱控制。
 
@@ -52,7 +52,7 @@ M6.1 在 Linux 真实验证了 Antigravity 获准的提交命令，最终结果�
 
 ### 向人提问
 
-静态只读工作流回合显式启用 `allowAskUser` 后，可经 MCP 或当前回合的授权命令调用 `knotu_ask_user({question, options?})`。没法调用工具时，最终答复只返回 `{"knotu_ask_user":{"question":"问题","options":["可选答案"]}}`。三条路径共用权限、格式和次数校验。提问成功后请结束当前回合，回答作为数据进入续接提示。已提问的回合不能再调用工作流工具。
+普通静态工作流回合显式启用 `allowAskUser` 后（只读或独立 worktree 内的工作区可写，排除团队与测试审核），可经 MCP 或当前回合的授权命令调用 `knotu_ask_user({question, options?})`。没法调用工具时，最终答复只返回 `{"knotu_ask_user":{"question":"问题","options":["可选答案"]}}`。三条路径共用权限、格式和次数校验。提问成功后请结束当前回合，回答作为数据进入续接提示。已提问的回合不能再调用工作流工具。
 
 ### Agent 咨询
 
