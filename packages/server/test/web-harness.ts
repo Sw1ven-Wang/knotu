@@ -43,11 +43,11 @@ export async function loadWeb({workflow='a',handle,claudeSandbox=true,storedOnbo
   class MockWebSocket {
     onmessage?:(event:{data:string})=>void;
     onopen?:()=>void|Promise<void>;
-    onclose?:()=>void;
+    onclose?:(event?:{code:number})=>void;
     readyState=0;
     sent:Record<string,unknown>[]=[];
     open(){this.readyState=1;return this.onopen?.();}
-    close(){this.readyState=3;this.onclose?.();}
+    close(code=1000){this.readyState=3;this.onclose?.({code});}
     send(data:string){this.sent.push(JSON.parse(data));}
     constructor(){connections.push(this);}
     receive(message:unknown){this.onmessage?.({data:JSON.stringify(message)});}

@@ -68,6 +68,7 @@ async function main() {
     idleTimeoutSeconds:Number(values['idle-timeout']),rateRetries:Number(values['rate-retries']),
     quotaProbes:Number(values['quota-probes']),quotaDelayMs:Number(values['quota-delay-seconds'])*1000,
     worktreeRetentionDays:values['worktree-retention-days']===undefined?undefined:Number(values['worktree-retention-days']) });
+  console.log('打开以下一次性引导链接（5 分钟内有效）：');
   console.log(server.bootstrapUrl);
   const stopReading=watchBootstrapTerminal(process.stdin,console.log,server.issueBootstrapUrl);
   let shuttingDown = false;

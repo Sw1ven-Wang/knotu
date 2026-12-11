@@ -4,9 +4,27 @@ const bootstrapNonce=authFragment.get('bootstrap');
 if(bootstrapNonce||authFragment.has('token'))history.replaceState(null,'',location.pathname+location.search);
 const managementSessionKey='knotu.managementSession';
 const managementKey=()=>localStorage.getItem(managementSessionKey);
+function sessionExpired(){
+ return document.querySelector('#managementExpired').open;
+}
+function showSessionExpired(){
+ const dialog=document.querySelector('#managementExpired');
+ if(dialog.open)return;
+ dialog.addEventListener('cancel',event=>event.preventDefault());
+ dialog.showModal();
+}
+function resumeBootstrap(fragment,reload){
+ if(new URLSearchParams(fragment.slice(1)).get('bootstrap'))reload();
+}
+window.addEventListener('hashchange',()=>resumeBootstrap(location.hash,()=>location.reload()));
+async function managementFetch(path,options){
+ const response=await fetch(path,options);
+ if(response.status===401||response.status===403)showSessionExpired();
+ return response;
+}
 function managementHeaders(){
  const key=managementKey();
- if(!key)throw Error('请重新打开终端提供的 Knotu 引导地址。');
+ if(!key){showSessionExpired();throw Error('请重新打开终端提供的 Knotu 引导地址。');}
  return {'X-Knotu-Request':'1','X-Knotu-Session':key};
 }
 const selectedWorkflowKey='knotu.selectedWorkflow';
@@ -16,7 +34,7 @@ async function cliApi(path,method='GET',body){
  const headers=managementHeaders();
  let response;
  try{
-  response=await fetch('/api/'+path,{
+  response=await managementFetch('/api/'+path,{
    method,credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(15000),
    headers:{...headers,...(body==null?{}:{'Content-Type':'application/json'})},
    body:body==null?undefined:JSON.stringify(body)

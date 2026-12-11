@@ -24,5 +24,9 @@ footer{padding:10px 18px;background:#ffffff48}footer button{height:34px}#status{
 <main><section class="canvasCard" aria-label="协作流程"><div id="palette" class="flex"></div><div id="planningBanner" hidden></div><div id="quickRoles" aria-label="角色库"></div><div id="view"><div id="world"><svg id="wires"></svg><div id="tags"></div><div id="nodes"></div></div></div><div id="stepList" hidden></div><footer id="bottom"></footer></section><aside id="runner" aria-label="任务与结果"></aside></main>
 </div>
 <div id="statusLine" aria-live="polite"></div><dialog id="dlg"></dialog>
+<dialog id="managementExpired" aria-labelledby="managementExpiredTitle" aria-describedby="managementExpiredHelp">
+  <h2 id="managementExpiredTitle">Knotu 会话已失效</h2>
+  <p id="managementExpiredHelp">请在启动 Knotu 的终端按回车，或查看重启日志，获取一次性引导链接。把新链接粘贴到当前标签页的地址栏即可恢复。</p>
+</dialog>
 <script src="bootstrap.js"></script>
 </html>

@@ -168,7 +168,7 @@ async function showRepairBatch(scope,back){
    for(const input of groups.querySelectorAll('[data-env-batch-choice]'))input.disabled=true;
    let final;
    try{
-    const response=await fetch('/api/environment/batches/run?stream=1',{method:'POST',
+    const response=await managementFetch('/api/environment/batches/run?stream=1',{method:'POST',
      headers:{...managementHeaders(),'Content-Type':'application/json'},body:JSON.stringify({nonce:batch.nonce,selected:chosen})});
     if(!response.ok)throw Error((await response.json()).error);
     if(!response.body)throw Error('无法读取修复进度。');
@@ -426,7 +426,7 @@ function openEnvironment({fresh=false,notice,focusCheck}={}){
   const button=root.querySelector('#envRefresh'),time=root.querySelector('#envTime');
   button.disabled=true;time.textContent='正在检测本机环境…';paintSummary();
   try{
-   const response=await fetch('/api/environment?stream=1'+(force?'&refresh=1':''),{
+   const response=await managementFetch('/api/environment?stream=1'+(force?'&refresh=1':''),{
     credentials:'same-origin',headers:managementHeaders(),cache:'no-store',signal:AbortSignal.timeout(15000)});
    if(!response.ok||!response.body)throw Error('无法读取本机检测结果，请检查 Knotu 服务。');
    let pending='';

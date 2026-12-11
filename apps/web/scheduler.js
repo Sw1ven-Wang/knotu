@@ -270,7 +270,7 @@ function renderFiles(body,run){
   async function load(save){
    try{
     const path='/api/runs/'+encodeURIComponent(run.id)+'/artifacts/'+encodeURIComponent(artifact.id)+'/content';
-    const response=await fetch(path+(save?'?download=1':''),{headers:managementHeaders()});
+    const response=await managementFetch(path+(save?'?download=1':''),{headers:managementHeaders()});
     if(!response.ok)throw Error((await response.json()).error||'无法读取文件产物。');
     if(save){
      const url=URL.createObjectURL(await response.blob());
@@ -344,15 +344,19 @@ window.addEventListener('knotu:stream-scope',syncRunSubscription);
 document.addEventListener('visibilitychange',syncRunSubscription);
 dlg.addEventListener('close',syncRunSubscription);
 new MutationObserver(syncRunSubscription).observe(dlg,{childList:true});
+let runReconnectDelay=1500;
 function listenRuns(){
- if(runSocket)return;
+ if(runSocket||sessionExpired())return;
  const streaming=webState.status?.runStreamVersion===1;
  const socket=new WebSocket(location.origin.replace(/^http/,'ws')+'/api/events'+(streaming?'?stream=1':''),['knotu','session.'+managementKey()]);
  runSocket=socket;
  socket.onmessage=event=>{
   if(runSocket!==socket)return;
   const update=JSON.parse(event.data);
-  if(streaming&&runFeed.receive(update))return;
+  if(streaming&&runFeed.receive(update)){
+   if(update.type==='subscribed')runReconnectDelay=1500;
+   return;
+  }
   if(update.type==='run'){
    updateWorkflowActivity(update.run.workflowId,Object.hasOwn(update,'workflowActiveRunStatus')?update.workflowActiveRunStatus:
     ['paused','running'].includes(update.run.status)?update.run.status:null,update.workflowHumanWaiting);
@@ -381,14 +385,25 @@ function listenRuns(){
    if(!pinned)sessionStorage.removeItem(pinnedRunKey());
    const run=pinned||runs.find(item=>item.status==='running')||runs[0];
    if(run)applyRun(await cliApi('runs/'+run.id));
+   runReconnectDelay=1500;
    window.dispatchEvent(new Event('knotu:session-refresh'));
   }catch(error){report(error.message)}
  };
- socket.onclose=()=>{
+ socket.onclose=event=>{
   if(runSocket!==socket)return;
   if(streaming){runFeed.close(socket);detailLoad=null;}
   runSocket=null;
-  setTimeout(listenRuns,1500);
+  if(event?.code===1008){showSessionExpired();return;}
+  const delay=runReconnectDelay;
+  runReconnectDelay=Math.min(30000,delay*2);
+  setTimeout(async()=>{
+   if(sessionExpired())return;
+   // A restart can reject authentication before an upgraded socket has a close code.
+   if(event?.code===1006){
+    try{await cliApi('status');}catch{if(sessionExpired())return;}
+   }
+   listenRuns();
+  },delay);
  };
 }
 shell();draw();
