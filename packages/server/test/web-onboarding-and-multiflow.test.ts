@@ -47,7 +47,7 @@ test('guides a single read-only sample through free detection, directory confirm
     if(request.path==='/api/workflows/quick/runs?preflight=v-quick')return {id:'quick-run'};
   }});
   const guide=()=>web.select('.onboardingCard');
-  expect(guide().textContent).toContain('1 次模型调用');
+  expect(guide().textContent).toContain('一个只读步骤');
   findButton(guide(),'检测环境').click();
   await vi.waitFor(()=>expect(guide().textContent).toContain('/fixture/project'),{interval:5});
   findButton(guide(),'确认项目目录').click();
@@ -180,4 +180,24 @@ test('opens the selected pending request in the older run and retains that selec
   await web.socket.open();
   expect(web.evaluate('currentRun.id')).toBe('old');
   expect(web.document.querySelector('[data-human-request="request-new"]')).toBeNull();
+});
+
+test('onboarding handles pending configuration in the same confirmation dialog as the canvas',async()=>{
+  const web=await loadWeb({handle:request=>{
+    if(request.path==='/api/environment?refresh=1')return {checks:[{id:'codex.login',status:'ok'},{id:'claude.login',status:'fail'}]};
+    if(request.path==='/api/workflows'&&request.method==='POST')return {id:'quick',versionId:'v-quick'};
+    if(request.path==='/api/workflows/quick/preflight')return {blocked:false,versionId:'v-quick',
+      projectConfig:{requiresDecision:true,revision:'config-revision',issue:'发现外部配置链接'}};
+    if(request.path==='/api/workflows/quick/runs?preflight=v-quick')return {id:'quick-run'};
+  }});
+  const guide=()=>web.select('.onboardingCard');
+  findButton(guide(),'检测环境').click();
+  await vi.waitFor(()=>expect(guide().textContent).toContain('/fixture/project'));
+  findButton(guide(),'确认项目目录').click();
+  findButton(guide(),'运行只读项目速览').click();
+  await vi.waitFor(()=>expect(web.select('#dlg').textContent).toContain('运行前确认项目配置'));
+  expect(web.requests.find(request=>request.path.includes('/runs?'))).toBeUndefined();
+  findButton(web.select('#dlg'),'使用受限模式运行').click();
+  await vi.waitFor(()=>expect(web.requests.find(request=>request.path.includes('/runs?'))?.body)
+    .toEqual({projectConfigRevision:'config-revision',projectConfigMode:'restricted'}));
 });

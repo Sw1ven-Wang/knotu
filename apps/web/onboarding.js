@@ -43,10 +43,9 @@ async function runOnboarding(cli){
   }
   const {id}=onboardingExample;
   const preflight=await cliApi('workflows/'+id+'/preflight','POST');
-  if(preflight.blocked)throw Error(preflight.issues.filter(issue=>issue.status==='fail').map(issue=>issue.summary).join('。')||'运行前检查未通过。');
-  const choice=await chooseRunProjectConfig(preflight.projectConfig);
-  if(!choice){onboardingBusy=false;paintPlannerMessages();return;}
-  const run=await cliApi('workflows/'+id+'/runs?preflight='+encodeURIComponent(preflight.versionId),'POST',choice);
+  const request=await checkedRunRequest(id,preflight);
+  if(!request){onboardingBusy=false;paintPlannerMessages();return;}
+  const run=await cliApi(request.path,'POST',request.payload);
   setOnboarding({status:'completed',workflowId:id,runId:run.id});
   sessionStorage.setItem(selectedWorkflowKey,id);
   sessionStorage.setItem('weave.panel.'+id,'chat');
@@ -74,7 +73,7 @@ function onboardingCard(){
   preview:'<p>开始 → 只读速览 → 交付报告。Agent 会读取 README 和主要入口，并在编排对话下方交付。</p>'+
    '<label>执行 CLI<select aria-label="执行 CLI">'+planOptions(Object.fromEntries(ready.map(id=>[id,cliTools[id].title])),ready[0])+'</select></label>',
  }[onboardingPhase];
- const card=planCard('快速上手','workflow',intro+'<small>启动只读项目速览将消耗 1 次模型调用。</small>'+alert,'onboardingCard');
+ const card=planCard('快速上手','workflow',intro+'<small>项目速览包含一个只读步骤。补交结果时，CLI 可能需要再次调用模型。</small>'+alert,'onboardingCard');
  const main=onboardingPhase==='environment'?planButton('检测环境',checkOnboarding,true):
   onboardingPhase==='directory'?planButton(ready.length?'确认项目目录':'打开环境检测',()=>{
    if(!ready.length)return openEnvironment();
