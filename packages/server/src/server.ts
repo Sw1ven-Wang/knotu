@@ -414,7 +414,7 @@ export async function startServer(options: ServerOptions) {
         const {snapshot,review}=engine.reviewLaunchConfig();
         if(review.inFlight&&mode!=='restricted')
           throw new HttpError(409,'共享工作区仍有写入回合。请等它结束后确认配置，或使用受限模式。');
-        if(revision!==undefined&&revision!==configRevision(snapshot))throw new HttpError(409,'项目配置已变化，请重新查看差异。');
+        if((review.pending||review.requiresDecision||revision!==undefined)&&revision!==review.revision)throw new HttpError(409,'项目配置已变化，请重新查看差异。');
         if(mode!==undefined&&mode!=='trust'&&mode!=='restricted')throw new HttpError(400,'项目配置选择无效。');
         if(!snapshot||mode===undefined&&configSnapshotIssue(snapshot))
           throw new HttpError(422,(configSnapshotIssue(snapshot)??'无法读取当前项目配置。')+'请选择受限模式或明确确认当前状态。');

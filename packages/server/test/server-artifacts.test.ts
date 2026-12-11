@@ -577,7 +577,11 @@ test('records the operator explicitly trusting a changed shared project configur
     agent('reader','antigravity',{prompt:'[assert-trusted-config]'})));
   const paused=await runStatus(run.id,'paused');
   expect(paused.projectConfigWarning).toContain('已阻止');
-  const trusted=await api('runs/'+run.id+'/trust-project-config','POST');
+  const endpoint='runs/'+run.id+'/trust-project-config';
+  await api(endpoint,'POST',undefined,409);
+  await api(endpoint,'POST',{mode:'trust',revision:'stale'},409);
+  const {revision}=await api(endpoint);
+  const trusted=await api(endpoint,'POST',{mode:'trust',revision});
   expect(trusted.projectConfigWarning).toBeNull();
   expect(trusted.records).toEqual(expect.arrayContaining([expect.objectContaining({title:'用户重新信任项目配置'})]));
   await api('runs/'+run.id+'/continue','POST',{});
