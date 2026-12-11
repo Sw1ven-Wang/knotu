@@ -239,7 +239,9 @@ export class Engine {
     return false;
   }
 
-  start(workflowId:string,expectedVersion?:string){return this.lifecycle.start(workflowId,expectedVersion);}
+  start(workflowId:string,expectedVersion?:string,projectConfig?:{revision:string;mode:'trust'|'restricted'}){
+    return this.lifecycle.start(workflowId,expectedVersion,projectConfig);
+  }
   setAutoResume(id:string,at:unknown){return this.lifecycle.setAutoResume(id,at);}
   pause(id:string,reason?:string){return this.lifecycle.pause(id,reason);}
   terminate(id:string){return this.lifecycle.terminate(id);}

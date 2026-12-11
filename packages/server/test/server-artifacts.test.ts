@@ -584,6 +584,26 @@ test('records the operator explicitly trusting a changed shared project configur
   await runStatus(run.id,'done');
 });
 
+test('requires confirmation before a new run inherits project settings written by the preceding CLI',async()=>{
+  await initArtifactRepo();
+  const writer=await launch(linear('写入本地配置',agent('writer','codex',{prompt:'[review-config-files]'})));
+  await runStatus(writer.id,'done');
+  const saved=await api('workflows','POST',{graph:linear('读取本地配置',
+    agent('reader','claude',{prompt:'[assert-trusted-config]'}))},201);
+  const path='workflows/'+saved.id;
+  await api(path+'/runs','POST',undefined,409);
+  expect(await api(path+'/runs')).toEqual([]);
+  const review=(await api(path+'/preflight','POST')).projectConfig;
+  expect(review.pending).toBeGreaterThan(0);
+  expect(review.changes).toContainEqual(expect.objectContaining({path:'.claude/settings.json',change:'added'}));
+  const config='runs/'+writer.id+'/trust-project-config';
+  expect((await api(config)).changes).toContainEqual(expect.objectContaining({path:'.claude/settings.json',change:'added'}));
+  await api(path+'/runs','POST',{projectConfigRevision:'old'},409);
+  const accepted=await api(path+'/runs','POST',{projectConfigRevision:review.revision},201);
+  expect((await runStatus(accepted.id,'done')).projectConfigWarning).toBeUndefined();
+  expect((await api(path+'/preflight','POST')).projectConfig.pending).toBe(0);
+},12000);
+
 test.each(['ask','human','delegate'] as const)('keeps both native Git commits across a writable %s handoff',async mode=>{
   await initArtifactRepo();
   const probe=app.engine.runner.probeIsolation.bind(app.engine.runner);

@@ -2,6 +2,7 @@ import { poolTool } from './pool.js';
 import { consultationNotice } from '../consultation.js';
 import { adapters } from '../adapters/index.js';
 import { configSnapshotIssue, projectConfigMatches, restrictedProjectConfig } from '../project-config.js';
+import { recordConfigChanges } from '../config-review.js';
 import { buildPromptSections, promptText, type PromptSection } from '../turn-prompt.js';
 import { setImmediate as yieldIO } from 'node:timers/promises';
 import { canAskUser,maxQuestions } from '../human-requests.js';
@@ -123,6 +124,8 @@ export class TurnExecutor {
     const hop=mailbox.reduce((max,item)=>Math.max(max,item.hop),0);
     signal.throwIfAborted();
     const effectiveCheckout=overrideCwd??consultationCheckout??(isolated?lockPath:undefined);
+    const watchConfig=Boolean(row&&dispatch&&node&&!effectiveCheckout&&this.ctx.writesShared(node,cwd));
+    const configBefore=watchConfig?this.ctx.store.projectConfigSnapshot():null;
     const gitProducer=Boolean(node&&row?.base_sha&&node.permission!=='read-only'&&gitDeliveryProducers(this.ctx.runGraph(row)).has(node.id));
     if(gitProducer&&!effectiveCheckout)throw new HttpError(422,'Git 交付链路中的可写节点必须使用独立 worktree。');
     const readOnlyRoots=node&&(effectiveCheckout||node.permission==='read-only')?await this.ctx.worktrees.repositoryWriteRoots():[];
@@ -432,6 +435,7 @@ export class TurnExecutor {
     } finally {
       releaseLease();
       credential?.close();
+      if(watchConfig)recordConfigChanges(this.ctx.store,row!.id,configBefore,this.ctx.store.projectConfigSnapshot());
       if(directory&&dispatch&&!this.ctx.crashing){
         this.ctx.runner.removeTurnDirectory(directory);
         this.ctx.store.db.prepare('UPDATE dispatches SET turn_directory=NULL WHERE id=?').run(dispatch.id);

@@ -131,6 +131,22 @@ export function configSnapshotIssue(snapshot:string|null|undefined){
 export function trustProjectSnapshot(snapshot:string){
   return configSnapshotIssue(snapshot)?explicitTrust+snapshot:snapshot;
 }
+export function configEntries(snapshot:string|null|undefined){
+  const value=snapshot?.startsWith(explicitTrust)?snapshot.slice(explicitTrust.length):snapshot;
+  if(!value||value===restrictedProjectConfig)return new Map<string,Entry>();
+  const parsed=JSON.parse(value);
+  return new Map<string,Entry>((Array.isArray(parsed)?parsed:parsed?.entries??[]).map((entry:Entry)=>[entry[0],entry]));
+}
+export function configChanges(previous:string|null|undefined,current:string|null|undefined){
+  const before=configEntries(previous),after=configEntries(current);
+  return [...new Set([...before.keys(),...after.keys()])].sort().flatMap(path=>{
+    const from=before.get(path)??null,to=after.get(path)??null;
+    return JSON.stringify(from)===JSON.stringify(to)?[]:[{path,from,to,change:from?to?'modified':'removed':'added'}];
+  });
+}
+export function configRevision(snapshot:string|null){
+  return createHash('sha256').update(snapshot??'null').digest('hex');
+}
 export async function projectConfigMatches(cwd:string,base:string|null|undefined,initial:string|null|undefined,workspace:string){
   try{
     if(!base){

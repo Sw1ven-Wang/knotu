@@ -307,6 +307,11 @@ function poolCards(run){
    }).join('')+'</ol>','poolCard');
  });
 }
+function projectConfigDetails(snapshot){
+ const actions={added:'新增',modified:'修改',removed:'删除'};
+ return (snapshot.issue?'<p>'+esc(snapshot.issue)+'</p>':'')+
+  (snapshot.changes?.length?'<ul>'+snapshot.changes.map(item=>'<li>'+esc(actions[item.change]+' '+item.path)+'</li>').join('')+'</ul>':'');
+}
 function projectConfigCard(run){
  if(!run.projectConfigWarning||run.status==='done')return null;
  const card=planCard('项目配置已变化','lock','<p>'+esc(run.projectConfigWarning)+'</p>');
@@ -314,8 +319,8 @@ function projectConfigCard(run){
   try{
    const path='runs/'+run.id+'/trust-project-config';
    const snapshot=await cliApi(path);
-   openDialog('确认项目配置',snapshot.issue?'<p>'+esc(snapshot.issue)+'</p>':'<p>选择本次运行是否信任当前共享工作区配置。</p>');
-   const choose=mode=>{dlg.close();changeRun(path,{mode})};
+   openDialog('确认项目配置','<p>选择本次运行是否信任当前共享工作区配置。</p>'+projectConfigDetails(snapshot));
+   const choose=mode=>{dlg.close();changeRun(path,{mode,revision:snapshot.revision})};
    dlg.append(planButton('使用受限模式',()=>choose('restricted')),planButton('信任当前状态',()=>choose('trust')));
   }catch(error){report(error.message)}
  }));

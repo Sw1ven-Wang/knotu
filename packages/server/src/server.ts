@@ -12,7 +12,8 @@ import type { Cli, Data, Field } from '@weave/core';
 import { Providers } from './providers.js';
 import { TurnFiles } from './turn-files.js';
 import { Engine } from './engine.js';
-import { configSnapshotIssue, restrictedProjectConfig, snapshotProjectConfig, trustProjectSnapshot } from './project-config.js';
+import { configRevision, configSnapshotIssue, restrictedProjectConfig, snapshotProjectConfig, trustProjectSnapshot } from './project-config.js';
+import { configReview, confirmConfigChanges } from './config-review.js';
 import { asObject, fields, graphFrom } from './graph.js';
 import { cliIds } from './runner.js';
 import { loadWebAssets, webManifestPath } from './web-assets.js';
@@ -347,7 +348,7 @@ export async function startServer(options: ServerOptions) {
       }
       if(id&&action==='preflight'&&!child&&method==='POST'){
         const result = await remedies.preflight(id,query.get('refresh')==='1');
-        return send(response,200,{...result,versionNumber:store.versionNumber(id,result.versionId),
+        return send(response,200,{...result,projectConfig:configReview(store),versionNumber:store.versionNumber(id,result.versionId),
           pendingDraft:engine.planning.hasPendingDraft(id)});
       }
       if (id && action === 'runs' && !child) {
@@ -362,7 +363,13 @@ export async function startServer(options: ServerOptions) {
             if(check.blocked)return send(response,422,{error:'运行前检查发现阻止启动的问题。',...check});
             if(store.workflow(id).version_id!==versionId)throw new HttpError(409,'画布已更新，请重新执行运行前检查。');
           }
-          return send(response,201,await engine.start(id,query.get('preflight')??query.get('version')??undefined));
+          const input=await optionalBody(request);
+          if(input.projectConfigRevision!==undefined&&typeof input.projectConfigRevision!=='string')
+            throw new HttpError(400,'项目配置版本无效。');
+          const mode=input.projectConfigMode??'trust';
+          if(mode!=='trust'&&mode!=='restricted')throw new HttpError(400,'项目配置选择无效。');
+          const projectConfig=typeof input.projectConfigRevision==='string'?{revision:input.projectConfigRevision,mode} as const:undefined;
+          return send(response,201,await engine.start(id,query.get('preflight')??query.get('version')??undefined,projectConfig));
         }
       }
     }
@@ -394,18 +401,20 @@ export async function startServer(options: ServerOptions) {
         return send(response,200,engine.setAutoResume(id,data.at));
       }
       if(action==='trust-project-config'&&!child&&method==='GET')
-        return send(response,200,{issue:configSnapshotIssue(store.projectConfigSnapshot())});
+        return send(response,200,configReview(store,store.run(id).project_config));
       if(action==='trust-project-config'&&!child&&method==='POST'){
         const row=store.run(id);
         if(row.status==='done')throw new HttpError(409,'只能更新尚未结束的运行。');
+        const {mode,revision}=await optionalBody(request);
         const snapshot=store.projectConfigSnapshot();
-        const {mode}=await body(request);
+        if(revision!==undefined&&revision!==configRevision(snapshot))throw new HttpError(409,'项目配置已变化，请重新查看差异。');
         if(mode!==undefined&&mode!=='trust'&&mode!=='restricted')throw new HttpError(400,'项目配置选择无效。');
         if(!snapshot||mode===undefined&&configSnapshotIssue(snapshot))
           throw new HttpError(422,(configSnapshotIssue(snapshot)??'无法读取当前项目配置。')+'请选择受限模式或明确确认当前状态。');
         store.transaction(()=>{
           store.db.prepare('UPDATE runs SET project_config=? WHERE id=?')
             .run(mode==='restricted'?restrictedProjectConfig:trustProjectSnapshot(snapshot),id);
+          if(mode!=='restricted')confirmConfigChanges(store,snapshot);
           store.log(id,[{title:'用户重新信任项目配置',output:mode==='restricted'?'用户选择本次运行使用受限模式。':
             ['用户确认了本次运行的共享工作区配置。',configSnapshotIssue(snapshot)].filter(Boolean).join(' ')}]);
         });

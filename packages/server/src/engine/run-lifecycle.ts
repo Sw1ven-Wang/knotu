@@ -4,6 +4,8 @@ import { createRun, resume, validateGraph, worktreeDefaults } from '@weave/core'
 import { cliIds } from '../runner.js';
 import { HttpError } from '../store.js';
 import { teamReleaseIssues } from '../team-release.js';
+import { confirmConfigChanges, pendingConfigChanges, recordConfigChanges } from '../config-review.js';
+import { configRevision, configSnapshotIssue, restrictedProjectConfig, trustProjectSnapshot } from '../project-config.js';
 import { manualReplayNotice, manualReplayRequired } from '../turn-failure.js';
 import type { EngineRuntime } from './runtime.js';
 
@@ -11,11 +13,11 @@ export class RunLifecycle {
   constructor(private readonly ctx: Pick<EngineRuntime,
     | 'active' | 'artifactFlow' | 'assertPermission' | 'changed' | 'channelFlow' | 'clis' | 'closed'
     | 'controlWork' | 'dispatchEvent' | 'pool' | 'humanRequests' | 'maintenance' | 'planning' | 'providers' | 'quota' | 'recovery'
-    | 'runGraph' | 'runView' | 'runner' | 'schedule' | 'sessions' | 'sharedBusy' | 'store'
+    | 'runGraph' | 'runView' | 'runner' | 'schedule' | 'sessions' | 'sharedBusy' | 'sharedWriter' | 'store'
     | 'supervisors' | 'waitingShared' | 'worktrees' | 'writesShared'
   >) {}
 
-  async start(workflowId: string, expectedVersion?:string) {
+  async start(workflowId: string, expectedVersion?:string, projectConfig?:{revision:string;mode:'trust'|'restricted'}) {
     this.ctx.maintenance.assertWorkflowAvailable(workflowId);
     this.ctx.recovery.assertProcessSafety(workflowId);
     const id = randomUUID();
@@ -58,8 +60,26 @@ export class RunLifecycle {
       if(node.workspace==='worktree')this.ctx.worktrees.assertPersistentAvailable({id,workflow_id:workflowId},node);
     }
     const state = createRun(graph);
-    this.ctx.store.db.prepare("INSERT INTO runs (id,workflow_id,workflow_version_id,status,state_json,started_at,base_sha,workspace_defaults,project_config) VALUES (?,?,?,'running',?,?,?,2,?)")
-      .run(id, workflowId, version.version_id, JSON.stringify(state), this.ctx.store.timestamp(),base,this.ctx.store.projectConfigSnapshot()??'null');
+    const store=this.ctx.store, snapshot=store.projectConfigSnapshot()??'null';
+    const writer=this.ctx.sharedWriter&&store.dispatch(this.ctx.sharedWriter);
+    if(writer){
+      const previous=store.run(writer.run_id).project_config;
+      if(previous)recordConfigChanges(store,writer.run_id,previous,snapshot);
+    }
+    const pending=pendingConfigChanges(store,snapshot);
+    if(projectConfig&&projectConfig.revision!==configRevision(snapshot))
+      throw new HttpError(409,'项目配置已变化，请重新查看差异。');
+    if(pending.length&&!projectConfig)
+      throw new HttpError(409,'发现上次运行留下的项目配置变化，请查看差异并确认后启动。');
+    const baseline=projectConfig?.mode==='restricted'?restrictedProjectConfig:
+      projectConfig?.mode==='trust'?trustProjectSnapshot(snapshot):snapshot;
+    store.transaction(()=>{
+      store.db.prepare("INSERT INTO runs (id,workflow_id,workflow_version_id,status,state_json,started_at,base_sha,workspace_defaults,project_config) VALUES (?,?,?,'running',?,?,?,2,?)")
+        .run(id,workflowId,version.version_id,JSON.stringify(state),store.timestamp(),base,baseline);
+      if(projectConfig?.mode==='trust'||!projectConfig&&!configSnapshotIssue(snapshot))confirmConfigChanges(store,snapshot);
+      if(projectConfig)store.log(id,[{title:projectConfig.mode==='restricted'?'用户选择受限项目配置':'用户确认项目配置',
+        output:[configSnapshotIssue(snapshot),...pending.map(item=>item.path)].filter(Boolean).join('\n')}]);
+    });
     if(startWarning)this.ctx.store.log(id,[{title:'共享工作区',output:startWarning}]);
     this.ctx.changed(id);
     this.ctx.schedule();
