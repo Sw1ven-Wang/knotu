@@ -1,3 +1,4 @@
+import { lockProject } from './project-lock.js';
 import { redactObservability } from './cli-environment.js';
 import { homeIsolationStatus, homeIsolationMessage } from './member-isolation.js';
 import { Environment } from './environment.js';
@@ -135,8 +136,13 @@ export async function startServer(options: ServerOptions) {
     throw Error(unsafeWebRoot);
   }
   const database = options.database ?? defaultDatabase;
-  if(database!==':memory:')prepareDatabase(database);
-  const release = lockWorkspace(database);
+  const unlockProject=lockProject(workspace);
+  let unlockDatabase:()=>void;
+  try{
+    if(database!==':memory:')prepareDatabase(database);
+    unlockDatabase=lockWorkspace(database);
+  }catch(error){unlockProject();throw error;}
+  const release=()=>{try{unlockDatabase();}finally{unlockProject();}};
   let store: Store;
   let worktreeRetentionDays:number;
   let webAssets: Awaited<ReturnType<typeof loadWebAssets>>;

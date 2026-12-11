@@ -27,7 +27,11 @@ async function main() {
     const {collectHistory,deleteStoredRun,maintainStorage,previewStoredRuns}=await import('./git-history.js');
     const {Worktrees}=await import('./worktrees.js');
     const {Artifacts}=await import('./artifacts.js');
-    const db=databasePath(workspace), unlock=lockWorkspace(db);
+    const {lockProject}=await import('./project-lock.js');
+    const db=databasePath(workspace);
+    const unlockProject=lockProject(workspace);
+    let unlock:()=>void;
+    try{unlock=lockWorkspace(db);}catch(error){unlockProject();throw error;}
     try {
       const store=new Store(db);
       try{
@@ -45,7 +49,7 @@ async function main() {
         console.log(JSON.stringify({...refs,...result},null,2));
       }
       finally{store.db.close();}
-    }finally{unlock();}
+    }finally{try{unlock();}finally{unlockProject();}}
     return;
   }
   if (command !== 'start') throw Error('用法：knotu start --workspace <目录> [--port 4777] [--max-cli 2] [--runner-process]，或 knotu gc --workspace <目录> [--workflow ID] [--preview] [--include-results] [--worktree-retention-days 天数]');
