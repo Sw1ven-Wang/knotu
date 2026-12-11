@@ -339,6 +339,7 @@ function poolCards(run){
 function projectConfigDetails(snapshot,scope={}){
  const actions={added:'新增',modified:'修改',removed:'删除'};
  return (snapshot.issue?'<p>'+esc(snapshot.issue)+'</p>':'')+
+  (snapshot.reconciliationPending?'<p>写入进程已结束，等待重新扫描项目配置。可使用受限模式运行只读步骤。</p>':'')+
   (snapshot.inFlight?'<p>有回合正在写入共享工作区。写入结束后才能信任当前配置。</p>':'')+
   (snapshot.restrictedNodes?.length?'<p>受限模式会阻止以下可写或运行测试的步骤</p><ul>'+
     snapshot.restrictedNodes.map(node=>'<li>'+esc(node.name+' · '+node.cli)+'</li>').join('')+'</ul>':'')+
@@ -364,7 +365,7 @@ function bindConfigPreviews(){
 async function chooseRunProjectConfig(config){
  if(!config?.requiresDecision)return {};
  return new Promise(resolve=>{
-  openDialog('运行前确认项目配置',projectConfigDetails(config)+
+  openDialog('运行前确认项目配置','<div class="launchConfigDetails">'+projectConfigDetails(config)+'</div>'+
    '<p>信任当前配置允许 CLI 载入项目设置、hooks 和 MCP。外部链接可能引用工作区之外的配置。</p>');
   bindConfigPreviews();
   const close=()=>resolve(null);
@@ -376,6 +377,23 @@ async function chooseRunProjectConfig(config){
   };
   const trust=planButton('信任当前状态并运行',()=>choose('trust'));
   trust.disabled=Boolean(config.inFlight||config.incomplete);
+  if(config.reconciliationPending){
+   const rescan=planButton('重新扫描',async()=>{
+    rescan.disabled=true;
+    const region=dlg.querySelector('.launchConfigDetails');
+    try{
+     const preflight=await cliApi('workflows/'+graph.uid+'/preflight?refresh=1','POST',{});
+     if(!region?.isConnected)return;
+     config=preflight.projectConfig;
+     region.innerHTML=projectConfigDetails(config);
+     bindConfigPreviews();
+     trust.disabled=Boolean(config.inFlight||config.incomplete);
+     if(!config.reconciliationPending)rescan.remove();
+    }catch(error){if(region?.isConnected)region.textContent=error.message;}
+    finally{rescan.disabled=false;}
+   });
+   dlg.append(rescan);
+  }
   dlg.append(planButton('使用受限模式运行',()=>choose('restricted'),true),trust);
  });
 }

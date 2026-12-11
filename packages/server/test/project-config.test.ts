@@ -175,3 +175,17 @@ test('fails closed when discovery exceeds the directory budget',async()=>{
     expect(await projectConfigMatches(root,null,trustProjectSnapshot(snapshot),root,true)).toBe(false);
   }finally{await rm(root,{recursive:true,force:true});}
 },12000);
+
+test('skips dependency directories during descendant discovery and still checks explicit config',async()=>{
+  const root=await mkdtemp(join(tmpdir(),'knotu-dependency-scan-'));
+  try{
+    const deps=join(root,'node_modules');
+    await mkdir(deps);
+    for(let i=0;i<2100;i++)await mkdir(join(deps,'dependency-'+i));
+    const before=await snapshotProjectConfig(root);
+    await writeFile(join(deps,'dependency-0','AGENTS.md'),'dependency fixture');
+    expect(await snapshotProjectConfig(root)).toBe(before);
+    await writeFile(join(root,'AGENTS.md'),'explicit project configuration');
+    expect(await snapshotProjectConfig(root)).not.toBe(before);
+  }finally{await rm(root,{recursive:true,force:true});}
+});

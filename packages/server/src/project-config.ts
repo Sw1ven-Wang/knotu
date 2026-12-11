@@ -11,6 +11,7 @@ const locations = [
   '.claude', '.codex', '.gemini', '.agents', '.agent', '.antigravity', '.mcp.json',
   'CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md', 'AGENTS.override.md', 'GEMINI.md',
 ];
+const excludedDiscoveryDirectories=new Set(['.git','node_modules','.venv','venv','target','dist','build','__pycache__','.next','.cache','coverage']);
 const instructionNames=new Set(locations.filter(name=>name.endsWith('.md')));
 const scope='descendant-instructions-v1';
 const maxDirectories=2048, maxDiscoveryEntries=32000, maxGitTreeBytes=4*1024*1024;
@@ -25,7 +26,8 @@ function scanBudget(){
   const deadline=performance.now()+maxScanMs;
   return (bytes=0)=>{
     remaining-=bytes;
-    if(remaining<0||performance.now()>deadline)throw new ScanLimit('项目配置扫描超过大小或时间上限。');
+    if(remaining<0)throw new ScanLimit('项目配置扫描超过 64 MiB 读取上限。');
+    if(performance.now()>deadline)throw new ScanLimit('项目配置扫描超过 2.5 秒时间上限。');
   };
 }
 const signature=(info:BigIntStats)=>[info.dev,info.ino,info.size,info.mtimeNs,info.ctimeNs].join(':');
@@ -134,15 +136,16 @@ async function discoverInstructions(root:string,cwd:string,excluded:readonly str
   let directories=0,entries=0;
   while(pending.length){
     budget();
-    if(++directories>maxDirectories)throw new ScanLimit('后代指令扫描超过 '+maxDirectories+' 个目录。');
     const directory=pending.pop()!;
+    const category=portable(relative(cwd,directory)).split('/')[0]||'项目根目录';
+    if(++directories>maxDirectories)throw new ScanLimit('后代指令扫描超过 '+maxDirectories+' 个目录（'+category+'）。');
     const before=await optionalStat(directory);
     if(!before?.isDirectory()||await realpath(directory)!==directory)throw Error('后代指令目录在扫描期间已变化。');
     const children=await opendir(directory);
     for await(const child of children){
       budget();
-      if(++entries>maxDiscoveryEntries)throw new ScanLimit('后代指令扫描超过 '+maxDiscoveryEntries+' 个条目。');
-      if(child.name==='.git')continue;
+      if(child.name==='.git'||child.isDirectory()&&excludedDiscoveryDirectories.has(child.name))continue;
+      if(++entries>maxDiscoveryEntries)throw new ScanLimit('后代指令扫描超过 '+maxDiscoveryEntries+' 个条目（'+category+'）。');
       const path=join(directory,child.name);
       if(excludedPath(path,cwd,excluded))continue;
       if(child.isDirectory())pending.push(path);
@@ -367,7 +370,7 @@ export async function projectConfigStatus(cwd:string,base:string|null|undefined,
     if(lines.length>maxDiscoveryEntries)return {...result,incomplete:true,issue:'Git 指令基线超过 '+maxDiscoveryEntries+' 个条目。'};
     const descendants=lines.filter(line=>{
       const name=line.slice(line.indexOf('\t')+1);
-      return instructionNames.has(basename(name))&&!name.split('/').includes('.git')&&!excludedPath(join(root,name),cwd,skip);
+      return instructionNames.has(basename(name))&&!portable(relative(cwd,dirname(join(root,name)))).split('/').some(part=>excludedDiscoveryDirectories.has(part))&&!excludedPath(join(root,name),cwd,skip);
     });
     if(descendants.length>maxFiles)return {...result,incomplete:true,issue:'Git 指令基线超过 '+maxFiles+' 个指令文件。'};
     const remainingBytes=maxGitTreeBytes-Buffer.byteLength(baseline);

@@ -74,6 +74,9 @@ export class RunLifecycle {
     if(review.requiresDecision&&!projectConfig)
       throw new HttpError(409,'项目配置需要确认。请查看差异后选择受限模式或信任当前配置。');
     if(review.incomplete&&projectConfig?.mode==='trust')throw new HttpError(409,'配置扫描尚未完成。请选择受限模式。');
+    if(review.reconciliationPending&&agents.some(node=>node.permission!=='read-only'||node.reviewTests||
+      node.team&&node.team.permissionCeiling!=='read-only'))
+      throw new HttpError(409,'写后配置扫描未完成。请重新扫描，或使用受限模式运行只读步骤。');
     const mode=projectConfig?.mode==='restricted'?'restricted':'trusted';
     store.transaction(()=>{
       store.db.prepare("INSERT INTO runs (id,workflow_id,workflow_version_id,status,state_json,started_at,base_sha,workspace_defaults,project_config,project_config_mode) VALUES (?,?,?,'running',?,?,?,2,?,?)")

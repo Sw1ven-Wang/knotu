@@ -53,21 +53,27 @@ export async function reconcileConfigWrites(store:Store,dispatchId?:string){
 }
 
 export function assertConfigRecovery(store:Store,active:ReadonlyMap<string,unknown>){
-  if(configWriteWindows(store).some(window=>!active.has(window.dispatch_id)))
+  if(configWriteWindows(store).some(window=>!active.has(window.dispatch_id)&&(window.process_clean!==1||window.cleanup_error)))
     throw new HttpError(409,'共享工作区存在尚未对账的配置写入。请先确认残留进程已结束。');
 }
 
 export async function configLaunchReview(store:Store,active:ReadonlyMap<string,unknown>){
-  for(const orphan of configWriteWindows(store).filter(window=>!active.has(window.dispatch_id)))
-    await reconcileConfigWrites(store,orphan.dispatch_id);
   assertConfigRecovery(store,active);
-  let window=configWriteWindows(store)[0];
-  const disk=window?null:await store.projectConfigSnapshot();
+  const live=()=>configWriteWindows(store).find(window=>active.has(window.dispatch_id));
+  const disk=live()?null:await store.projectConfigSnapshot();
   assertConfigRecovery(store,active);
   // A shared writer can reserve its window while disk I/O yields.
-  window=configWriteWindows(store)[0];
-  const snapshot=window?window.before_snapshot:disk;
-  return {snapshot,review:{...configReview(store,undefined,snapshot),inFlight:Boolean(window)}};
+  const window=live();
+  if(!window&&!configSnapshotIncomplete(disk)){
+    for(const orphan of configWriteWindows(store))await reconcileConfigWrites(store,orphan.dispatch_id);
+  }
+  const current=live();
+  const snapshot=current?current.before_snapshot:disk;
+  const reconciliationPending=!current&&configWriteWindows(store).length>0;
+  const review=configReview(store,undefined,snapshot);
+  return {snapshot,review:{...review,inFlight:Boolean(current),reconciliationPending,
+    incomplete:review.incomplete||reconciliationPending,
+    requiresDecision:review.requiresDecision||reconciliationPending}};
 }
 
 export function pendingConfigChanges(store:Store,snapshot:string|null){

@@ -502,7 +502,7 @@ export class TurnExecutor {
     const row=this.ctx.store.run(session.run_id);
     const workspace=session.cwd===this.ctx.workspace?await configLaunchReview(this.ctx.store,this.ctx.active):undefined;
     const current=workspace?.snapshot??await snapshotProjectConfig(session.cwd,this.ctx.store.projectConfigExcluded);
-    const review={...configReview(this.ctx.store,runProjectConfig(row).snapshot,current),inFlight:Boolean(workspace?.review.inFlight)};
+    const review={...configReview(this.ctx.store,runProjectConfig(row).snapshot,current),inFlight:Boolean(workspace?.review.inFlight),incomplete:Boolean(workspace?.review.incomplete)||configSnapshotIncomplete(current)};
     return {session,current,review};
   }
 

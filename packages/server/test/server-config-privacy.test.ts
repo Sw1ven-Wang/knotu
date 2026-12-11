@@ -62,3 +62,32 @@ test('removes old snapshot text from persisted data while retaining the configur
     expect(dump(upgraded.db)).not.toContain(marker);
   } finally{upgraded.db.close();}
 });
+
+test('allows restricted read-only work after a cleaned writer while a rescan is incomplete',async()=>{
+  const writer=await api('workflows','POST',{graph:linear('Completed writer',
+    agent('write','codex',{permission:'read-only'}))},201);
+  const started=await api('workflows/'+writer.id+'/runs','POST',{},201);
+  await runStatus(started.id,'done');
+  const [dispatch]=app.store.dispatches(started.id);
+  const baseline=await app.store.projectConfigSnapshot();
+  app.store.db.prepare('INSERT INTO project_config_write_windows VALUES(?,?,?)').run(dispatch.id,baseline,app.store.timestamp());
+  const original=app.store.projectConfigSnapshot;
+  app.store.projectConfigSnapshot=async()=>JSON.stringify({entries:[],incomplete:true,issue:'后代指令扫描超过目录预算（fixture）。'});
+  try{
+    const workflow=await api('workflows','POST',{graph:linear('Read only',agent('a','codex',{permission:'read-only'}))},201);
+    const path='workflows/'+workflow.id;
+    const pending=(await api(path+'/preflight','POST',{})).projectConfig;
+    expect(pending).toMatchObject({reconciliationPending:true,incomplete:true,
+      issue:'后代指令扫描超过目录预算（fixture）。'});
+    await api(path+'/runs','POST',{projectConfigRevision:pending.revision,projectConfigMode:'trust'},409);
+    const run=await api(path+'/runs','POST',{projectConfigRevision:pending.revision,projectConfigMode:'restricted'},201);
+    await runStatus(run.id,'done');
+
+    const writable=await api('workflows','POST',{graph:linear('Write',agent('a','codex',{permission:'workspace-write'}))},201);
+    await api('workflows/'+writable.id+'/runs','POST',{projectConfigRevision:pending.revision,projectConfigMode:'restricted'},409);
+    app.store.projectConfigSnapshot=original;
+    const refreshed=(await api(path+'/preflight?refresh=1','POST',{})).projectConfig;
+    expect(refreshed).toMatchObject({incomplete:false,reconciliationPending:false});
+    expect(app.store.db.prepare('SELECT count(*) AS n FROM project_config_write_windows').get()?.n).toBe(0);
+  }finally{app.store.projectConfigSnapshot=original;}
+});
