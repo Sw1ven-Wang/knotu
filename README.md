@@ -2,7 +2,27 @@
 
 Knotu is a local workflow orchestrator for Codex, Claude Code, and Antigravity CLI. It runs the native CLIs on your machine, coordinates their handoffs, and brings review and human approval into the same visual workflow.
 
+![Knotu 画布上的 Codex 实现、Claude 静态审核、人工审批与返工路径](docs/images/canvas.webp)
+
 Knotu 把多个本机 CLI Agent 的任务、交付和审核连成可运行的流程。你可以从一个只读节点开始，再加入并行分支、委托、讨论、审批或 Git 产物发布。CLI 的登录、模型执行和原生会话仍由各工具负责。
+
+## 界面一览
+
+**对话式编排**可在生成草稿前确认交付、发布范围、人工审批策略和角色权限。
+
+![编排对话中的确认需求卡和工作流画布](docs/images/planner.webp)
+
+**运行结果**展示已通过审核的候选 SHA、结果分支和文件改动统计。
+
+![工作流执行完成后，结果面板展示发布分支和变更统计](docs/images/run-result.webp)
+
+**原生会话**可回看每个节点的 CLI 输出、工具调用和回合状态。
+
+![实现节点的原生 CLI 会话和提交工具](docs/images/run-session.webp)
+
+**审核与发布**可在批准结果分支前查看冻结候选的只读 Git 差异。
+
+![发布前审批所绑定的候选提交与只读 diff](docs/images/review.webp)
 
 ## 平台与前提
 
