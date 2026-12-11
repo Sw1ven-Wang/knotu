@@ -65,7 +65,7 @@ async function boot(){
    }
   }
  }
- for(const src of ['vendor/weave-core.js','icons.js','editor.js','protocol.js','contracts.js','agents.js','cli-design.js','blueprints.js'])await loadScript(src);
+ for(const src of ['vendor/weave-core.js','icons.js','editor.js','protocol.js','contracts.js','agents.js','cli-catalog.js','cli-design.js','blueprints.js'])await loadScript(src);
  if(!webState.workflow){
   webState.workflow=await cliApi('workflows','POST',{graph:createCliDesign()});
   webState.designs=await cliApi('workflows');

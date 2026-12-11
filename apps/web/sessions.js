@@ -171,7 +171,7 @@ async function refreshSessionPanel(){
   const menu=panel.root.querySelector('.sessionMenu');
   const session=sessions.find(item=>item.id===panel.selected)||sessions.find(item=>item.busy)||sessions[0];
   const selected=session?.id;
-  menu.replaceChildren(...sessions.map((item,i)=>new Option(
+  menu.replaceChildren(...sessions.map(item=>new Option(
    (item.purpose==='consultation'?'独立只读咨询':item.pool_worker?'独立只读工人':policyLabels[item.policy]||item.policy)+' · '+(item.cli_session_id?.slice(0,8)||'等待 ID')+(item.busy?' · 执行中':''),item.id)));
   menu.hidden=sessions.length<2;
   if(selected)menu.value=selected;

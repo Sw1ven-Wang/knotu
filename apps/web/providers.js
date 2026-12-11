@@ -1,5 +1,5 @@
 let providerProfiles=webState.providers||[];
-const providerKindFor=cli=>({codex:'openai',claude:'anthropic'})[cli];
+const providerKindFor=cli=>cliDescriptor(cli)?.providerKind;
 async function configureProviders(){
  try{
   providerProfiles=await cliApi('providers');

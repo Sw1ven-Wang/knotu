@@ -66,6 +66,12 @@ it('serves only built assets and keeps serving the verified bytes after startup'
     expect(core.status).toBe(200);
     expect(core.headers.get('content-type')).toBe('text/javascript; charset=utf-8');
     expect(Number(core.headers.get('content-length'))).toBeGreaterThan(0);
+    const bootstrap = await readFile(join(webRoot, 'bootstrap.js'), 'utf8');
+    for (const [, script] of bootstrap.matchAll(/'([\w/-]+\.js)'/g)) {
+      const asset = await fetch(app.url + script, {method:'HEAD'});
+      expect(asset.status, script).toBe(200);
+      expect(asset.headers.get('content-type'), script).toBe('text/javascript; charset=utf-8');
+    }
     for (const name of ['extra.html', 'brands/extra.svg', 'package.json', 'vendor/web-manifest.json']) {
       expect((await fetch(app.url + name)).status, name).toBe(404);
     }

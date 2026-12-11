@@ -1,8 +1,3 @@
-const cliTools={
-  codex:{title:'Codex CLI',command:'codex',logo:'openai',color:'neutral',docs:'https://developers.openai.com/codex/cli/'},
-  antigravity:{title:'Antigravity CLI',command:'agy',logo:'antigravity-color',color:'lilac',docs:'https://antigravity.google/docs/cli/tutorial/'},
-  claude:{title:'Claude Code',command:'claude',logo:'claude-color',color:'peach',docs:'https://code.claude.com/docs/en/quickstart'}
-};
 const codingExamples=['code-audit','code-review','human-approval','read-only-pool','discussion','dynamic-read'];
 const cliStarters={
   'read-only-pool':{title:'只读批处理 → 按失败数分支',description:'分配各项只读检查，按输入顺序汇总，并按失败数交付。',icon:'layers',color:'lilac'},
@@ -30,8 +25,8 @@ const cliStarters={
   weave:{category:'more',title:'三步 CLI 协作',description:'拆解任务、按计划执行并核对成果。',icon:'workflow',color:'blue',
     request:'用 Codex 拆解任务、Antigravity 执行计划、Claude Code 核对并交付成果。请设计各自所需的输入和输出。'}
 };
-function readyTemplateClis(host=typeof cliHost==='undefined'?(typeof webState==='undefined'?null:webState.status):cliHost){
- return Object.keys(cliTools).filter(id=>host?.enabledClis?.includes(id)&&host?.tools?.[id]);
+function readyTemplateClis(host=currentCliHost()){
+ return cliDescriptors(host).filter(entry=>entry.enabled&&entry.available).map(entry=>entry.id);
 }
 function pickRoleClis(available,count,{preferDistinctReviewer=false}={}){
  const ready=[...new Set(available)].filter(id=>Object.hasOwn(cliTools,id));
@@ -56,16 +51,14 @@ function createReadOnlyAuditDesign(available=readyTemplateClis(),quick=false){
 }
 function cliBadge(id){
   const tool=cliTools[id];
-  return tool?{...tool,modelLabel:tool.title}:{title:'选择 CLI',modelLabel:'待选择 CLI',color:'neutral',icon:'workflow'};
+  return tool?{...tool,modelLabel:tool.title}:id?{title:String(id)+' · 未知 CLI',modelLabel:String(id),color:'neutral',icon:'workflow'}:{title:'选择 CLI',modelLabel:'待选择 CLI',color:'neutral',icon:'workflow'};
 }
 function defaultCliPermission(cli){
- const host=typeof cliHost==='undefined'?(typeof webState==='undefined'?null:webState.status):cliHost;
- return cli==='claude'&&host?.capabilities?.claude?.sandbox?.available===false
-    ?'workspace-write-no-shell':'workspace-write';
+ return cliDescriptor(cli)?.defaultPermission??'workspace-write';
 }
 function cliStep(cli,name,task){
   const permission=defaultCliPermission(cli);
-  return {id:key(),type:'agent',cli,name:name||cliTools[cli].title,prompt:task||'根据收到的输入完成本步任务。',x:0,y:0,
+  return {id:key(),type:'agent',cli,name:name||cliBadge(cli).title,prompt:task||'根据收到的输入完成本步任务。',x:0,y:0,
     inputs:[goalInput(),input('handoff','object','var.incoming')],fields:[def('result','string','本步结果')],delivery:'single',
     ...(permission==='workspace-write-no-shell'?{permission}:{})};
 }

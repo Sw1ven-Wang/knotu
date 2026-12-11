@@ -130,7 +130,7 @@ function environmentCardStatus(checks){
 }
 function envHasRepair(check){return ['warn','fail'].includes(check.status)&&check.remedies?.length>0;}
 async function showRepairBatch(scope,back){
- const title=scope.scope==='cli'?'修复 '+cliTools[scope.cli].title:scope.scope==='preflight'?'修复运行前检查问题':'修复全部';
+ const title=scope.scope==='cli'?'修复 '+cliBadge(scope.cli).title:scope.scope==='preflight'?'修复运行前检查问题':'修复全部';
  openDialog(title,'<section class="envView"><p id="envBatchProgress" role="status">正在准备修复选项…</p>'+
   (scope.scope==='preflight'?'<p class="envMeta">执行期间如果工作流被编辑，后续的工作流修改会失效，独立修复继续。</p>':'')+
   '<div id="envBatchGroups" class="envBatchGroups"></div><div class="envDeepActions"><button type="button" id="envBatchBack">返回检测</button>'+
@@ -205,7 +205,7 @@ async function editUsagePricing(){
  const keys={uncached:'未缓存输入',cache_read:'缓存读取',cache_write:'缓存创建',output:'输出'};
  function add(rule={}){
   const row=document.createElement('fieldset');
-  row.innerHTML='<label>CLI<select name="cli">'+planOptions(cliChoices,rule.cli??'codex')+'</select></label>'+
+  row.innerHTML='<label>CLI<select name="cli">'+planOptions(Object.fromEntries(cliDescriptors().map(entry=>[entry.id,entry.label])),rule.cli??'codex')+'</select></label>'+
    '<label>提供方<select name="provider">'+planOptions({'':'任意提供方',...Object.fromEntries(providerProfiles.map(item=>[item.id,item.name]))},rule.provider??'')+'</select></label>'+
    '<label>模型<input name="model" value="'+esc(rule.model??'')+'" placeholder="任意模型"></label>'+
    Object.entries(keys).map(([key,label])=>'<label>'+label+'<input type="number" step="any" min="0" required name="'+key+'" value="'+esc(rule.rates?.[key]??'')+'"></label>').join('')+
@@ -365,8 +365,8 @@ function openEnvironment({fresh=false,notice,focusCheck}={}){
    repair.disabled=!data.some(envHasRepair);
    repair.textContent=repair.disabled&&install?.status?'无需修复':'修复此 CLI';
    entry.querySelector('[data-env-state]').innerHTML=badge;
-   shortcuts.querySelector('[data-env-jump="'+group+'"]').innerHTML=esc(cliTools[group].title)+badge;
-   entry.querySelector('[data-env-version]').textContent=checklist.get(group+'.version')?.summary??cliTools[group].command;
+   shortcuts.querySelector('[data-env-jump="'+group+'"]').innerHTML=esc(cliBadge(group).title)+badge;
+   entry.querySelector('[data-env-version]').textContent=checklist.get(group+'.version')?.summary??cliBadge(group).command??group;
    const path=entry.querySelector('[data-env-path]');
    path.title=path.textContent=install?.detail??'';
    entry.querySelector('[data-env-doc]').hidden=!missing;

@@ -11,7 +11,7 @@ function openPanel(name){
 }
 function updatePlannerEngine(){
  const menu=$('#plannerDriver');if(!menu)return;
- const choices=Object.fromEntries(enabledCliIds().filter(id=>cliHost?.tools[id]).map(id=>[id,cliTools[id].title]));
+ const choices=Object.fromEntries(readyTemplateClis().map(id=>[id,cliTools[id].title]));
  const active=Object.keys(choices)[0];
  menu.innerHTML=planOptions({auto:active?'自动 · '+choices[active]:'无可用 CLI',...choices},plannerDriverChoice);
  if(!menu.value)menu.value='auto';

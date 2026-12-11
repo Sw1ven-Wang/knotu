@@ -5,7 +5,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 const assets = [
   'index.html', 'bootstrap.js',
   'vendor/weave-core.js',
-  'agent-connections.js', 'agent-editor.js', 'agents.js', 'blueprints.js', 'cli-design.js',
+  'agent-connections.js', 'agent-editor.js', 'agents.js', 'blueprints.js', 'cli-catalog.js', 'cli-design.js',
   'cli-workspace.js', 'contracts.js', 'editor.js', 'expressions.js', 'field-map-canvas.js',
   'field-map-editor.js', 'field-map.js', 'field-search.js', 'guided-editor.js', 'handoff.js',
   'history.js', 'icons.js', 'onboarding.js', 'planner-cards.js', 'planner-chat.js', 'protocol.js',

@@ -116,3 +116,19 @@ test('loads older historical turns without opening their event streams',async()=
   await vi.waitFor(()=>expect(web.document.querySelectorAll('.sessionRound')).toHaveLength(101),{interval:5});
   expect(web.requests.filter(request=>request.path.includes('/events?')).every(request=>request.path.includes('/turn-101/'))).toBe(true);
 });
+
+test('CLI choices use the live directory, including unavailable and unbranded entries',async()=>{
+  const web=await loadWeb({handle:request=>request.path==='/api/status'?{
+    workspace:'/fixture/project',gitWorkspace:true,enabledClis:['codex'],tools:{codex:true},
+    cliDirectory:[
+      {id:'codex',label:'Codex unavailable',command:'codex',enabled:true,available:false,reason:'未安装',permissions:[]},
+      {id:'claude',label:'Claude disabled',command:'claude',enabled:false,available:true,reason:'已停用',permissions:[]},
+      {id:'new-cli',label:'Server CLI',command:'example',enabled:true,available:true,permissions:[{id:'read-only',available:true}]},
+    ],
+  }:undefined});
+  expect(web.evaluate('Array.from(readyTemplateClis())')).toEqual(['new-cli']);
+  expect(web.evaluate('cliBadge("new-cli")')).toMatchObject({title:'Server CLI',icon:'workflow'});
+  expect(web.evaluate('cliBadge("legacy-cli")')).toMatchObject({title:'legacy-cli · 未知 CLI'});
+  web.evaluate('editCliStep(find("worker"))');
+  expect(web.select<HTMLSelectElement>('[name=cli]').textContent).toContain('Codex unavailable · 未安装');
+});

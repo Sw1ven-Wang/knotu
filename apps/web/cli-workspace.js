@@ -1,12 +1,12 @@
-const cliChoices=Object.fromEntries(Object.entries(cliTools).map(([id,t])=>[id,t.title+(id==='antigravity'?'（反重力）':'')]));
 let cliHost=webState.status;
-function enabledCliIds(){return cliHost?.enabledClis??[];}
+function enabledCliIds(){return cliDescriptors().filter(entry=>entry.enabled).map(entry=>entry.id);}
 function enabledCliEntries(){return enabledCliIds().map(cli=>[cli,cliTools[cli]]);}
 function cliConnectionCard(){
   const pending=graph.nodes.filter(n=>n.type==='agent'&&!cliTools[n.cli]).length;
   return '<button class="workspaceLink '+(cliHost?'connected':'')+'">'+I['folder-open']+'<span><b>'+esc(cliHost?cliHost.workspace.split(/[\\/]/).filter(Boolean).at(-1)||cliHost.workspace:'连接本机工作区')+'</b><small>'+esc(cliHost?cliHost.workspace:pending?'有 '+pending+' 个步骤待选择 CLI':'选择保存项目的电脑目录')+'</small></span>'+I['chevron-right']+'</button>';
 }
 function paintCliConnection(){
+  updateCliDirectory();
   window.dispatchEvent(new Event('weave:cli-status'));
   const link=document.querySelector('.workspaceLink');
   if(link){
@@ -20,8 +20,8 @@ function paintCliConnection(){
 }
 function editCliStep(n){
   if(running)return;
-  const choices=Object.fromEntries(enabledCliIds().map(cli=>[cli,cliChoices[cli]]));
-  if(n.cli&&cliChoices[n.cli]&&!choices[n.cli])choices[n.cli]=cliChoices[n.cli]+' · 已停用';
+  const choices=Object.fromEntries(enabledCliEntries().map(([cli,entry])=>[cli,entry.title+(entry.available?'':' · '+(entry.reason||'未安装'))]));
+  if(n.cli&&!choices[n.cli])choices[n.cli]=cliBadge(n.cli).title+(cliTools[n.cli]?' · 已停用':'');
   const body='<div class="cliToolSelect"><span id="cliMark">'+roleBadge(cliBadge(n.cli))+'</span>'+select('cli','执行工具',{'':'选择 CLI',...choices},n.cli)+'</div>'+
     field('name','步骤名称',n.name)+
     select('permission','权限级别',{'read-only':'只读','workspace-write':'工作区内可写','workspace-write-no-shell':'可改工作区（无终端沙箱）',full:'完全访问'},n.permission||defaultCliPermission(n.cli))+
@@ -59,7 +59,7 @@ function editCliStep(n){
   const session=planButton('查看会话',()=>openNodeSession(n));
   dlg.querySelector('h2').after(session);
   function updateAgentCapabilities(provider=n.providerProfile){
-    const cli=controls.cli.value, caps=cliHost?.capabilities?.[cli];
+    const cli=controls.cli.value, caps=cliDescriptor(cli)?.capabilities;
     const allow=caps?.resume===true, kind=providerKindFor(cli);
     controls.sessionPolicy.disabled=!allow;
     if(!allow)controls.sessionPolicy.value='fresh';
@@ -68,7 +68,8 @@ function editCliStep(n){
     controls.providerProfile.disabled=!caps?.providerOverride;
   }
   function paintPermission(){
-    const claude=controls.cli.value==='claude', permission=controls.permission;
+    const capability=cliDescriptor(controls.cli.value),permission=controls.permission;
+    const noShell=capability?.permissions.some(option=>option.id==='workspace-write-no-shell')===true;
     const isolated=controls.workspace.querySelector('[value="worktree"]');
     isolated.disabled=cliHost?.gitWorkspace!==true;
     const auto=WeaveCore.worktreeDefaults({...graph,nodes:graph.nodes.map(node=>node.id===n.id?
@@ -77,11 +78,11 @@ function editCliStep(n){
     $('#worktreeHint').textContent=isolated.disabled?'没有可用的 Git 基准，默认共享工作区。':
       auto==='worktree'?'按流程默认使用独立 worktree。':'按流程默认共享项目目录。';
     const fallback=permission.querySelector('[value="workspace-write-no-shell"]');
-    fallback.disabled=fallback.hidden=!claude;
-    if(!claude&&permission.value==='workspace-write-no-shell')permission.value='workspace-write';
+    fallback.disabled=fallback.hidden=!noShell;
+    if(!noShell&&permission.value==='workspace-write-no-shell')permission.value='workspace-write';
     const warning=$('#sandboxPermissionHint');
     warning.textContent=permission.value==='workspace-write-no-shell'?'文件编辑由 Claude 文件工具控制，该档禁用终端工具。':
-      claude&&permission.value==='workspace-write'?cliHost?.capabilities?.claude?.sandbox?.reason||'':'';
+      capability?.permissions.find(option=>option.id===permission.value)?.reason||capability?.reason||'';
     warning.hidden=!warning.textContent;
     controls.allowAskUser.disabled=!(permission.value==='read-only'||permission.value==='workspace-write'&&controls.workspace.value==='worktree')||controls.team.value!=='off'||controls.reviewTests.value==='on';
     $('.fullPermissionWarning').hidden=permission.value!=='full';

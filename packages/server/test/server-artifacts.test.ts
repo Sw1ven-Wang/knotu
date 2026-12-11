@@ -288,7 +288,9 @@ test('does not isolate an exclusive review and rework loop by default',()=>{
 test('ships code templates with a path from isolated edits through review to the result',async()=>{
   const design=await readFile(new URL('../../../apps/web/cli-design.js',import.meta.url),'utf8');
   let index=0;
-  const factory=runInNewContext(design+';createCodeReviewDesign',{
+  const catalog=await readFile(new URL('../../../apps/web/cli-catalog.js',import.meta.url),'utf8');
+  const factory=runInNewContext(catalog+'\n'+design+';createCodeReviewDesign',{
+    WeaveCore:core,webState:{status:null},
     key:()=> 'node'+(++index),goalInput:core.goalInput,arrange:()=>{},
     edge:(from:string,to:string,op:NonNullable<Parameters<typeof link>[2]>['op']='always',value?:string)=>link(from,to,{op,value}),
     control:(type:string,id:string)=>({id,type,name:id}),

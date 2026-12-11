@@ -42,10 +42,10 @@ function restateCard(restatement,interactive,revision){
  const source=restatement;
  if(interactive&&intentForm?.revision!==revision)intentForm={revision,scope:source.scope,roles:structuredClone(source.roles),approved:false,open:false,execution:'fixed'};
  const values=interactive?intentForm:{scope:source.scope,roles:source.roles,open:false};
- const clis=Object.fromEntries(enabledCliIds().filter(id=>cliHost?.tools[id]).map(id=>[id,cliTools[id].title]));
+ const clis=Object.fromEntries(readyTemplateClis().map(id=>[id,cliTools[id].title]));
  const scopes=Object.fromEntries(Object.entries(planScopes).filter(([id])=>cliHost?.gitWorkspace||!['worktree','result-branch'].includes(id)));
  const policy=(role)=>Object.fromEntries(Object.entries(planPermissions).filter(([id])=>
-  id==='read-only'||values.scope!=='read-only'&&(id==='workspace-write-no-shell'?role.cli==='claude':role.cli!=='claude'||cliHost?.capabilities?.claude?.sandbox?.available!==false)));
+  id==='read-only'||values.scope!=='read-only'&&cliDescriptor(role.cli)?.permissions.some(option=>option.id===id&&option.available)));
  const short=source.summary&&source.changes?.length;
  const card=planCard('确认需求','clipboard-list',
   (short?'<p class="planGoal">'+esc(source.summary)+'</p><ul>'+source.changes.map(item=>'<li>'+esc(item)+'</li>').join('')+'</ul>':

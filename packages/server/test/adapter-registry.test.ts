@@ -64,3 +64,15 @@ test('declares writable HOME state without granting the adapter configuration ro
   expect(adapters.codex.homeConfigVariable).toBe('CODEX_HOME');
   expect(adapters.claude.homeConfigVariable).toBe('CLAUDE_CONFIG_DIR');
 });
+
+test('maps all adapter labels, commands and permission capabilities into the public catalog',async()=>{
+  const {cliDirectory}=await import('../src/cli-directory.js');
+  const {cliCapabilities}=await import('../src/runner.js');
+  const caps=Object.fromEntries(CLI_IDS.map(id=>[id,{...cliCapabilities(id),reviewTests:false}]));
+  const entries=cliDirectory(['codex'],()=>true,caps);
+  expect(entries.map(({id,label,command})=>({id,label,command}))).toEqual(CLI_IDS.map(id=>({
+    id,label:adapters[id].label,command:adapters[id].command,
+  })));
+  for(const entry of entries)
+    expect(entry.permissions.some(permission=>permission.id==='workspace-write-no-shell')).toBe(CLI_CATALOG[entry.id].noShell);
+});

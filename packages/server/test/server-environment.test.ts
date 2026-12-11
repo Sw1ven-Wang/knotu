@@ -429,3 +429,13 @@ test('distinguishes untested versions under the same major from a major version 
     expect(result).toMatchObject({status:'warn',summary:expect.stringContaining(label)});
   }
 });
+
+test('the public CLI directory distinguishes disabled binaries from missing ones',async()=>{
+  await api('settings/clis','PUT',{cli:'codex',enabled:false});
+  vi.stubEnv('WEAVE_TEST_CLI_CLAUDE',undefined);
+  const {cliDirectory}=await api('status');
+  expect(cliDirectory.map((entry:{id:string})=>entry.id)).toEqual(['codex','claude','antigravity']);
+  expect(cliDirectory[0]).toMatchObject({id:'codex',label:'Codex CLI',command:'codex',enabled:false,available:true,reason:'已停用'});
+  expect(cliDirectory[1]).toMatchObject({id:'claude',enabled:true,available:false,reason:'未安装'});
+  expect(cliDirectory[1].permissions).toContainEqual(expect.objectContaining({id:'workspace-write-no-shell'}));
+});

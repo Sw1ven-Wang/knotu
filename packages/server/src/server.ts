@@ -20,6 +20,7 @@ import { configSnapshotIssue, runProjectConfig } from './project-config.js';
 import { configReview, confirmConfigChanges } from './config-review.js';
 import { asObject, fields, graphFrom } from './graph.js';
 import { cliIds } from './runner.js';
+import { cliDirectory } from './cli-directory.js';
 import { loadWebAssets, webManifestPath } from './web-assets.js';
 import { databasePath, HttpError, lockWorkspace, prepareDatabase, removeLegacyWorkspaceToken, Store } from './store.js';
 
@@ -188,12 +189,15 @@ export async function startServer(options: ServerOptions) {
     const artifactContent=resource==='runs'&&id&&action==='artifacts'&&child&&extra==='content'&&pathname.split('/').length===7;
     const interactionDiff=resource==='runs'&&id&&action==='interactions'&&child&&extra==='diff'&&pathname.split('/').length===7;
     if (extra !== undefined&&!artifactContent&&!interactionDiff) throw new HttpError(404, 'API 不存在。');
-    if (resource === 'status' && !id && method === 'GET') return send(response, 200, { workspace, gitWorkspace:Boolean(await engine.worktrees.baseline()), tools: await engine.detected(), enabledClis:engine.clis.enabled, plannerVersion: 1, maxCli, runnerMode:options.runnerProcess?'process':'in-process', turnPeerVerified:process.platform==='linux', capabilities: engine.capabilities(),
+    if (resource === 'status' && !id && method === 'GET') {
+      const capabilities=engine.capabilities();
+      return send(response, 200, { workspace, gitWorkspace:Boolean(await engine.worktrees.baseline()), tools: await engine.detected(), enabledClis:engine.clis.enabled, cliDirectory:cliDirectory(engine.clis.enabled,cli=>engine.runner.available(cli),capabilities), plannerVersion: 1, maxCli, runnerMode:options.runnerProcess?'process':'in-process', turnPeerVerified:process.platform==='linux', capabilities,
       homeIsolation:Object.fromEntries(engine.clis.enabled.map(cli=>[cli,Object.fromEntries(
         (['read-only','workspace-write','workspace-write-no-shell','full'] as const).map(permission=>{
           const status=homeIsolationStatus(cli,permission,engine.staticIsolation);
           return [permission,{status,summary:homeIsolationMessage(status)}];
         }))])) });
+    }
     const query=new URL(request.url??'/', 'http://127.0.0.1').searchParams;
     if(artifactContent){
       if(method!=='GET')throw new HttpError(404,'API 不存在。');
