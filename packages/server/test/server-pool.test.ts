@@ -140,17 +140,24 @@ it('rejects invalid input shapes, byte limits, writable templates and unrelated 
   expect(JSON.stringify(result)).toContain('stray');
 });
 
-it('keeps queued items and attempt accounting when provider quota pauses the Run',async()=>{
-  const run=await launch(design([{quota:true},{description:'later'}],{maxConcurrent:1,maxRetries:0}));
+it('drains siblings and automatically resumes quota-rejected pool items without spending their attempt',async()=>{
+  const gate=join(fixtureRoot,'release-quota-sibling');
+  const run=await launch(design([{quotaOnce:join(fixtureRoot,'quota-once')},{hold:gate},{description:'later'}],
+    {maxConcurrent:2,maxRetries:0}));
+  const draining=await poolState(run.id,['quota','running','queued']);
+  expect(draining.status).toBe('running');
+  expect(draining.pools[0].items[0].attempts).toBe(0);
+  await writeFile(gate,'ready');
   const paused=await runStatus(run.id,'paused');
   expect(paused.quotaPaused).toBe(true);
+  expect(paused.autoResumeAt).toBeGreaterThan(Date.now());
   expect(paused.interrupted).toEqual([]);
-  expect(paused.pools[0].items.map((item:{status:string})=>item.status)).toEqual(['quota','queued']);
-  await api('runs/'+run.id+'/continue','POST',{});
+  expect(paused.pools[0].items.map((item:{status:string})=>item.status)).toEqual(['quota','done','queued']);
   const done=await runStatus(run.id,'done');
   expect(done.pools[0].items.map((item:{status:string;attempts:number})=>[item.status,item.attempts]))
-    .toEqual([['failed',1],['done',1]]);
-});
+    .toEqual([['done',1],['done',1],['done',1]]);
+  expect(app.store.dispatches(run.id).map(item=>item.attempt)).toEqual([1,1,2,1]);
+},12000);
 
 it('cancels queued and interrupted items when the operator terminates a paused Run',async()=>{
   const run=await launch(design([{hold:join(fixtureRoot,'never-release')},{}],{maxConcurrent:1}));

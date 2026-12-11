@@ -3,7 +3,7 @@ import { commit, fail, poolItemsIssue, poolLimits, prepare, protocolError, schem
 import type { AgentNode, Data, Graph, Json, PoolNode, RunState, Token } from '@weave/core';
 import type { Tool } from '../agent-tools.js';
 import type { DispatchRow, RunRow } from '../store.js';
-import type { TurnFailure } from '../turn-failure.js';
+import { TurnFailure } from '../turn-failure.js';
 import type { EngineRuntime } from './runtime.js';
 import { message } from './runtime.js';
 
@@ -116,8 +116,10 @@ export class Pools {
     }
     const dispatch=store.transaction(()=>{
       const id=randomUUID(),session=this.ctx.sessions.reserve(row,worker,'pool');
+      const attempt=Number(store.db.prepare('SELECT coalesce(max(attempt),0) AS n FROM dispatches WHERE run_id=? AND token_id=?')
+        .get(row.id,item.item_id)?.n)+1;
       store.db.prepare(`INSERT INTO dispatches(id,run_id,token_id,node_key,attempt,status,started_at,session_id,turn_kind)
-        VALUES(?,?,?,?,?,'running',?,?,'pool_item')`).run(id,row.id,item.item_id,worker.id,item.attempts+1,store.timestamp(),session.id);
+        VALUES(?,?,?,?,?,'running',?,?,'pool_item')`).run(id,row.id,item.item_id,worker.id,attempt,store.timestamp(),session.id);
       const reserved=store.db.prepare("UPDATE pool_items SET status='running',attempts=attempts+1,current_dispatch_id=?,error=NULL WHERE item_id=? AND status='queued'")
         .run(id,item.item_id);
       if(!reserved.changes)throw Error('池项已经被认领。');
@@ -191,8 +193,8 @@ export class Pools {
       const interrupted=current.process_clean!==1||Boolean(current.cleanup_error);
       const status:ItemStatus=interrupted?'interrupted':quota?'quota':error&&item.attempts<=maxRetries?'queued':
         refused?'refused':error?'failed':'done';
-      const updated=store.db.prepare("UPDATE pool_items SET status=?,result_json=?,error=? WHERE current_dispatch_id=? AND status='running'")
-        .run(status,output,error,dispatch.id);
+      const updated=store.db.prepare("UPDATE pool_items SET status=?,result_json=?,error=?,attempts=attempts-? WHERE current_dispatch_id=? AND status='running'")
+        .run(status,output,error,Number(status==='quota'),dispatch.id);
       if(!updated.changes)return;
       const dispatchStatus:DispatchRow["status"]=interrupted?'interrupted':error?'failed':'done';
       store.db.prepare('UPDATE dispatches SET status=?,ended_at=? WHERE id=?').run(dispatchStatus,store.timestamp(),dispatch.id);
@@ -202,12 +204,22 @@ export class Pools {
     if(!completion)return false;
     this.ctx.dispatchEvent(dispatch,completion.dispatchStatus);
     if(completion.interrupted)this.ctx.lifecycle.pause(dispatch.run_id,'池项进程需要人工确认，请检查后重试。');
-    else if(quota){
-      const safe=store.dispatches(dispatch.run_id).every(item=>item.status!=='running'||item.turn_kind==='pool_item');
-      this.ctx.lifecycle.pause(dispatch.run_id,quota.message,true);
-      this.ctx.quota.failure(dispatch.run_id,quota,safe&&
-        !store.dispatches(dispatch.run_id).some(item=>item.turn_kind==='pool_item'&&item.status==='interrupted'));
-    }else this.ctx.changed(dispatch.run_id);
+    else this.ctx.changed(dispatch.run_id);
+    return true;
+  }
+
+  quotaBlock(row:RunRow,state:RunState){
+    const store=this.ctx.store;
+    const affected=store.db.prepare(`SELECT i.error FROM pool_items i JOIN pool_activations a ON a.id=i.activation_id
+      WHERE a.run_id=? AND a.status='active' AND i.status='quota' ORDER BY i.rowid LIMIT 1`).get(row.id);
+    if(!affected)return undefined;
+    const dispatches=store.dispatches(row.id);
+    if(dispatches.some(item=>item.status==='running'||this.ctx.active.has(item.id)))return false;
+    const reason=String(affected.error??'提供方额度耗尽。');
+    store.writeRun(row.id,state,'paused','额度等待 · '+reason);
+    this.ctx.quota.failure(row.id,new TurnFailure(reason,'quota_exhausted'),
+      !dispatches.some(item=>item.status==='interrupted'||item.process_clean!==1||item.cleanup_error));
+    this.ctx.changed(row.id);
     return true;
   }
 

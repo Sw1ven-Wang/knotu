@@ -329,6 +329,8 @@ export class Engine {
       }
       return false;
     }
+    const poolQuota=this.pool.quotaBlock(row,state);
+    if(poolQuota!==undefined)return poolQuota;
     const blocked = new Set(this.store.dispatches(id).filter(dispatch => dispatch.status === 'interrupted' && (dispatch.turn_kind === 'workflow'||dispatch.turn_kind==='discussion'&&!dispatch.team_id)).map(dispatch => dispatch.token_id));
     // Apply core's queue ordering and reservations, then take the first eligible slot.
     const eligible = { ...state, queue: state.queue.filter(token => !blocked.has(token.uid)) };

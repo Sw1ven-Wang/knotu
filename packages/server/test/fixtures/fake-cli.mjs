@@ -647,6 +647,13 @@ if(poolItem){
  }
  if(input.delay)await new Promise(resolve=>setTimeout(resolve,input.delay));
  if(input.quota){console.error('HTTP 429 insufficient_quota; Retry-After: 1');process.exit(1)}
+ if(input.quotaOnce){
+  try{
+   await writeFile(input.quotaOnce,'1',{flag:'wx'});
+   console.error('HTTP 429 insufficient_quota; Retry-After: 1');
+   process.exit(1);
+  }catch(error){if(error.code!=='EEXIST')throw error;}
+ }
  if(input.fail)throw Error('Fixture item failure');
  const reply=input.refuse?{itemId,refused:true,reason:'缺少检查材料'}:
   {itemId,fields:{result:input.large?'中'.repeat(2000):input.description??'检查完成'}};
