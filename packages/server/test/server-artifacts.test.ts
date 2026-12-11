@@ -1,4 +1,4 @@
-import { hasBwrapIsolation, hasLinuxProbeShim, hasClaudeSandbox } from './platform-skips.js';
+import { hasBwrapIsolation, hasLinuxProbeShim, hasClaudeSandbox, isWindows } from './platform-skips.js';
 import { git, head } from './git-fixture.js';
 import { runInNewContext } from 'node:vm';
 import * as core from '@knotu/core';
@@ -107,13 +107,13 @@ test('blocks a changed artifact selected after review and starts the writer at t
   Object.assign(design.nodes.find(node=>node.id==='end')!,{deliver:'auto'});
   design.edges=design.edges.filter(edge=>edge.to!=='end').concat(link('judge','change'),link('change','end'));
   const run=await launch(design);
-  const paused=await runStatus(run.id,'paused');
+  const paused=await runStatus(run.id,'paused',isWindows?40000:undefined);
   expect(paused.reason).toContain('拒绝发布');
   expect(head(directory)).toBe(base);
   const refs=app.store.db.prepare("SELECT node,sha,parent FROM artifacts WHERE run_id=? AND node IN ('join','change')").all(run.id);
   expect(refs.find(item=>item.node==='change')?.parent).toBe(refs.find(item=>item.node==='join')?.sha);
   expect(paused.release).toBeUndefined();
-},15000);
+},isWindows?50000:15000);
 
 test('snapshots a non-Git file by content and rejects worktree mode without Git',async()=>{
   const bad=await api('workflows','POST',{graph:linear('not git',agent('a','codex',{workspace:'worktree'}))},201);
