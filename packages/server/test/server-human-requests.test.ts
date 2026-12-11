@@ -1,3 +1,5 @@
+import { git as fixtureGit } from './git-fixture.js';
+import { shortRun } from '../src/worktrees.js';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, test, vi } from 'vitest';
@@ -318,3 +320,104 @@ test('matrix Git publication × quota settles the reserved winning release while
     expect(done.autoResumeAt).toBeNull();
   }finally{barrier.mockRestore();}
 },18000);
+
+test('retries and terminates a persistently conflicting publication while preserving the occupied reference',async()=>{
+  const base=await initArtifactRepo();
+  const run=await launch(publication('both'));
+  const request=await open(run.id);
+  const ref='refs/heads/weave/result/'+shortRun(run.id);
+  fixtureGit(directory,['update-ref',ref,base]);
+  await decision(run.id,request,'approve');
+  const paused=await runStatus(run.id,'paused');
+  expect(paused).toMatchObject({publicationPending:true,outputs:[]});
+  expect(paused.reason).toContain('reference already exists');
+  const dispatches=app.store.dispatches(run.id);
+  const retried=await api('runs/'+run.id+'/continue','POST',{});
+  expect(retried).toMatchObject({publicationPending:true,status:'paused'});
+  expect(retried.reason).toContain('reference already exists');
+  expect(retried.reason).toContain('终止运行');
+  expect(app.store.dispatches(run.id)).toEqual(dispatches);
+
+  const terminated=await api('runs/'+run.id+'/terminate','POST');
+  expect(terminated).toMatchObject({publicationPending:false,status:'done',outputs:[],terminatedAt:expect.any(String)});
+  expect(terminated.records).toContainEqual(expect.objectContaining({title:'终止时放弃未完成的发布'}));
+  expect(terminated.release).toBeUndefined();
+  expect(fixtureGit(directory,['rev-parse',ref]).trim()).toBe(base);
+  await app.engine['maintenance'].cleanupJob;
+  await api('settings/retention','PUT',{runDays:0});
+  expect((await api('environment/gc?workflow='+run.workflowId)).runs).toContainEqual(expect.objectContaining({id:run.id,reasons:['age']}));
+  expect((await api('environment/gc','POST',{})).removedRuns).toContain(run.id);
+  await api('runs/'+run.id,'GET',undefined,404);
+  expect(fixtureGit(directory,['rev-parse',ref]).trim()).toBe(base);
+},18000);
+
+test('settles an already-written publication and its end token when terminating after restart',async()=>{
+  await initArtifactRepo();
+  const run=await launch(publication('both'));
+  const request=await open(run.id);
+  const service=app.engine.artifacts;
+  const createRef=service.ensureReleaseRef.bind(service);
+  vi.spyOn(service,'ensureReleaseRef').mockImplementationOnce(async (...args)=>{
+    await createRef(...args);
+    throw Error('fixture lost Git acknowledgement');
+  });
+  await decision(run.id,request,'approve');
+  const paused=await runStatus(run.id,'paused');
+  expect(paused).toMatchObject({publicationPending:true,outputs:[]});
+  expect(paused.release).toBeUndefined();
+  await app.close({crash:true});
+  replaceApp(await startServer({workspace:directory,database:join(directory,'weave.sqlite'),port:0}));
+  const ref='refs/heads/weave/result/'+shortRun(run.id);
+  expect(fixtureGit(directory,['rev-parse',ref]).trim()).toBe(request.candidate.sha);
+  expect((await api('runs/'+run.id)).publicationPending).toBe(true);
+
+  const terminated=await api('runs/'+run.id+'/terminate','POST');
+  expect(terminated).toMatchObject({publicationPending:false,status:'done',
+    release:{sha:request.candidate.sha,branch:ref.slice('refs/heads/'.length)},terminatedAt:expect.any(String)});
+  expect(terminated.outputs).toHaveLength(1);
+  expect(terminated.records).toContainEqual(expect.objectContaining({title:'终止时结算已写入的发布'}));
+  await api('runs/'+run.id+'/terminate','POST');
+  expect((await api('runs/'+run.id)).outputs).toHaveLength(1);
+  expect(app.store.db.prepare('SELECT count(*) as n FROM releases WHERE run_id=?').get(run.id)?.n).toBe(1);
+},18000);
+
+test('serializes a publication retry with termination and settles it once Git can write',async()=>{
+  await initArtifactRepo();
+  const run=await launch(publication('both'));
+  const request=await open(run.id);
+  const service=app.engine.artifacts;
+  const createRef=service.ensureReleaseRef.bind(service);
+  let enter!:()=>void, exit!:()=>void;
+  const entered=new Promise<void>(resolve=>{enter=resolve});
+  const released=new Promise<void>(resolve=>{exit=resolve});
+  const writer=vi.spyOn(service,'ensureReleaseRef').mockRejectedValueOnce(Error('fixture reference locked'))
+    .mockImplementationOnce(async (...args)=>{enter();await released;return createRef(...args);});
+  try{
+    await decision(run.id,request,'approve');
+    await runStatus(run.id,'paused');
+    const continuing=api('runs/'+run.id+'/continue','POST',{});
+    try{
+      await entered;
+      await api('runs/'+run.id+'/terminate','POST',undefined,409);
+    }finally{exit();}
+    const done=await continuing;
+    expect(done).toMatchObject({publicationPending:false,status:'done',release:{sha:request.candidate.sha}});
+    expect(done.outputs).toHaveLength(1);
+    expect(writer).toHaveBeenCalledTimes(2);
+  }finally{exit();writer.mockRestore();}
+},18000);
+
+test('terminates with an audit when the repository cannot be read during reconciliation',async()=>{
+  await initArtifactRepo();
+  const run=await launch(publication('both'));
+  const request=await open(run.id);
+  vi.spyOn(app.engine.artifacts,'ensureReleaseRef').mockRejectedValueOnce(Error('fixture write failed'));
+  await decision(run.id,request,'approve');
+  await runStatus(run.id,'paused');
+  vi.spyOn(app.engine.artifacts,'findReleaseRef').mockRejectedValueOnce(Error('fixture repository unreadable'));
+  const done=await api('runs/'+run.id+'/terminate','POST');
+  expect(done).toMatchObject({publicationPending:false,status:'done',outputs:[]});
+  expect(done.release).toBeUndefined();
+  expect(done.records).toContainEqual(expect.objectContaining({title:'终止时放弃未完成的发布',
+    output:expect.stringContaining('fixture repository unreadable')}));
+},15000);

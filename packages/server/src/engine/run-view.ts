@@ -87,6 +87,7 @@ export class RunView {
       ...openRequests.map(request=>[request.nodeId,request.kind==='approval'?'approval':'human']),
     ]);
     return { id, terminatedAt:row.terminated_at??null, reworkExhausted:this.reworkExhausted(row), reviewRejected:row.status==='done'&&Boolean(row.reason?.startsWith('返工已达到上限')), workflowId: row.workflow_id, versionId: row.workflow_version_id, versionNumber:this.ctx.store.versionNumber(row.workflow_id,row.workflow_version_id), status: row.status,
+      publicationPending:Boolean(this.ctx.artifactFlow.publicationIntent(id)),
       autoResumeAt:row.status==='paused'?this.ctx.quota.view(id):null, manualReplay:row.status==='paused'&&Boolean(row.manual_replay), quotaPaused:row.status==='paused'&&!row.manual_replay&&classifyFailure(row.reason??'')==='quota_exhausted',
       projectConfigWarning:this.ctx.store.db.prepare(`SELECT CASE WHEN json_extract(payload_json,'$.title')='项目配置警告'
         THEN json_extract(payload_json,'$.output') END AS output FROM orchestration_log WHERE run_id=?

@@ -7,6 +7,7 @@ import { teamReleaseIssues } from '../team-release.js';
 import { configLaunchReview, confirmConfigChanges } from '../config-review.js';
 import { configSnapshotIssue } from '../project-config.js';
 import { manualReplayNotice, manualReplayRequired } from '../turn-failure.js';
+import type { TerminationPublication } from './artifact-coordinator.js';
 import type { EngineRuntime } from './runtime.js';
 
 export class RunLifecycle {
@@ -145,17 +146,46 @@ export class RunLifecycle {
     return this.ctx.runView.view(id);
   }
 
-  terminate(id:string){
+  private async withPublicationControl<T>(id:string,action:()=>Promise<T>){
+    if(this.ctx.controlWork.has(id))throw new HttpError(409,'请等待该运行的 Git 操作结束。');
+    const operation=Promise.resolve().then(action);
+    this.ctx.controlWork.set(id,operation.then(()=>undefined,()=>undefined));
+    try{return await operation;}
+    finally{
+      this.ctx.controlWork.delete(id);
+      this.ctx.schedule();
+    }
+  }
+
+  async terminate(id:string){
+    const row=this.ctx.store.run(id);
+    this.ctx.maintenance.assertWorkflowAvailable(row.workflow_id);
+    if(row.terminated_at)return this.ctx.runView.view(id);
+    if(row.status!=='paused')throw new HttpError(409,'只有已暂停的运行可以终止。');
+    this.assertGitAndDispatchesIdle(id);
+    const intent=this.ctx.artifactFlow.publicationIntent(id);
+    if(!intent)return this.finishTermination(id);
+    return this.withPublicationControl(id,async()=>{
+      const reconciliation=await this.ctx.artifactFlow.inspectTerminationPublication(id,intent);
+      return this.finishTermination(id,reconciliation);
+    });
+  }
+
+  private assertGitAndDispatchesIdle(id:string){
+    if(this.ctx.controlWork.has(id)||this.ctx.store.dispatches(id).some(dispatch=>
+      this.ctx.active.has(dispatch.id)||dispatch.process_clean===0||dispatch.cleanup_error))
+      throw new HttpError(409,'请先确认残留进程已结束，并等待回合与 Git 操作清理。');
+  }
+
+  private finishTermination(id:string,reconciliation?:TerminationPublication){
     const store=this.ctx.store;
     const cancelled=store.transaction(()=>{
       const row=store.run(id);
       this.ctx.maintenance.assertWorkflowAvailable(row.workflow_id);
       if(row.terminated_at)return [];
       if(row.status!=='paused')throw new HttpError(409,'只有已暂停的运行可以终止。');
-      if(this.ctx.controlWork.has(id)||store.db.prepare('SELECT 1 FROM publication_intents WHERE run_id=?').get(id)||store.dispatches(id).some(dispatch=>
-        this.ctx.active.has(dispatch.id)||dispatch.process_clean===0||dispatch.cleanup_error))
-        throw new HttpError(409,'请先确认残留进程已结束，并等待回合与 Git 操作清理。');
       const pending=store.dispatches(id).filter(dispatch=>['running','waiting','interrupted','retrying'].includes(dispatch.status));
+      if(reconciliation)this.ctx.artifactFlow.reconcileTerminationPublication(row,reconciliation);
       const now=store.timestamp();
       store.db.prepare("UPDATE dispatches SET status='cancelled',ended_at=? WHERE run_id=? AND status IN ('running','waiting','interrupted','retrying')").run(now,id);
       store.db.prepare("UPDATE discussions SET status='cancelled' WHERE run_id=? AND status IN ('running','interrupted')").run(id);
@@ -166,7 +196,7 @@ export class RunLifecycle {
       this.ctx.quota.cancel(id);
       for(const dispatch of pending)this.ctx.sessions.idle(dispatch.session_id);
       store.db.prepare('UPDATE runs SET terminated_at=? WHERE id=?').run(now,id);
-      store.writeRun(id,resume(store.state(row)),'done','用户已终止运行。');
+      store.writeRun(id,resume(store.state(store.run(id))),'done','用户已终止运行。');
       store.log(id,[{title:'运行已终止',output:'已释放运行资源并保留历史记录。'}]);
       return pending;
     });
@@ -179,9 +209,27 @@ export class RunLifecycle {
   }
 
   async continue(id: string, retryId?: string, limit?: number, teamBudget?:unknown, scheduledAt?:number) {
-    this.ctx.recovery.assertProcessSafety(this.ctx.store.run(id).workflow_id);
+    const row=this.ctx.store.run(id);
+    this.ctx.recovery.assertProcessSafety(row.workflow_id);
     if(this.ctx.controlWork.has(id))throw new HttpError(409,'请等待该运行的 Git 操作结束后再继续。');
+    if(row.status!=='paused')throw new HttpError(409,'只有暂停的运行可以继续。');
+    const intent=this.ctx.artifactFlow.publicationIntent(id);
+    if(intent){
+      if(scheduledAt!==undefined&&row.manual_replay)throw new HttpError(409,manualReplayNotice);
+      this.assertGitAndDispatchesIdle(id);
+      this.ctx.maintenance.assertWorkflowAvailable(row.workflow_id);
+      if(retryId)throw new HttpError(409,'请先继续处理待对账的 Git 发布。');
+      return this.withPublicationControl(id,async()=>{
+        if(this.ctx.closed)throw new HttpError(409,'Weave 正在关闭。');
+        this.ctx.quota.consume(id,scheduledAt);
+        this.ctx.quota.disarm(id);
+        await this.ctx.artifactFlow.retryPublication(row,intent);
+        return this.ctx.runView.view(id);
+      });
+    }
     const conflict=await this.ctx.artifactFlow.refreshConflict(id);
+    if(this.ctx.controlWork.has(id))throw new HttpError(409,'请等待该运行的 Git 操作结束后再继续。');
+    if(this.ctx.artifactFlow.publicationIntent(id))throw new HttpError(409,'有待对账的 Git 发布，请重新继续。');
     if(conflict?.agent)throw new HttpError(409,'解决冲突的 Agent 尚在运行。');
     if(conflict?.files.length)throw new HttpError(409,'请先解决并暂存所有冲突文件。');
     this.ctx.store.transaction(() => {

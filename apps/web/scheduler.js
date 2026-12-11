@@ -57,12 +57,12 @@ function refreshRecovery(){
  }
  if(pausedRun()&&!running){
   const terminate=planButton('终止运行',terminateRun);terminate.id='terminateRun';$('#toolbar').append(terminate);
-  if(pausedRun().reworkExhausted){$('#toolbar').append(planButton('以审核未通过结束',finishRejectedRun));return}
+  if(pausedRun().reworkExhausted&&!pausedRun().publicationPending){$('#toolbar').append(planButton('以审核未通过结束',finishRejectedRun));return}
   if(/CLI 认证失败|CLI 无法连接提供方/.test(currentRun.reason||'')){
   $('#toolbar').insertAdjacentHTML('beforeend','<button id="runDiagnosis">检查登录与连接</button>');
    $('#runDiagnosis').onclick=openEnvironment;
   }
-  $('#toolbar').insertAdjacentHTML('beforeend','<button id=recovery>'+(pausedRun().interrupted.some(item=>item.cleanup_error)?'进程未停止':pausedRun().interrupted.length?'重试中断步骤':'继续运行')+'</button>');
+  $('#toolbar').insertAdjacentHTML('beforeend','<button id=recovery>'+(pausedRun().publicationPending?'重试发布':pausedRun().interrupted.some(item=>item.cleanup_error)?'进程未停止':pausedRun().interrupted.length?'重试中断步骤':'继续运行')+'</button>');
   $('#recovery').onclick=()=>resumeRun();
  }
 }
@@ -138,9 +138,9 @@ function finishRejectedRun(){
 function resumeRun(teamBudget){
  const run=pausedRun();if(!run)return;
  if(run.cleanup?.length){confirmRunCleanup();return}
- const interrupted=run.interrupted.find(item=>!item.cleanup_error)||run.interrupted[0];
+ const interrupted=run.publicationPending?undefined:run.interrupted.find(item=>!item.cleanup_error)||run.interrupted[0];
  if(interrupted?.cleanup_error){report(interrupted.cleanup_error);return}
- if(run.manualReplay&&!confirm('此运行已有写入或其他副作用。确认检查现场后再执行任务？'))return;
+ if(run.manualReplay&&!run.publicationPending&&!confirm('此运行已有写入或其他副作用。确认检查现场后再执行任务？'))return;
  if(interrupted&&!run.manualReplay&&!confirm('重试中断的 CLI 步骤会重新执行该任务。继续吗？'))return;
  changeRun('runs/'+run.id+(interrupted?'/retry/'+interrupted.id:'/continue'),teamBudget?.ownerNode?{teamBudget}:{});
 }

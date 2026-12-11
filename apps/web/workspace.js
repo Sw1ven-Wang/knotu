@@ -161,8 +161,8 @@ function renderRunner(){
     paint();if($('#deliverySelect'))$('#deliverySelect').onchange=e=>{current=Number(e.target.value);paint()};
     $('#copyOutput').onclick=async()=>{try{await navigator.clipboard.writeText(String(outputs[current]));$('#copyOutput').textContent='已复制'}catch{openDialog('复制交付结果','<textarea readonly>'+esc(outputs[current])+'</textarea>')}};
   }else{
-    body.innerHTML='<div class="emptyResult">'+I[paused?'octagon-pause':'file-text']+'<h3>'+ (paused?'运行已暂停':'这里接收团队的交付')+'</h3><p>'+esc(paused?.reason||(message==='就绪'?'在任务页填入输入，运行后可在这里查看结果。':message))+'</p>'+(paused?'<button id="resultResume">'+(paused.reworkExhausted?'以审核未通过结束':paused.interrupted.length?'重试中断步骤':'继续运行')+'</button>'+(find(paused.failedNode)?'<button id="viewPausedNode">查看暂停的步骤</button>':''):'<button id="showRunnerTask">查看任务</button>')+'</div>';
-    if($('#resultResume'))$('#resultResume').onclick=paused?.reworkExhausted?finishRejectedRun:()=>resumeRun();
+    body.innerHTML='<div class="emptyResult">'+I[paused?'octagon-pause':'file-text']+'<h3>'+ (paused?'运行已暂停':'这里接收团队的交付')+'</h3><p>'+esc(paused?.reason||(message==='就绪'?'在任务页填入输入，运行后可在这里查看结果。':message))+'</p>'+(paused?'<button id="resultResume">'+(paused.publicationPending?'重试发布':paused.reworkExhausted?'以审核未通过结束':paused.interrupted.length?'重试中断步骤':'继续运行')+'</button>'+(find(paused.failedNode)?'<button id="viewPausedNode">查看暂停的步骤</button>':''):'<button id="showRunnerTask">查看任务</button>')+'</div>';
+    if($('#resultResume'))$('#resultResume').onclick=paused?.reworkExhausted&&!paused.publicationPending?finishRejectedRun:()=>resumeRun();
     if($('#viewPausedNode'))$('#viewPausedNode').onclick=()=>editNode(find(paused.failedNode));
     if($('#showRunnerTask'))$('#showRunnerTask').onclick=()=>{sideTab='task';renderRunner()};
   }

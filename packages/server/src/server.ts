@@ -404,7 +404,7 @@ export async function startServer(options: ServerOptions) {
       if(action==='merge-result'&&!child&&method==='POST')return send(response,200,await engine.mergeRelease(id,(await body(request)).mode));
       if (action === 'logs' && !child && method === 'GET') { store.run(id); return send(response, 200, store.logs(id, true)); }
       if (action === 'dispatches' && !child && method === 'GET') { store.run(id); return send(response, 200, store.dispatches(id)); }
-      if(action==='terminate'&&!child&&method==='POST')return send(response,200,engine.terminate(id));
+      if(action==='terminate'&&!child&&method==='POST')return send(response,200,await engine.terminate(id));
       if(action==='finish-rejected'&&!child&&method==='POST')return send(response,200,engine.finishRejected(id));
       if(action==='auto-resume'&&!child&&method==='POST'){
         const data=await body(request);

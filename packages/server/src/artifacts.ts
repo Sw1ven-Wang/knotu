@@ -296,16 +296,26 @@ export class Artifacts {
     }
     return this.commitRef(row,node.id,null,cwd,base);
   }
+  private releaseBranch(runId:string){
+    return 'weave/result/'+shortRun(runId);
+  }
+
+  async findReleaseRef(runId:string,sha:string){
+    const branch=this.releaseBranch(runId), name='refs/heads/'+branch;
+    const refs=await git(this.trees.workspace,['for-each-ref','--format=%(refname) %(objectname)',name]);
+    return refs.split('\n').includes(name+' '+sha)?branch:undefined;
+  }
+
   async ensureReleaseRef(row:RunRow,sha:string) {
     const current=this.releaseView(row.id);
     if(current?.sha===sha)return current.branch;
     if(current)throw new HttpError(409,'此运行已发布不同版本的产物。');
-    const branch='weave/result/'+shortRun(row.id);
+    const branch=this.releaseBranch(row.id);
     const zero='0'.repeat(sha.length);
     try{await git(this.trees.workspace,['update-ref','refs/heads/'+branch,sha,zero]);}
-    catch{
-      if((await git(this.trees.workspace,['rev-parse','--verify','refs/heads/'+branch])).trim()!==sha)
-        throw new HttpError(409,'结果分支已指向其他提交。');
+    catch(error){
+      const written=await this.findReleaseRef(row.id,sha).catch(()=>undefined);
+      if(!written)throw error;
     }
     return branch;
   }

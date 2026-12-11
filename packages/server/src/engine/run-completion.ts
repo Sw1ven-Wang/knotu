@@ -17,7 +17,7 @@ export class RunCompletion {
     const row=this.ctx.store.run(id);
     this.ctx.maintenance.assertWorkflowAvailable(row.workflow_id);
     this.ctx.recovery.assertProcessSafety(row.workflow_id);
-    if(!this.ctx.runView.reworkExhausted(row)||this.ctx.artifacts.releaseView(id))
+    if(!this.ctx.runView.reworkExhausted(row)||this.ctx.artifacts.releaseView(id)||this.ctx.artifactFlow.publicationIntent(id))
       throw new HttpError(409,'此运行不能以审核未通过结束。');
     this.ctx.store.transaction(()=>{
       this.ctx.channelFlow.cancelChannels(id);

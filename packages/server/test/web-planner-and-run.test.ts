@@ -224,3 +224,12 @@ test('renders frozen approval inputs as named text fields and folds internal bin
   expect(detail?.textContent).toContain('internal-artifact');
   expect(card.querySelector('.approvalFields')?.textContent).not.toContain('internal-artifact');
 });
+
+test('shows publication retry and termination while preserving the Git diagnostic',async()=>{
+  const web=await loadWeb();
+  web.socket.receive({type:'run',run:{...webRun('publication-run','a'),status:'paused',publicationPending:true,
+    reason:'发布需要对账。fatal: fixture ref is locked。可继续重试发布，或选择「终止运行」。',interrupted:[]}});
+  expect(web.select('#recovery').textContent).toBe('重试发布');
+  expect(web.select('#terminateRun').textContent).toBe('终止运行');
+  expect(web.select('#status').textContent).toContain('fixture ref is locked');
+});
