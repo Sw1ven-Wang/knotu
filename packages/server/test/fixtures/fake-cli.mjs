@@ -1,5 +1,3 @@
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { once } from 'node:events';
 import { execFileSync, execSync, spawn } from 'node:child_process';
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
@@ -520,6 +518,15 @@ const codexSetting = key => {
  const entry=args.find(arg=>arg.startsWith('mcp_servers.knotu.'+key+'='));
  return entry&&JSON.parse(entry.split('=').slice(1).join('='));
 };
+async function connectedToolClient(name,config){
+ const {Client}=await import('@modelcontextprotocol/sdk/client/index.js');
+ const {StdioClientTransport}=await import('@modelcontextprotocol/sdk/client/stdio.js');
+ const client=new Client({name,version:'1'});
+ try{
+  await client.connect(new StdioClientTransport(config));
+  return client;
+ }catch(error){await client.close();throw error;}
+}
 const config = format==='codex' && codexSetting('command') ? {command:codexSetting('command'),args:codexSetting('args')}
  : format==='claude' && value('--mcp-config') && !planning ? JSON.parse(await readFile(value('--mcp-config'),'utf8')).mcpServers.knotu : undefined;
 if(format==='antigravity'&&prompt.includes('必须提供 context_summary'))output.context_summary='短摘要 '+task;
@@ -552,16 +559,14 @@ function invokeTool(name,parameters) {
 }
 const deepCode=prompt.includes('Knotu 环境验证')?prompt.match(/knotu-[a-f0-9]{8}/)?.[0]:undefined;
 if(config&&deepCode&&process.env.FAKE_DEEP!=='none'){
- const client=new Client({name:'knotu-fake-deep',version:'1'});
+ const client=await connectedToolClient('knotu-fake-deep',config);
  try{
-  await client.connect(new StdioClientTransport(config));
   await client.callTool({name:'knotu_submit',arguments:{fields:{code:process.env.FAKE_DEEP==='wrong'?'invalid':deepCode}}});
  }finally{await client.close();}
 }
 if(config&&phase&&!prompt.includes('[abstain]')&&(!prompt.includes('[discussion-remind]')||prompt.includes('提交提醒'))){
- const client=new Client({name:'knotu-discussion-fake',version:'1'});
+ const client=await connectedToolClient('knotu-discussion-fake',config);
  try{
-  await client.connect(new StdioClientTransport(config));
   const tools=await client.listTools();
   if(tools.tools.length!==1||tools.tools[0].name!==phase)throw Error('unexpected discussion tools');
   if(phase==='knotu_discuss_say'&&prompt.includes('[oversize]')){
@@ -599,9 +604,8 @@ if(shouldAsk){
   if(!result.requestId)throw Error('Question command did not return a request ID');
   finalQuestion=result;
  }else{
-  const client=new Client({name:'knotu-fake-question',version:'1'});
+  const client=await connectedToolClient('knotu-fake-question',config);
   try{
-   await client.connect(new StdioClientTransport(config));
    const offers=(await client.listTools()).tools;
    if(questionMode[1]==='denied'){
     if(offers.some(tool=>tool.name==='knotu_ask_user'))throw Error('Disabled question tool advertised');
@@ -692,9 +696,8 @@ if(consultation){
  if(prompt.includes('[consult-invalid]'))finalConsultation={askId:'incorrect',answer:'错误 ID'};
  else if(prompt.includes('[consult-json]'))finalConsultation=reply;
  else if(config){
-  const client=new Client({name:'knotu-consult-fixture',version:'1'});
+  const client=await connectedToolClient('knotu-consult-fixture',config);
   try{
-   await client.connect(new StdioClientTransport(config));
    const tools=(await client.listTools()).tools;
    if(JSON.stringify(tools.map(t=>t.name))!==JSON.stringify(['knotu_answer']))throw Error('Wrong consultation tools');
    for(const name of ['knotu_submit','knotu_spawn','knotu_send','knotu_ask','knotu_ask_user'])
@@ -742,9 +745,8 @@ if(poolItem){
   {itemId,fields:{result:input.large?'中'.repeat(2000):input.description??'检查完成'}};
  if(prompt.includes('[pool-json]'))poolOutput=reply;
  else if(config){
-  const client=new Client({name:'knotu-pool-fixture',version:'1'});
+  const client=await connectedToolClient('knotu-pool-fixture',config);
   try{
-   await client.connect(new StdioClientTransport(config));
    const tools=(await client.listTools()).tools;
    if(tools.map(item=>item.name).join()!=='knotu_pool_result')throw Error('Wrong pool tools');
    if(prompt.includes('[pool-assert]')){
@@ -768,9 +770,8 @@ if(poolItem){
 
 }
 if(config&&!phase&&!free&&!planning&&!prompt.includes('[invalid]')&&!finalQuestion&&!consultation&&!finalAsk&&!poolItem){
- const client=new Client({name:'knotu-fake-cli',version:'1'});
+ const client=await connectedToolClient('knotu-fake-cli',config);
  try{
-  await client.connect(new StdioClientTransport(config));
   const messageTurn=prompt.includes('这是消息回合');
   if(!messageTurn&&!(await client.listTools()).tools.some(t=>t.name==='knotu_submit'))throw Error('Missing submit tool');
   if(prompt.includes('[correct-submit]')){

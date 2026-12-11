@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
-import { toolClient } from './agent-tools.js';
+import { toolClient } from './turn-tool-client.js';
 
 export async function serveMcp(path: string) {
   const call=toolClient(path);

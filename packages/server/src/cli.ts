@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 import { realpath } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
-import { startServer } from './server.js';
 import { watchBootstrapTerminal } from './bootstrap-terminal.js';
 
 async function main() {
@@ -13,7 +12,7 @@ async function main() {
     if(!path)throw Error('缺少回合授权文件。');
     if(command==='mcp')return (await import('./mcp.js')).serveMcp(path);
     if(!name||!values.json)throw Error('请指定工具名称和 --json 参数。');
-    const {toolClient}=await import('./agent-tools.js');
+    const {toolClient}=await import('./turn-tool-client.js');
     const result=await toolClient(path)({action:'call',name,arguments:JSON.parse(values.json)});
     console.log(JSON.stringify(result));
     if(result.error)process.exitCode=1;
@@ -64,6 +63,7 @@ async function main() {
   const port = Number(values.port), maxCli = Number(values['max-cli']);
   if (!values.workspace) throw Error('请通过 --workspace 指定项目目录。');
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw Error('端口必须是 1 到 65535。');
+  const {startServer}=await import('./server.js');
   const server = await startServer({ workspace: values.workspace, port, maxCli,runnerProcess:values['runner-process'],runnerEnv:values['runner-env'],turnTimeoutSeconds:Number(values['turn-timeout']),
     idleTimeoutSeconds:Number(values['idle-timeout']),rateRetries:Number(values['rate-retries']),
     quotaProbes:Number(values['quota-probes']),quotaDelayMs:Number(values['quota-delay-seconds'])*1000,

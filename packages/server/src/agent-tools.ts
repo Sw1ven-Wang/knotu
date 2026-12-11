@@ -1,5 +1,6 @@
+import { callTurnTool } from './turn-tool-client.js';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { agentOutput } from '@knotu/core';
 import type { AgentNode, AgentRequest, Data } from '@knotu/core';
@@ -73,22 +74,6 @@ export function latestSubmission(store: Store, id: string, after = 0) {
   const invalid=latest?undefined:store.db.prepare('SELECT error FROM submissions WHERE dispatch_id=? AND rowid>? ORDER BY rowid DESC LIMIT 1')
     .get(id,after);
   return {output:latest?JSON.parse(String(latest.payload_json)) as Data:undefined,summary:typeof latest?.context_summary==='string'?latest.context_summary:undefined,error:invalid?.error as string|undefined};
-}
-
-export function toolClient(path: string) {
-  const {origin,token}=JSON.parse(readFileSync(path,'utf8')) as {origin:string;token:string};
-  if(!/^http:\/\/127\.0\.0\.1:\d+$/.test(origin)||!/^[\w-]{43}$/.test(token)) throw Error('回合授权文件无效。');
-  return (input: unknown) => callTurnTool(origin,token,input);
-}
-
-async function callTurnTool(origin:string, token:string, input:unknown) {
-  const response=await fetch(origin+'/turn-tools',{
-    method:'POST',redirect:'error',headers:{'content-type':'application/json',authorization:'Bearer '+token},
-    body:JSON.stringify(input),signal:AbortSignal.timeout(40000),
-  });
-  const value=await response.json() as {error?:string;tools?:Tool[]};
-  if(!response.ok)throw Error(value.error??'工具请求失败。');
-  return value;
 }
 
 export const shellQuote=(value:string)=>"'"+value.replaceAll("'","'\\''")+"'";
