@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { commit, fail, poolItemsIssue, poolLimits, prepare, protocolError, schema, validPoolWorker } from '@weave/core';
 import type { AgentNode, Data, Graph, Json, PoolNode, RunState, Token } from '@weave/core';
+import { latestSubmission } from '../agent-tools.js';
 import type { Tool } from '../agent-tools.js';
 import type { DispatchRow, RunRow } from '../store.js';
 import { TurnFailure } from '../turn-failure.js';
@@ -187,10 +188,12 @@ export class Pools {
       const item=this.assignment(dispatch.id),current=store.dispatch(dispatch.id);
       if(!item||item.status!=='running'||current?.status!=='running'||store.run(dispatch.run_id).status!=='running')return;
       const {maxRetries}=JSON.parse(item.policy_json) as PoolPolicy;
+      const interrupted=current.process_clean!==1||Boolean(current.cleanup_error);
+      const accepted=!interrupted&&latestSubmission(store,dispatch.id).output;
+      if(accepted){result={output:accepted};quota=undefined;}
       const refused='output' in result&&result.output.refused===true;
       const error='error' in result?(result.error||'池项回合失败。').slice(0,1000):refused?String(result.output.reason):null;
       const output='output' in result&&!refused?JSON.stringify(result.output.fields):null;
-      const interrupted=current.process_clean!==1||Boolean(current.cleanup_error);
       const status:ItemStatus=interrupted?'interrupted':quota?'quota':error&&item.attempts<=maxRetries?'queued':
         refused?'refused':error?'failed':'done';
       const worker=JSON.parse(item.template_json) as AgentNode;

@@ -689,6 +689,8 @@ if(poolItem){
   if(response.error)throw Error(response.error);
   poolOutput={};
  }
+ if(input.tailError){console.error('network error during fixture shutdown');process.exit(1);}
+
 }
 if(config&&!phase&&!free&&!planning&&!prompt.includes('[invalid]')&&!finalQuestion&&!consultation&&!finalAsk&&!poolItem){
  const client=new Client({name:'weave-fake-cli',version:'1'});

@@ -248,3 +248,10 @@ it('matrix pool × quota preserves the absolute reset after a slower sibling dra
   expect(scheduler.mock.calls[0]?.[1].resetAt).toBe(reset);
   expect(done.pools[0].items[0]).toMatchObject({attempts:1,dispatches:2,businessFailures:0,interruptions:0});
 },14000);
+
+it('uses a valid pool submission when the native CLI fails during shutdown',async()=>{
+  const run=await launch(design([{description:'accepted',tailError:true}],{maxRetries:0}));
+  const done=await runStatus(run.id,'done');
+  expect(done.pools[0].items[0]).toMatchObject({status:'done',attempts:1,dispatches:1,businessFailures:0,output:{result:'accepted'}});
+  expect(done.records).toContainEqual(expect.objectContaining({title:'检查池 → 全部成功'}));
+});
