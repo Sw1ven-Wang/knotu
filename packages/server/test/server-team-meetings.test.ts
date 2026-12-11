@@ -102,10 +102,11 @@ test.each([
   {status:'withdrawn',flag:'[team-withdraw]',max:15},
 ])('unlocks the waiting supervisor on $status',async({status,flag,max})=>{
   const {run}=await launch([spawn('one',flag),spawn('two',flag),convene(['one','two'])],max);
-  const finished=await runStatus(run.id,'done');
+  // The fixture allows 45 seconds of active time across these serial CLI turns.
+  const finished=await runStatus(run.id,'done',isWindows?50000:11000);
   expect(finished.waiting).toEqual([]);
   expect(finished.meetings[0]).toMatchObject({status,state:{conclusion:expect.any(String)}});
-},19000);
+},isWindows?60000:19000);
 
 test('pauses an in-flight speech when active time runs out and resumes the same cursor after extension',async()=>{
   const gate=receipt('budget-gate');
