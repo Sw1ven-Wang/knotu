@@ -773,6 +773,9 @@ test.skipIf(process.platform==='win32')('requires external link confirmation for
   const {projectConfig:next}=await api(path+'/preflight','POST');
   expect(next).toMatchObject({requiresDecision:true,confirmed:false});
   expect(next.revision).not.toBe(preflight.projectConfig.revision);
-  expect(next.changes).toContainEqual(expect.objectContaining({path:'AGENTS.md',change:'modified'}));
+  expect(next.changes).toContainEqual(expect.objectContaining({path:'AGENTS.md',change:'modified',
+    from:expect.arrayContaining([expect.objectContaining({text:'first external snapshot'})]),
+    to:expect.arrayContaining([expect.objectContaining({text:'other external snapshot'})]),
+  }));
   await api(fromPreflight,'POST',undefined,409);
 },14000);

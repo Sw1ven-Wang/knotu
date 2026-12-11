@@ -143,3 +143,16 @@ test('restores pool progress and updates the same result card on partial complet
   expect(web.select('.poolCard').textContent).toContain('材料缺失');
   expect(web.select('.poolCard').textContent).toContain('README 已核对');
 });
+
+test('renders configuration changes as text even when they contain HTML',async()=>{
+  const web=await loadWeb();
+  web.evaluate(`openDialog('确认项目配置',projectConfigDetails({changes:[{
+    path:'AGENTS.md',change:'modified',from:['AGENTS.md',false,'old',{text:'before <script>old</script>'}],
+    to:['AGENTS.md',false,'new',{text:'after <img src=x onerror=alert(1)>'}]
+  }]}))`);
+  const dialog=web.select('#dlg');
+  expect([...dialog.querySelectorAll('pre')].map(item=>item.textContent)).toEqual([
+    'before <script>old</script>','after <img src=x onerror=alert(1)>',
+  ]);
+  expect(dialog.querySelector('pre img,pre script')).toBeNull();
+});

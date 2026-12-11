@@ -9,9 +9,9 @@ const locations = [
   '.claude', '.codex', '.gemini', '.agents', '.agent', '.antigravity', '.mcp.json',
   'CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md', 'AGENTS.override.md', 'GEMINI.md',
 ];
-const maxFiles=1024, largeFile=16*1024*1024;
+const maxFiles=1024, largeFile=16*1024*1024, textLimit=1024*1024, snapshotTextLimit=4*textLimit;
 type Format='sha1'|'sha256';
-type Entry=[name:string,mode:boolean|'link',hash:string,info?:{size?:number;target?:string;kind?:'internal'|'external'|'broken'; external?:string}];
+type Entry=[name:string,mode:boolean|'link',hash:string,info?:{size?:number;target?:string;kind?:'internal'|'external'|'broken'; external?:string;text?:string}];
 type Scan={entries:Entry[];issue?:string;targets:string[]};
 export const restrictedProjectConfig='!restricted';
 const explicitTrust='!trusted:';
@@ -40,7 +40,7 @@ function sharedConfigRoot(workspace:string){
   }
 }
 
-function fileDigest(path:string,info:Stats,format:Format){
+function fileDigest(path:string,info:Stats,format:Format,withText=false){
   const file=openSync(path,constants.O_RDONLY|(process.platform==='win32'?0:constants.O_NOFOLLOW|constants.O_NONBLOCK));
   try{
     const actual=fstatSync(file);
@@ -48,33 +48,40 @@ function fileDigest(path:string,info:Stats,format:Format){
       throw Error('读取期间文件已替换');
     const hash=createHash(format).update('blob '+actual.size+'\0');
     const block=Buffer.alloc(Math.min(64*1024,actual.size||1));
+    const content=withText?Buffer.alloc(actual.size):undefined;
     let offset=0;
     while(offset<actual.size){
       const count=readSync(file,block,0,Math.min(block.length,actual.size-offset),offset);
       if(!count)throw Error('读取期间文件已变化');
-      hash.update(block.subarray(0,count));offset+=count;
+      hash.update(block.subarray(0,count));
+      if(content)block.copy(content,offset,0,count);
+      offset+=count;
     }
     const end=fstatSync(file);
     if(end.size!==actual.size||end.mtimeMs!==actual.mtimeMs||end.ctimeMs!==actual.ctimeMs)
       throw Error('读取期间文件已变化');
-    return hash.digest('hex');
+    let text:string|undefined;
+    if(content&&!content.includes(0)){
+      try{text=new TextDecoder('utf-8',{fatal:true}).decode(content);}catch{ /* Binary configuration. */ }
+    }
+    return {hash:hash.digest('hex'),text};
   }finally{closeSync(file);}
 }
 
-function externalFingerprint(path:string,format:Format){
+function externalFingerprint(path:string,format:Format,withText:boolean):{hash:string;text?:string}{
   try{
     const resolved=realpathSync(path);
     const info=lstatSync(resolved);
-    if(info.isFile()&&info.size<=1024*1024)return 'file:'+fileDigest(resolved,info,format);
-    return JSON.stringify([info.isDirectory()?'directory':info.isFile()?'large file':'special',info.dev,info.ino,info.size,info.mtimeMs,info.ctimeMs]);
+    if(info.isFile()&&info.size<=textLimit)return fileDigest(resolved,info,format,withText);
+    return {hash:JSON.stringify([info.isDirectory()?'directory':info.isFile()?'large file':'special',info.dev,info.ino,info.size,info.mtimeMs,info.ctimeMs])};
   }catch(error){
-    return 'unavailable:'+((error as NodeJS.ErrnoException).code??'unknown');
+    return {hash:'unavailable:'+((error as NodeJS.ErrnoException).code??'unknown')};
   }
 }
 
 function fingerprint(root:string,paths:string[],format:Format):Scan{
   const entries:Entry[]=[],seen=new Set<string>(),targets=new Set<string>();
-  let issue:string|undefined;
+  let issue:string|undefined,textBytes=0;
   function visit(name:string){
     if(seen.has(name))return;
     if(seen.size>=maxFiles){issue??='项目配置超过 '+maxFiles+' 个条目。';return;}
@@ -102,8 +109,10 @@ function fingerprint(root:string,paths:string[],format:Format):Scan{
           }
         }
         if(kind==='external')issue??='存在指向项目之外的配置链接：'+name;
+        const digest=kind==='external'?externalFingerprint(dest,format,textBytes+textLimit<=snapshotTextLimit):undefined;
+        if(digest?.text!==undefined)textBytes+=Buffer.byteLength(digest.text);
         entries.push([name,'link',hashBlob(format,Buffer.from(target)),{
-          target,kind,...(kind==='external'?{external:externalFingerprint(dest,format)}:{})
+          target,kind,...(digest?{external:digest.hash,text:digest.text}:{})
         }]);
       }else if(info.isDirectory()){
         if(realpathSync(path)!==path)throw Error('重定向目录');
@@ -115,8 +124,10 @@ function fingerprint(root:string,paths:string[],format:Format):Scan{
           }
         }finally{directory.closeSync();}
       }else if(info.isFile()){
-        const entry:Entry=[name,process.platform!=='win32'&&Boolean(info.mode&0o100),fileDigest(path,info,format)];
-        if(info.size>largeFile)entry.push({size:info.size});
+        const {hash,text}=fileDigest(path,info,format,info.size<=textLimit&&textBytes+info.size<=snapshotTextLimit);
+        const entry:Entry=[name,process.platform!=='win32'&&Boolean(info.mode&0o100),hash];
+        if(text!==undefined){entry.push({text});textBytes+=info.size;}
+        else if(info.size>largeFile)entry.push({size:info.size});
         entries.push(entry);
       }else throw Error('不支持的文件类型');
     }catch{issue??='无法读取项目配置：'+name;}
@@ -158,15 +169,22 @@ export function configEntries(snapshot:string|null|undefined){
   const parsed=JSON.parse(value);
   return new Map<string,Entry>((Array.isArray(parsed)?parsed:parsed?.entries??[]).map((entry:Entry)=>[entry[0],entry]));
 }
+export function configEntryIdentity(entry:Entry|null){
+  if(!entry)return 'null';
+  const [path,mode,hash,info]=entry;
+  return JSON.stringify([path,mode,hash,info?.external]);
+}
+
 export function configChanges(previous:string|null|undefined,current:string|null|undefined){
   const before=configEntries(previous),after=configEntries(current);
   return [...new Set([...before.keys(),...after.keys()])].sort().flatMap(path=>{
     const from=before.get(path)??null,to=after.get(path)??null;
-    return JSON.stringify(from)===JSON.stringify(to)?[]:[{path,from,to,change:from?to?'modified':'removed':'added'}];
+    return configEntryIdentity(from)===configEntryIdentity(to)?[]:[{path,from,to,change:from?to?'modified':'removed':'added'}];
   });
 }
 export function configRevision(snapshot:string|null){
-  return createHash('sha256').update(snapshot??'null').digest('hex');
+  return createHash('sha256').update(JSON.stringify([configSnapshotIssue(snapshot),
+    [...configEntries(snapshot).values()].map(configEntryIdentity)])).digest('hex');
 }
 export async function projectConfigMatches(cwd:string,base:string|null|undefined,initial:string|null|undefined,workspace:string,allowIssue=false){
   try{
@@ -174,8 +192,8 @@ export async function projectConfigMatches(cwd:string,base:string|null|undefined
       if(initial===restrictedProjectConfig)return false;
       const root=sharedConfigRoot(workspace);
       const scan=fingerprint(root,configPaths(root,cwd),'sha256');
-      if(initial?.startsWith(explicitTrust))return encode(scan)===initial.slice(explicitTrust.length);
-      return (allowIssue||!scan.issue)&&encode(scan)===(initial??'[]');
+      if(initial?.startsWith(explicitTrust))return configRevision(encode(scan))===configRevision(initial.slice(explicitTrust.length));
+      return (allowIssue||!scan.issue)&&configRevision(encode(scan))===configRevision(initial??'[]');
     }
     if(!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(base))return false;
     const root=realpathSync((await git(cwd,['rev-parse','--show-toplevel'])).trim());

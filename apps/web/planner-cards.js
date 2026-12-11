@@ -310,7 +310,13 @@ function poolCards(run){
 function projectConfigDetails(snapshot){
  const actions={added:'新增',modified:'修改',removed:'删除'};
  return (snapshot.issue?'<p>'+esc(snapshot.issue)+'</p>':'')+
-  (snapshot.changes?.length?'<ul>'+snapshot.changes.map(item=>'<li>'+esc(actions[item.change]+' '+item.path)+'</li>').join('')+'</ul>':'');
+  (snapshot.changes?.length?'<ul>'+snapshot.changes.map(item=>{
+   const before=item.from?.[3]?.text,after=item.to?.[3]?.text;
+   const text=(label,value)=>typeof value==='string'?'<h4>'+label+'</h4><pre>'+esc(value)+'</pre>':'';
+   return '<li>'+esc(actions[item.change]+' '+item.path)+
+    (before!==undefined||after!==undefined?'<details><summary>查看内容差异</summary>'+
+      text('变更前',before)+text('变更后',after)+'</details>':'')+'</li>';
+  }).join('')+'</ul>':'');
 }
 async function chooseRunProjectConfig(config){
  if(!config?.requiresDecision)return {};

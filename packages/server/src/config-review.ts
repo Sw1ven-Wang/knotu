@@ -1,4 +1,4 @@
-import { configChanges, configEntries, configRevision, configSnapshotIssue } from './project-config.js';
+import { configChanges, configEntries, configEntryIdentity, configRevision, configSnapshotIssue } from './project-config.js';
 import { HttpError } from './store.js';
 import type { Store } from './store.js';
 
@@ -11,7 +11,11 @@ export function recordConfigChanges(store:Store,runId:string,before:string|null,
     const changed:string[]=[];
     for(const item of configChanges(before,after)){
       if(!item.to&&configSnapshotIssue(after))continue;
-      if(save.run(item.path,runId,JSON.stringify(item.from),JSON.stringify(item.to)).changes)changed.push(item.path);
+      const original=store.db.prepare('SELECT before_json FROM project_config_changes WHERE path=?').get(item.path);
+      if(original&&configEntryIdentity(JSON.parse(String(original.before_json)))===configEntryIdentity(item.to)){
+        store.db.prepare('DELETE FROM project_config_changes WHERE path=?').run(item.path);
+        changed.push(item.path);
+      }else if(save.run(item.path,runId,JSON.stringify(item.from),JSON.stringify(item.to)).changes)changed.push(item.path);
     }
     store.db.prepare('DELETE FROM project_config_changes WHERE before_json=after_json').run();
     if(changed.length)store.log(runId,[{title:'运行期间项目配置变更',output:changed.join('\n')}]);
@@ -50,9 +54,9 @@ export function assertConfigRecovery(store:Store,active:ReadonlyMap<string,unkno
 export function pendingConfigChanges(store:Store,snapshot:string|null){
   const entries=configEntries(snapshot);
   return store.db.prepare('SELECT * FROM project_config_changes ORDER BY path').all().flatMap(row=>{
-    const path=String(row.path),entry=JSON.stringify(entries.get(path)??null);
-    if(entry!==row.after_json)return [];
-    const from=JSON.parse(String(row.before_json)),to=JSON.parse(entry);
+    const path=String(row.path),to=entries.get(path)??null;
+    if(configEntryIdentity(to)!==configEntryIdentity(JSON.parse(String(row.after_json))))return [];
+    const from=JSON.parse(String(row.before_json));
     return [{path,runId:row.run_id,from,to,change:from?to?'modified':'removed':'added'}];
   });
 }
