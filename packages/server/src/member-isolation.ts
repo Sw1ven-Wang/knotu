@@ -13,7 +13,8 @@ export const containsPath=(root:string,path:string)=>{
   return !isAbsolute(tail)&&tail!=='..'&&!tail.startsWith('..'+sep);
 };
 
-type Probe={outer?:string;nested:boolean};
+type Probe={outer?:string;nested:boolean;sizedTmp?:boolean};
+export const codexSystemTmpLimit=256*1024*1024;
 const cached=new Map<string,Probe>();
 export function invalidateSandboxCache(){cached.clear();}
 export function probeBwrap(env=process.env,platform=process.platform):Probe{
@@ -32,7 +33,9 @@ export function probeBwrap(env=process.env,platform=process.platform):Probe{
     try{return (accessSync(candidate,constants.X_OK),statSync(candidate).isFile())&&works(candidate,[...flags,...marker]);}
     catch{return false;}
   });
-  const result={outer,nested:Boolean(outer&&works(outer,[...flags,outer,...flags,...marker]))};
+  const nested=Boolean(outer&&works(outer,[...flags,outer,...flags,...marker]));
+  const sizedTmp=Boolean(outer&&works(outer,[...flags.slice(0,-1),'--size','1048576','--tmpfs','/tmp','--',...marker]));
+  const result={outer,nested,sizedTmp};
   cached.set(path,result);
   return result;
 }
@@ -138,7 +141,7 @@ export function isolateTurn(command:string,options:{
   state:string;workspace:string;cwd?:string;checkout?:string;ownTurn?:string;
   blocked:string[];privateDirs:string[];readOnlyRoots:string[];readOnly:boolean;
   home?:ReturnType<typeof homeMounts>;boundedWrite?:boolean;externalTargets?:readonly string[];protectCheckoutMetadata?:boolean;
-  systemTmpResources?:readonly string[];
+  systemTmpResources?:readonly string[];systemTmpLimited?:boolean;
 }){
   const {workspace,cwd,checkout,ownTurn,readOnlyRoots,readOnly}=options;
   mkdirSync(options.state,{recursive:true,mode:0o700});
@@ -162,6 +165,7 @@ export function isolateTurn(command:string,options:{
   const systemTmp=options.systemTmpResources?realpathSync('/tmp'):undefined;
   const temporary=systemTmp?[
     // Codex creates helper binaries and synthetic inner mount targets in the system temporary directory.
+    ...(options.systemTmpLimited?['--size',String(codexSystemTmpLimit)]:[]),
     '--perms','01777','--tmpfs',systemTmp,
     ...[...new Set([...options.systemTmpResources!,...(options.externalTargets??[])])].flatMap(path=>{
       if(path===systemTmp||!containsPath(systemTmp,path)||!existsSync(path))return [];

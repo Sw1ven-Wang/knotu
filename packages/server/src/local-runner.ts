@@ -104,7 +104,8 @@ export class LocalExecutionRunner implements ExecutionRunner {
 
     const restricted=projectConfigRestricted&&adapter.restrictedProject!=='settings';
     const launchCwd=planning||restricted||trustedReview&&!adapter.reviewInCheckout?undefined:cwd;
-    const outer=isolation.outerAvailable?probeBwrap().outer:undefined;
+    const bubblewrap=isolation.outerAvailable?probeBwrap():undefined;
+    const outer=bubblewrap?.outer;
     const boundedWrite=Boolean(outer&&isolation.mountState&&!planning&&permission!=='read-only'&&permission!=='full');
     const homeCli=boundedWrite||planning||trustedReview||permission==='read-only'?cli:undefined;
     const blocked=protectedPaths(), privateDirs=[turnFiles.root,providerDirectory];
@@ -121,6 +122,7 @@ export class LocalExecutionRunner implements ExecutionRunner {
       state,workspace,cwd:launchCwd,checkout,ownTurn:turnDirectory,readOnlyRoots,home,boundedWrite,
       externalTargets:externalConfigTargets,readOnly:permission==='read-only',
       systemTmpResources:boundedWrite&&adapter.privateSystemTmp?[installation,process.execPath]:undefined,
+      systemTmpLimited:bubblewrap?.sizedTmp,
       protectCheckoutMetadata:request.reviewTests||boundedWrite,blocked,privateDirs,
     }):outer&&repositoryOnly?isolateRepository(outer,launchCwd,repositoryRoots,home?.mounts):undefined;
     const stateDirectory=homeCli&&adapters[homeCli].isolatedState?.directory;
