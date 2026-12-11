@@ -425,7 +425,11 @@ export async function startServer(options: ServerOptions) {
         return send(response,200,{versionId:run.workflow_version_id,graph:store.version(run.workflow_version_id)});
       }
       if(!action&&method==='DELETE'){await engine.removeRun(id);return send(response,200,{id});}
-      if (!action && method === 'GET') {await engine.refreshConflict(id);return send(response,200,engine.view(id));}
+      if (!action && method === 'GET') {
+        await engine.refreshConflict(id);
+        await engine.reconcileTerminatedPublication(id);
+        return send(response,200,engine.view(id));
+      }
       if(action==='team-template'&&!child&&method==='POST')return send(response,201,engine.planning.extractTeam(id));
       if(action==='resolve-conflict'&&!child&&method==='POST')return send(response,200,await engine.resolveConflict(id,(await body(request)).node));
       if(action==='result'&&!child&&method==='GET'){

@@ -3,6 +3,7 @@ import { git } from '../worktrees.js';
 import { randomUUID } from 'node:crypto';
 import { ancestors, artifactDeliverySources, commit, fail, getNode, resume, schema, summarize } from '@knotu/core';
 import type { ControlNode, Data, Graph, Json, RunState, Token, Transition } from '@knotu/core';
+import { redactObservability } from '../cli-environment.js';
 import { manualReplayNotice } from '../turn-failure.js';
 import { HttpError } from '../store.js';
 import type { DispatchRow, RunRow } from '../store.js';
@@ -20,7 +21,7 @@ export class RunArtifacts {
     | 'active' | 'artifacts' | 'assertPermission' | 'changed' | 'channelFlow' | 'closed' | 'completion' | 'crashing' | 'humanRequests'
     | 'dispatchEvent' | 'maintenance' | 'maxCli' | 'planning' | 'publish' | 'quota' | 'recovery' | 'runGraph'
     | 'runView' | 'schedule' | 'sessions' | 'sharedBusy' | 'sharedWriter' | 'store' | 'track' | 'turn'
-    | 'workspace' | 'worktrees'
+    | 'workspace' | 'worktrees' | 'managementSecrets' | 'providers'
   >) {}
 
   recordReview(row:RunRow,graph:Graph,state:RunState,dispatch:DispatchRow,output:Data,revision:number){
@@ -60,7 +61,7 @@ export class RunArtifacts {
   }
 
   publicationIntent(runId:string){
-    return this.ctx.store.db.prepare('SELECT token_uid,sha FROM publication_intents WHERE run_id=?').get(runId) as PublicationIntent|undefined;
+    return this.ctx.store.db.prepare('SELECT token_uid,sha FROM publication_intents WHERE run_id=? AND last_error IS NULL').get(runId) as PublicationIntent|undefined;
   }
 
   private publicationStep(row:RunRow,intent:PublicationIntent){
@@ -98,11 +99,48 @@ export class RunArtifacts {
       const transition=commit(graph,reserved,token.uid,{artifact:null});
       this.commitPublication(row.id,graph,transition,{sha:intent.sha,branch});
       store.log(row.id,[{title:'终止时结算已写入的发布',output:JSON.stringify({branch,sha:intent.sha})}]);
+    }else if(error){
+      const branch=this.ctx.artifacts.releaseBranch(row.id);
+      const safe=this.publicationError(error);
+      store.db.prepare('UPDATE publication_intents SET expected_ref=?,last_error=? WHERE run_id=?')
+        .run('refs/heads/'+branch,safe,row.id);
+      store.log(row.id,[{title:'终止后等待发布对账',output:safe}]);
     }else{
       store.db.prepare('DELETE FROM publication_intents WHERE run_id=?').run(row.id);
-      store.log(row.id,[{title:'终止时放弃未完成的发布',output:error?
-        '无法核对结果分支，保留 Git 引用原状。'+error:'结果分支未指向待发布的提交 '+intent.sha+'。'}]);
+      store.log(row.id,[{title:'终止时放弃未完成的发布',output:'结果分支未指向待发布的提交 '+intent.sha+'。'}]);
     }
+  }
+
+  private publicationError(error:string){
+    return redactObservability(error,[...this.ctx.managementSecrets(),...this.ctx.providers.allSecrets()]).slice(0,1500);
+  }
+
+  terminationReconciliation(id:string){
+    return this.ctx.store.db.prepare('SELECT expected_ref AS ref,sha,last_error AS error FROM publication_intents WHERE run_id=? AND last_error IS NOT NULL')
+      .get(id) as {ref:string;sha:string;error:string}|undefined;
+  }
+
+  async recoverTerminatedPublication(id:string){
+    const pending=this.terminationReconciliation(id);
+    if(!pending)return;
+    const store=this.ctx.store;
+    const checked=await this.inspectTerminationPublication(id,{token_uid:'',sha:pending.sha});
+    if(checked.error){
+      store.db.prepare('UPDATE publication_intents SET last_error=? WHERE run_id=? AND last_error IS NOT NULL')
+        .run(this.publicationError(checked.error),id);
+      return;
+    }
+    const completed=store.transaction(()=>{
+      if(!store.db.prepare('DELETE FROM publication_intents WHERE run_id=? AND last_error IS NOT NULL').run(id).changes)
+        return false;
+      const valid=checked.branch&&'refs/heads/'+checked.branch===pending.ref;
+      if(valid)store.db.prepare('INSERT OR IGNORE INTO releases(run_id,sha,branch) VALUES(?,?,?)')
+        .run(id,pending.sha,checked.branch!);
+      store.log(id,[{title:valid?'终止后确认已发布':'终止后确认未发布',
+        output:JSON.stringify({ref:pending.ref,sha:pending.sha})}]);
+      return true;
+    });
+    if(completed)this.ctx.changed(id);
   }
 
   private commitPublication(id:string,graph:Graph,transition:Transition,release:Publication){
@@ -122,6 +160,7 @@ export class RunArtifacts {
 
   async recoverPublications(){
     for(const intent of this.ctx.store.db.prepare('SELECT * FROM publication_intents ORDER BY rowid').all()){
+      if(intent.last_error!==null){await this.recoverTerminatedPublication(String(intent.run_id));continue;}
       const row=this.ctx.store.run(String(intent.run_id)),state=this.ctx.store.state(row),graph=this.ctx.runGraph(row);
       const token=state.queue.find(item=>item.uid===intent.token_uid&&state.running.includes(item.uid));
       if(!token||row.status!=='running')continue;

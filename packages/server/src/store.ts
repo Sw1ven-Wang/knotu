@@ -78,7 +78,7 @@ export class Store {
     try {
       this.db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
       const version = Number(this.db.prepare('PRAGMA user_version').get()?.user_version);
-      if (version > 41) throw Error('此工作区数据库需要更新版本的 Knotu。');
+      if (version > 42) throw Error('此工作区数据库需要更新版本的 Knotu。');
       if (version === 0) this.db.exec('PRAGMA auto_vacuum=INCREMENTAL');
       if (version === 0) this.transaction(() => this.db.exec(
         'CREATE TABLE workflows (id TEXT PRIMARY KEY, name TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);' +
@@ -407,6 +407,8 @@ export class Store {
         this.transaction(()=>this.db.exec("DELETE FROM workspace_settings WHERE key='purgeConfigSnapshotText'; PRAGMA user_version=41;"));
         if(secureDelete===0)this.db.exec('PRAGMA secure_delete=OFF');
       }
+      if(version<42)this.transaction(()=>this.db.exec(`ALTER TABLE publication_intents ADD COLUMN expected_ref TEXT;
+        ALTER TABLE publication_intents ADD COLUMN last_error TEXT; PRAGMA user_version=42;`));
       // An additive journal can be ignored by the previous in-process reader.
       this.db.exec(`CREATE TABLE IF NOT EXISTS runner_tool_calls(
         dispatch_id TEXT NOT NULL REFERENCES dispatches(id) ON DELETE CASCADE,
@@ -538,6 +540,9 @@ export class Store {
   }
   assertRunRemovable(id:string){
     const run=this.run(id);
+    if(this.db.prepare('SELECT 1 FROM publication_intents WHERE run_id=?').get(id))
+      throw new HttpError(409,'有待对账的 Git 发布。');
+
     if(run.status!=='done'||this.db.prepare("SELECT 1 FROM dispatches WHERE run_id=? AND "+
         "(status IN ('running','waiting') OR process_clean=0 OR cleanup_error IS NOT NULL)").get(id))
       throw new HttpError(409,'只可删除已结束且完成进程清理的运行。');

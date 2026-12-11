@@ -271,7 +271,7 @@ export class Artifacts {
     }
     return this.commitRef(row,node.id,null,cwd,base);
   }
-  private releaseBranch(runId:string){
+  releaseBranch(runId:string){
     return 'knotu/result/'+shortRun(runId);
   }
 

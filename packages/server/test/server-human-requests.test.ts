@@ -127,7 +127,7 @@ test('migrates a v26 frozen graph and retains the old dispatch without guessing 
   legacy.db.close();
   const upgraded=new Store(db);
   try{
-    expect(upgraded.db.prepare('PRAGMA user_version').get()?.user_version).toBe(41);
+    expect(upgraded.db.prepare('PRAGMA user_version').get()?.user_version).toBe(42);
     expect(upgraded.version(wf.versionId).nodes).toEqual([start,end]);
     expect(upgraded.db.prepare('PRAGMA table_info(dispatches)').all()).toContainEqual(expect.objectContaining({name:'wait_reason'}));
     expect(upgraded.dispatch('legacy-dispatch')).toMatchObject({status:'waiting',wait_reason:null});
@@ -407,17 +407,28 @@ test('serializes a publication retry with termination and settles it once Git ca
   }finally{exit();writer.mockRestore();}
 },18000);
 
-test('terminates with an audit when the repository cannot be read during reconciliation',async()=>{
+test('keeps an unreadable publication for read-only reconciliation after termination',async()=>{
   await initArtifactRepo();
   const run=await launch(publication('both'));
   const request=await open(run.id);
-  vi.spyOn(app.engine.artifacts,'ensureReleaseRef').mockRejectedValueOnce(Error('fixture write failed'));
+  const artifacts=app.engine.artifacts;
+  const write=artifacts.ensureReleaseRef.bind(artifacts);
+  const writer=vi.spyOn(artifacts,'ensureReleaseRef').mockImplementationOnce(async(row,sha)=>{
+    await write(row,sha);
+    throw Error('fixture interrupted after writing');
+  });
   await decision(run.id,request,'approve');
   await runStatus(run.id,'paused');
-  vi.spyOn(app.engine.artifacts,'findReleaseRef').mockRejectedValueOnce(Error('fixture repository unreadable'));
+  const reader=vi.spyOn(artifacts,'findReleaseRef').mockRejectedValueOnce(Error('fixture repository unreadable'));
   const done=await api('runs/'+run.id+'/terminate','POST');
-  expect(done).toMatchObject({publicationPending:false,status:'done',outputs:[]});
+  expect(done).toMatchObject({publicationPending:false,status:'done',outputs:[],
+    releaseReconciliation:{ref:'refs/heads/knotu/result/'+shortRun(run.id),sha:request.candidate.sha,
+      error:'fixture repository unreadable'}});
   expect(done.release).toBeUndefined();
-  expect(done.records).toContainEqual(expect.objectContaining({title:'终止时放弃未完成的发布',
-    output:expect.stringContaining('fixture repository unreadable')}));
+
+  const reconciled=await api('runs/'+run.id);
+  expect(reconciled).toMatchObject({status:'done',release:{sha:request.candidate.sha}});
+  expect(reconciled.releaseReconciliation).toBeUndefined();
+  expect(writer).toHaveBeenCalledTimes(1);
+  expect(reader).toHaveBeenCalledTimes(2);
 },15000);

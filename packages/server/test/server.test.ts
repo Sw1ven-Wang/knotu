@@ -58,7 +58,7 @@ function direct(fixture: Graph) {
 }
 
 test('creates and reopens the versioned SQLite schema with all architecture tables', () => {
-  expect(app.store.db.prepare('PRAGMA user_version').get()?.user_version).toBe(41);
+  expect(app.store.db.prepare('PRAGMA user_version').get()?.user_version).toBe(42);
   expect(app.store.db.prepare('PRAGMA foreign_keys').get()?.foreign_keys).toBe(1);
   expect(app.store.db.prepare('PRAGMA journal_mode').get()?.journal_mode).toBe('wal');
   const tables = app.store.db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(row => row.name);
@@ -66,7 +66,7 @@ test('creates and reopens the versioned SQLite schema with all architecture tabl
     'events','submissions','delegations','mailbox','discussions','orchestration_log','planning_sessions','planning_turns','turn_prompts','turn_usage','usage_watermarks',
     'project_config_write_windows','session_config_decisions','project_config_confirmations']));
   const second = new Store(join(directory, 'knotu.sqlite'));
-  expect(second.db.prepare('PRAGMA user_version').get()?.user_version).toBe(41);
+  expect(second.db.prepare('PRAGMA user_version').get()?.user_version).toBe(42);
   second.db.close();
 });
 
@@ -93,7 +93,7 @@ test('upgrades a v15 store while preserving its saved graph', () => {
   previous.db.close();
   const upgraded = new Store(database);
   try {
-    expect(upgraded.db.prepare('PRAGMA user_version').get()?.user_version).toBe(41);
+    expect(upgraded.db.prepare('PRAGMA user_version').get()?.user_version).toBe(42);
     expect(upgraded.workflow(saved.id).version_id).toBe(saved.versionId);
     expect(upgraded.version(saved.versionId).nodes.find(node => node.id === 'old')).toMatchObject({ cli:'codex' });
     expect(upgraded.db.prepare('SELECT count(*) AS n FROM planning_turns').get()?.n).toBe(0);

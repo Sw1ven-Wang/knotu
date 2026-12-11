@@ -398,6 +398,7 @@ export class Engine {
   mergeRelease(id:string,mode:unknown){return this.artifactFlow.mergeRelease(id,mode);}
   conflict(id:string){return this.artifactFlow.conflict(id);}
   refreshConflict(id:string){return this.artifactFlow.refreshConflict(id);}
+  reconcileTerminatedPublication(id:string){return this.artifactFlow.recoverTerminatedPublication(id);}
   resolveConflict(id:string,nodeId:unknown){return this.artifactFlow.resolveConflict(id,nodeId);}
 
   private async reserve(row: RunRow, graph: Graph, state: RunState, token: Token) {
