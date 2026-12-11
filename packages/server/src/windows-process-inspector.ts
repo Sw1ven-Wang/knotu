@@ -1,52 +1,11 @@
 import { spawn, type ChildProcessByStdio } from 'node:child_process';
-import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import type { Readable, Writable } from 'node:stream';
 
-const queryLoop = String.raw`
-$ErrorActionPreference = 'Stop'
-while ($null -ne ($line = [Console]::ReadLine())) {
-  if ($line -notmatch '^(\d+) (\d+)(?: (gate|stop:\d+))?$') { continue }
-  $requestId = $Matches[1]
-  $processId = $Matches[2]
-  $operation = $Matches[3]
-  try {
-    try {
-      $process = [Diagnostics.Process]::GetProcessById([int]$processId)
-    } catch [ArgumentException] {
-      [Console]::WriteLine("$requestId -")
-      continue
-    }
-    try {
-      if ($operation) { $null = $process.Handle }
-      $ticks = $process.StartTime.ToUniversalTime().Ticks
-      # Persist the same microsecond precision as Win32_Process.CreationDate.
-      $birth = $ticks - ($ticks % 10)
-      if ($operation -eq 'gate') {
-        if (-not ('WindowsGateJob' -as [type])) {
-          Add-Type -Path '${fileURLToPath(new URL('../native/WindowsGateJob.cs',import.meta.url)).replaceAll("'","''")}'
-        }
-        [WindowsGateJob]::Attach($process)
-      } elseif ($operation -like 'stop:*') {
-        if ($operation.Substring(5) -ne [string]$birth) { throw 'Process identity changed' }
-        $process.Kill()
-        if (-not $process.WaitForExit(6000)) { throw 'Gate did not exit' }
-        $birth = '-'
-      }
-    } finally {
-      $process.Dispose()
-    }
-    [Console]::WriteLine("$requestId $birth")
-  } catch {
-    [Console]::WriteLine("$requestId !")
-  }
-}
-`;
 type Pipe = ChildProcessByStdio<Writable,Readable,null>;
 type Pending = { resolve: (birth:string)=>void; reject: (error:Error)=>void; timer: NodeJS.Timeout };
-const launch = () => spawn(join(process.env.SystemRoot ?? 'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe'),
-  ['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(queryLoop,'utf16le').toString('base64')],
+const launch = () => spawn(fileURLToPath(new URL('../dist/windows-process-inspector.exe',import.meta.url)),[],
   {windowsHide:true,stdio:['pipe','pipe','ignore']});
 
 export class WindowsProcessInspector {

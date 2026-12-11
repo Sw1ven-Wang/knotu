@@ -2,7 +2,7 @@
 
 ## 本地开发
 
-使用 Node.js 24 和 Git。在源码根目录执行：
+使用 Node.js 24 和 Git。Windows 构建通过系统 .NET Framework 4.x 的 csc.exe 编译进程查询辅助程序。在源码根目录执行：
 
 ```sh
 npm ci

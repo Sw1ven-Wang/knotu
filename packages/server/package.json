@@ -6,7 +6,7 @@
   "type": "module",
   "exports": "./dist/index.js",
   "scripts": {
-    "build": "tsc -p tsconfig.build.json && node build-web-manifest.mjs",
+    "build": "tsc -p tsconfig.build.json && node build-windows-inspector.mjs && node build-web-manifest.mjs",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

@@ -1,6 +1,7 @@
 using System;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 
@@ -8,6 +9,46 @@ using Microsoft.Win32.SafeHandles;
 // it (including on a crash) terminates every process launched inside the job.
 public static class WindowsGateJob
 {
+    // An ASCII, line-delimited protocol shared with WindowsProcessInspector.
+    public static void Main()
+    {
+        string line;
+        while ((line = Console.ReadLine()) != null) {
+            var fields = line.Split(' ');
+            int pid;
+            long request;
+            if (fields.Length < 2 || fields.Length > 3 ||
+                !long.TryParse(fields[0], out request) || !int.TryParse(fields[1], out pid) || pid <= 0)
+                continue;
+            string result;
+            try { result = Query(pid, fields.Length == 3 ? fields[2] : ""); }
+            catch (Exception) { result = "!"; }
+            Console.WriteLine(fields[0] + " " + result);
+        }
+    }
+
+    static string Query(int pid, string operation)
+    {
+        Process process;
+        try { process = Process.GetProcessById(pid); }
+        catch (ArgumentException) { return "-"; }
+        using (process) {
+            // Pin the native handle for operations that may signal this process.
+            if (operation.Length > 0 && process.Handle == IntPtr.Zero) return "!";
+            long ticks = process.StartTime.ToUniversalTime().Ticks;
+            // Existing Win32_Process records have microsecond precision.
+            string birth = (ticks - ticks % 10).ToString(CultureInfo.InvariantCulture);
+            if (operation == "") return birth;
+            if (operation == "gate") {
+                Attach(process);
+                return birth;
+            }
+            if (operation != "stop:" + birth) return "!";
+            process.Kill();
+            return process.WaitForExit(6000) ? "-" : "!";
+        }
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     struct BasicLimits {
         public long ProcessTime, JobTime;
@@ -35,7 +76,7 @@ public static class WindowsGateJob
     static extern bool DuplicateHandle(IntPtr source, SafeFileHandle handle, IntPtr target,
         out IntPtr copy, uint access, bool inherit, uint options);
 
-    public static void Attach(Process gate)
+    static void Attach(Process gate)
     {
         using (var job = CreateJobObject(IntPtr.Zero, null))
         using (var self = Process.GetCurrentProcess()) {

@@ -69,7 +69,12 @@ export async function stopRecordedProcess(identity: ProcessIdentity, rootExited 
       const birth = await windowsBirth(identity.pid);
       if (!birth || birth !== identity.birth) return false; // The UI requests operator confirmation when the root cannot be identified.
       await exec(windowsExe('taskkill.exe'), ['/PID', String(identity.pid), '/T', '/F'], { windowsHide: true, timeout: 6000 });
-      return await windowsBirth(identity.pid) !== identity.birth;
+      // taskkill can return before Windows retires the process object.
+      for(let attempt=0;attempt<40;attempt++){
+        if(await windowsBirth(identity.pid)!==identity.birth)return true;
+        await wait(50);
+      }
+      return false;
     }
     return rootExited;
   } catch { return false; }
