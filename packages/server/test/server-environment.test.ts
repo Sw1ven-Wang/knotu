@@ -420,3 +420,12 @@ test('rejects a missing installed CLI when starting without checked preflight',a
   expect(result.error).toContain('找不到所选 CLI');
   expect(app.store.listRuns(flow.id)).toHaveLength(0);
 });
+
+test('distinguishes untested versions under the same major from a major version change',async()=>{
+  for(const [version,label] of [['0.173.0','同主版本未测，通常可用'],['1.0.0','跨主版本未测']] as const){
+    vi.stubEnv('FAKE_PROBE_VERSION',version);
+    const report=await api('environment?refresh=1');
+    const result=report.checks.find((item:{id:string})=>item.id==='codex.version');
+    expect(result).toMatchObject({status:'warn',summary:expect.stringContaining(label)});
+  }
+});

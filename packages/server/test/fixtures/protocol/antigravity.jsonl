@@ -1,0 +1,5 @@
+{"event": "init", "conversation_id": "fixture-antigravity"}
+{"event": "step_update", "step_update": {"step_index": 1, "step_type": "agent_response", "text_delta": "协议"}}
+{"event": "step_update", "step_update": {"step_index": 1, "step_type": "agent_response", "text_delta": "回放"}}
+{"event": "step_update", "step_update": {"step_index": 1, "step_type": "agent_response", "state": "DONE", "usage": {"input_tokens": 10571, "output_tokens": 41, "thinking_tokens": 35, "cache_read_tokens": 0, "total_tokens": 10612}}}
+{"event": "result", "result": {"status": "SUCCESS", "num_turns": 1, "usage": {"input_tokens": 10571, "output_tokens": 41, "thinking_tokens": 35, "cache_read_tokens": 0, "total_tokens": 10612}, "response": "协议回放"}}

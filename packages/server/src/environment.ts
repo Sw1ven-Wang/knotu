@@ -202,7 +202,11 @@ export class Environment {
         const version=(result.stdout+'\n'+result.stderr).match(/\b\d+\.\d+\.\d+\b/)?.[0];
         const detail=invocation([name,'--version'],result)+'\n'+safeEvidence(result,secrets);
         if(result.code!==0||!version)return warn('无法识别 '+name+' 的版本。',{text:'在终端检查版本命令。',command:name+' --version'},detail);
-        return version===verifiedVersions[cli]?ok(version+' · 已验证版本',detail):warn(version+' · 未验证。Weave 未在此版本实测，通常可用，可运行深度检测确认。',undefined,detail+'\nWeave 已验证 '+verifiedVersions[cli]+'。');
+        const verified=verifiedVersions[cli];
+        if(version===verified)return ok(version+' · 已验证版本',detail);
+        const sameMajor=version.split('.')[0]===verified.split('.')[0];
+        return warn(version+(sameMajor?' · 同主版本未测，通常可用。':' · 跨主版本未测。')+
+          '可运行深度检测确认。',undefined,detail+'\nWeave 已验证 '+verified+'。');
       });
       add('login','登录',async signal=>{
         if(!argv)return skip('安装后可检查登录。');
