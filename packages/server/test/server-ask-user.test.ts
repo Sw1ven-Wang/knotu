@@ -166,6 +166,19 @@ test('records a paused answer and exposes pending counts across the workflow and
   expect(app.engine.sessions.get(item.sessionId).cli_session_id).toBe(native);
 },12000);
 
+test('continues and answers a clean paused question in the original native session',async()=>{
+  const run=await launch(linear('继续并回答',asker()));
+  const item=await question(run.id);
+  await waiting(run.id,item.dispatchId);
+  const native=app.engine.sessions.get(item.sessionId).cli_session_id;
+  await api('runs/'+run.id+'/pause','POST');
+  await api('runs/'+run.id+'/interactions/'+item.id,'POST',{
+    expectedRevision:item.revision,answer:'只看测试',resume:true,
+  });
+  expect(await runStatus(run.id,'done')).toMatchObject({outputs:['只看测试']});
+  expect(app.engine.sessions.get(item.sessionId).cli_session_id).toBe(native);
+},12000);
+
 test('an answer received before a crash is replayed only once the operator retries the interrupted handoff',async()=>{
   const barrier=join(fixtureRoot,'ask-crash');
   const run=await launch(linear('回答后中断',asker('codex','[ask-user=mcp] [ask-hold='+barrier+']')));

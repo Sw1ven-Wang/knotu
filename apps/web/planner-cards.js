@@ -224,15 +224,21 @@ function approvalCards(run){
   const commentLabel=document.createElement('label');commentLabel.append('审批意见（可选）',comment);card.append(commentLabel);
   comment.oninput=()=>{draft.comment=comment.value};
   const error=document.createElement('p');error.setAttribute('role','status');error.textContent=draft.error;card.append(error);
-  const reject=planButton('驳回',()=>submit('reject')),approve=planButton('批准',()=>submit('approve'),true);
-  const sync=()=>{comment.disabled=reject.disabled=approve.disabled=run.status!=='running'||draft.pending};
-  if(run.status==='paused')error.textContent='继续运行后可提交审批决定。';
+  const paused=run.status==='paused';
+  const blocked=paused&&(run.interactionResumeBlocked??(run.interactionResumeBlocked===null?'':'继续运行后可提交审批决定。'));
+  const reject=planButton(paused?'继续并退回':'驳回',()=>submit('reject'));
+  const approve=planButton(paused?'继续并批准':'批准',()=>submit('approve'),true);
+  const sync=()=>{
+   comment.disabled=reject.disabled=approve.disabled=draft.pending||(paused?Boolean(blocked):run.status!=='running');
+   error.textContent=draft.error||blocked||'';
+  };
   sync();planActions(card,reject,approve);
   async function submit(decision){
-   if(run.status!=='running'||draft.pending)return;
+   if(approve.disabled)return;
    draft.pending=true;draft.error='';error.textContent='';sync();
    try{
-    await cliApi('runs/'+run.id+'/interactions/'+request.id,'POST',{expectedRevision:request.revision,decision,comment:draft.comment});
+    await cliApi('runs/'+run.id+'/interactions/'+request.id,'POST',{expectedRevision:request.revision,decision,comment:draft.comment,
+     ...(paused?{resume:true}:{})});
    }catch(failure){draft.error=failure.message}
    finally{
     draft.pending=false;error.textContent=draft.error;sync();
@@ -290,24 +296,30 @@ function questionCards(run,sessionId){
    options.append(button);
   }
   const error=document.createElement('p');error.setAttribute('role','status');
-  const send=planButton(run.status==='paused'?'保存回答':'发送回答',submit,true);
+  const paused=run.status==='paused';
+  const blocked=paused&&run.interactionResumeBlocked!==null;
+  const send=planButton(paused?'保存回答':'发送回答',()=>submit(false),!paused);
+  const resume=paused?planButton('继续并回答',()=>submit(true),true):null;
   const sync=()=>{
    input.disabled=locked||draft.pending;
    for(const button of options.children){
     button.disabled=input.disabled;button.setAttribute('aria-pressed',String(button.textContent===draft.text));
    }
    send.disabled=input.disabled||!draft.text.trim();
-   error.textContent=draft.error||(locked?'继续运行后可回答。':run.status==='paused'?'保存后，继续运行时才发送给 Agent。':'');
+   if(resume)resume.disabled=send.disabled||blocked;
+   error.textContent=draft.error||(locked?'继续运行后可回答。':paused?
+    [run.interactionResumeBlocked,'保存后，继续运行时才发送给 Agent。'].filter(Boolean).join(' '):'');
   };
   function updateAnswer(){draft.text=input.value;sync()}
   input.oninput=updateAnswer;
   if(options.children.length)card.append(options);
-  card.append(label,error);planActions(card,send);sync();
-  async function submit(){
-   if(send.disabled)return;
+  card.append(label,error);planActions(card,send,...(resume?[resume]:[]));sync();
+  async function submit(continueRun){
+   if((continueRun?resume:send).disabled)return;
    draft.pending=true;draft.error='';sync();
    try{
-    await cliApi('runs/'+run.id+'/interactions/'+request.id,'POST',{expectedRevision:request.revision,answer:draft.text});
+    await cliApi('runs/'+run.id+'/interactions/'+request.id,'POST',{expectedRevision:request.revision,answer:draft.text,
+     ...(continueRun?{resume:true}:{})});
    }catch(failure){draft.error=failure.message}
    finally{
     draft.pending=false;sync();

@@ -163,14 +163,14 @@ export class HumanRequests {
   }
 
   decide(runId:string,id:string,input:Record<string,unknown>,graphFor:(row:RunRow)=>Graph,
-    apply:(graph:Graph,transition:Transition)=>void) {
+    apply:(graph:Graph,transition:Transition)=>void,resume:(row:RunRow)=>void) {
     return this.store.transaction(()=>{
       const request=this.request(runId,id);
-      const {expectedRevision,decision,comment='',answer:text}=input;
+      const {expectedRevision,decision,comment='',answer:text,resume:resumeRun}=input;
       const approval=request.kind==='approval';
-      const keys=approval?['expectedRevision','decision','comment']:['expectedRevision','answer'];
+      const keys=approval?['expectedRevision','decision','comment','resume']:['expectedRevision','answer','resume'];
       if(typeof expectedRevision!=='number'||!Number.isSafeInteger(expectedRevision)||expectedRevision<0||
-        Object.keys(input).some(key=>!keys.includes(key)))
+        resumeRun!==undefined&&typeof resumeRun!=='boolean'||Object.keys(input).some(key=>!keys.includes(key)))
         throw new HttpError(400,'请提供有效的请求版本和答复。');
       const secrets=this.store.observationSecrets();
       let answer:string,cleanComment='';
@@ -185,15 +185,22 @@ export class HumanRequests {
         answer=JSON.stringify({answer:redactObservability(text,secrets)} satisfies Answer);
       }
       if(request.status==='resolved'&&request.revision===expectedRevision+1&&request.answer_json===answer)return visible(request,secrets);
-      const row=this.store.run(runId),state=this.store.state(row);
+      if(request.status!=='open'||request.revision!==expectedRevision)
+        throw new HttpError(409,'此请求已经处理、暂停或失效，请刷新运行。');
+      let row=this.store.run(runId);
+      if(resumeRun){
+        resume(row);
+        row=this.store.run(runId);
+      }
+      const state=this.store.state(row);
       const token=state.queue.find(item=>item.uid===request.token_uid&&item.id===request.node_key);
       const dispatch=request.dispatch_id&&this.store.dispatch(request.dispatch_id);
       const cleanHandoff=Boolean(request.handed_off_at&&dispatch&&dispatch.status==='waiting'&&
         dispatch.wait_reason==='human'&&dispatch.process_clean===1&&!dispatch.cleanup_error);
       const pausedAnswer=!approval&&row.status==='paused'&&cleanHandoff;
-      if(row.status!=='running'&&!pausedAnswer||request.status!=='open'||request.revision!==expectedRevision||
+      if(row.status!=='running'&&!pausedAnswer||
         row.workflow_version_id!==request.workflow_version_id||!token||!state.running.includes(token.uid)||digest(token)!==request.token_digest||
-        !approval&&(!dispatch||!(dispatch.status==='running'&&!request.handed_off_at||
+        !approval&&(!dispatch||resumeRun&&!cleanHandoff||!(dispatch.status==='running'&&!request.handed_off_at||
           cleanHandoff)))
         throw new HttpError(409,'此请求已经处理、暂停或失效，请刷新运行。');
       if(!approval){

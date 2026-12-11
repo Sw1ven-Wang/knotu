@@ -150,13 +150,14 @@ test('approval cards restore from run state, render untrusted strings as text an
     if(request.method==='POST')return Response.json({error:'审批已失效'},{status:409});
     if(request.path==='/api/runs/run-a')return cancelled;
   }});
-  web.socket.receive({type:'run',run:{...run,status:'paused'}});
+  web.socket.receive({type:'run',run:{...run,status:'paused',interactionResumeBlocked:'正在等待额度'}});
   let card=web.select('.approvalCard');
   expect(card.textContent).toContain('等待人工审批');
   expect(card.textContent).toContain(sha);
   expect(card.textContent).toContain(untrusted);
   expect(card.querySelector('img')).toBeNull();
-  expect(button(card,'批准').disabled).toBe(true);
+  expect(button(card,'继续并批准').disabled).toBe(true);
+  expect(card.textContent).toContain('正在等待额度');
   button(card,'查看候选 diff').click();
   await vi.waitFor(()=>expect(web.select('.approvalDiff').textContent).toBe(untrusted));
   expect(web.select('.approvalDiff').querySelector('img')).toBeNull();
@@ -171,6 +172,23 @@ test('approval cards restore from run state, render untrusted strings as text an
   expect(web.requests).toContainEqual({path:'/api/runs/run-a/interactions/approval',method:'POST',
     body:{expectedRevision:2,decision:'reject',comment:'请核对'}});
   expect(button(web.select('.approvalCard'),'批准')).toBeUndefined();
+});
+
+test('sends each allowed paused interaction as a single resume-and-decide request',async()=>{
+  const approval={id:'p',kind:'approval',status:'open',revision:3,snapshot:{title:'审批',summary:'{}',round:1}};
+  const question={id:'q',kind:'question',status:'open',revision:1,answerable:true,snapshot:{title:'问题',question:'范围？',options:['全项目']}};
+  const run={...webRun('run-a','a'),status:'paused',interactionResumeBlocked:null,revision:7,interactions:[approval,question]};
+  const web=await loadWeb({handle:request=>request.path.endsWith('/run-a')?run:request.method==='POST'?{}:undefined});
+  web.socket.receive({type:'run',run});
+  button(web.select('[data-human-request="p"]'),'继续并退回').click();
+  await vi.waitFor(()=>expect(web.requests).toContainEqual({path:'/api/runs/run-a/interactions/p',method:'POST',
+    body:{expectedRevision:3,decision:'reject',comment:'',resume:true}}));
+  button(web.select('.questionCard'),'全项目').click();
+  expect(button(web.select('.questionCard'),'保存回答').disabled).toBe(false);
+  button(web.select('.questionCard'),'继续并回答').click();
+  await vi.waitFor(()=>expect(web.requests).toContainEqual({path:'/api/runs/run-a/interactions/q',method:'POST',
+    body:{expectedRevision:1,answer:'全项目',resume:true}}));
+  expect(web.requests.some(request=>request.path.endsWith('/continue'))).toBe(false);
 });
 
 test('the human approval template includes a valid gated release and the rejection feedback loop',async()=>{

@@ -387,8 +387,13 @@ export class Engine {
   }
 
   decideInteraction(runId:string,id:string,input:Record<string,unknown>){
+    let resumed=false;
     const interaction=this.humanRequests.decide(runId,id,input,row=>this.runGraph(row),
-      (graph,transition)=>this.completion.apply(runId,graph,transition));
+      (graph,transition)=>this.completion.apply(runId,graph,transition),row=>{
+        this.lifecycle.resumeForInteraction(row);
+        resumed=true;
+      });
+    if(resumed)this.quota.disarm(runId);
     this.completion.cancelInactive(runId);
     this.changed(runId);
     this.schedule();

@@ -12,7 +12,7 @@ export type RunSummaryDelta={type:'runSummary';epoch:string;revision:number;run:
 
 export class RunView {
   constructor(private readonly ctx: Pick<EngineRuntime,
-    | 'artifactFlow' | 'artifacts' | 'meetings' | 'quota' | 'recovery' | 'runGraph' | 'runner'
+    | 'artifactFlow' | 'artifacts' | 'lifecycle' | 'meetings' | 'quota' | 'recovery' | 'runGraph' | 'runner'
     | 'pool' | 'humanRequests' | 'staticIsolation' | 'store' | 'supervisors' | 'usage' | 'waitingShared'
   >) {}
 
@@ -99,6 +99,7 @@ export class RunView {
       ...openRequests.map(request=>[request.nodeId,request.kind==='approval'?'approval':'human']),
     ]);
     return { id, terminatedAt:row.terminated_at??null, reworkExhausted:this.reworkExhausted(row), reviewRejected:row.status==='done'&&Boolean(row.reason?.startsWith('返工已达到上限')), workflowId: row.workflow_id, versionId: row.workflow_version_id, versionNumber:this.ctx.store.versionNumber(row.workflow_id,row.workflow_version_id), status: row.status,
+      ...(row.status==='paused'&&openRequests.length?{interactionResumeBlocked:this.ctx.lifecycle.interactionResumeBlock(row)}:{}),
       publicationPending:Boolean(this.ctx.artifactFlow.publicationIntent(id)),
       releaseReconciliation:this.ctx.artifactFlow.terminationReconciliation(id),
       autoResumeAt:row.status==='paused'?this.ctx.quota.view(id):null, manualReplay:row.status==='paused'&&Boolean(row.manual_replay), quotaPaused:row.status==='paused'&&!row.manual_replay&&classifyFailure(row.reason??'')==='quota_exhausted',

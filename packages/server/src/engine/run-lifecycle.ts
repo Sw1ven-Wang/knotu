@@ -6,7 +6,8 @@ import { HttpError } from '../store.js';
 import { teamReleaseIssues } from '../team-release.js';
 import { configLaunchReview, confirmConfigChanges } from '../config-review.js';
 import { configSnapshotIssue } from '../project-config.js';
-import { manualReplayNotice, manualReplayRequired } from '../turn-failure.js';
+import { classifyFailure, manualReplayNotice, manualReplayRequired } from '../turn-failure.js';
+import type { RunRow } from '../store.js';
 import type { TerminationPublication } from './artifact-coordinator.js';
 import type { EngineRuntime } from './runtime.js';
 
@@ -235,44 +236,74 @@ export class RunLifecycle {
     if(this.ctx.artifactFlow.publicationIntent(id))throw new HttpError(409,'有待对账的 Git 发布，请重新继续。');
     if(conflict?.agent)throw new HttpError(409,'解决冲突的 Agent 尚在运行。');
     if(conflict?.files.length)throw new HttpError(409,'请先解决并暂存所有冲突文件。');
-    this.ctx.store.transaction(() => {
-      const row = this.ctx.store.run(id);
-      this.ctx.maintenance.assertWorkflowAvailable(row.workflow_id);
-      if (row.status !== 'paused') throw new HttpError(409, '只有暂停的运行可以继续。');
-      if(scheduledAt!==undefined&&row.manual_replay)throw new HttpError(409,manualReplayNotice);
-      if(this.ctx.runView.reworkExhausted(row))throw new HttpError(409,'返工已达到上限。可以结束运行并保留候选提交。');
-      const graph=this.ctx.runGraph(row);
-      if(limit!==undefined)graph.limit=limit;
-      const issues=validateGraph(graph);
-      if(issues.length)throw new HttpError(422,issues.map(issue=>issue.message).join('\n'));
-      const releaseIssues=teamReleaseIssues(graph,Boolean(row.base_sha));
-      if(releaseIssues.length)throw new HttpError(422,releaseIssues.map(issue=>issue.summary).join('\n'));
-      for(const node of graph.nodes)if(node.type==='agent')this.ctx.assertPermission(preflightAgent(graph,node));
-      const allDispatches = this.ctx.store.dispatches(id);
-      const blocked = allDispatches.find(dispatch => dispatch.cleanup_error && (!retryId || dispatch.id === retryId));
-      if (blocked) throw new HttpError(409, blocked.cleanup_error!);
-      const interrupted = allDispatches.filter(dispatch => dispatch.status === 'interrupted' && (dispatch.turn_kind === 'workflow'||dispatch.turn_kind==='pool_item'||dispatch.turn_kind==='discussion'&&!dispatch.team_id||Boolean(this.ctx.store.staticInterruptedDelegate(dispatch.id))));
-      if (retryId) {
-        if (this.ctx.active.has(retryId)||!interrupted.some(dispatch => dispatch.id === retryId&&dispatch.process_clean===1)) throw new HttpError(409, '此派发不可重试。');
-        if(!this.ctx.pool.retry(retryId)&&!this.ctx.humanRequests.retryQuestion(retryId)&&!this.ctx.store.resumeStaticDelegate(retryId,true))
-          this.ctx.store.db.prepare("UPDATE dispatches SET status='retrying' WHERE id=?").run(retryId);
-      } else if (interrupted.length) throw new HttpError(409, '请显式重试被中断的派发。');
-      this.ctx.store.db.prepare("DELETE FROM discussions WHERE run_id=? AND status='abstained'").run(id);
-      if(teamBudget!==undefined)this.ctx.supervisors.extendBudget(id,teamBudget);
-      if (limit !== undefined) this.ctx.store.db.prepare('UPDATE runs SET budget_json=? WHERE id=?').run(JSON.stringify({ limit }), id);
-      if(this.ctx.closed)throw new HttpError(409,'Knotu 正在关闭。');
-      this.ctx.quota.consume(id,scheduledAt);
-      this.ctx.store.db.prepare("UPDATE runs SET manual_replay=0 WHERE id=?").run(id);
-      this.ctx.pool.resumeQuota(id);
-      const state=this.ctx.store.restoreHumanWait(id,this.ctx.store.restorePoolWait(id,resume(this.ctx.store.state(row))));
-      const waiting=new Set(allDispatches.filter(dispatch=>dispatch.turn_kind==='workflow'&&dispatch.status==='waiting'&&
-        (dispatch.wait_reason==='delegation'||dispatch.wait_reason==='meeting'||dispatch.wait_reason==='ask'||dispatch.wait_reason==='submission')).map(dispatch=>dispatch.token_id));
-      for(const token of state.queue)if(waiting.has(token.uid)&&!state.running.includes(token.uid))state.running.push(token.uid);
-      this.ctx.store.writeRun(id,state,'running');
-    });
+    this.ctx.store.transaction(() => this.restorePausedRun(this.ctx.store.run(id),retryId,limit,teamBudget,scheduledAt));
     this.ctx.quota.disarm(id);
     this.ctx.changed(id);
     this.ctx.schedule();
     return this.ctx.runView.view(id);
+  }
+
+  interactionResumeBlock(row:RunRow): string|null {
+    if(this.ctx.closed)return 'Knotu 正在关闭。';
+    if(row.status!=='paused')return '只有暂停的运行可以合并继续与答复。';
+    if(classifyFailure(row.reason??'')==='quota_exhausted'||this.ctx.quota.view(row.id)!==null)
+      return '正在等待额度或定时继续，请先处理运行暂停原因。';
+    const blocked=this.ctx.recovery.blockedProcesses(row.workflow_id)[0];
+    if(blocked)return blocked.reason;
+    if(row.manual_replay)return manualReplayNotice;
+    if(this.ctx.controlWork.has(row.id)||this.ctx.artifactFlow.publicationIntent(row.id)||this.ctx.artifactFlow.conflict(row.id))
+      return '请先在运行面板处理 Git 操作。';
+    const dispatches=this.ctx.store.dispatches(row.id);
+    if(dispatches.some(dispatch=>this.ctx.active.has(dispatch.id)||dispatch.process_clean!==1))
+      return '请等待确认派发进程已退出。';
+    if(dispatches.some(dispatch=>dispatch.status==='interrupted'||dispatch.status==='retrying'))
+      return '请显式重试被中断的派发。';
+    if(this.ctx.runView.reworkExhausted(row))return '返工已达到上限。';
+    if(row.reason!=='运行已暂停'&&row.reason!=='Knotu 已重启，请确认后重试。')
+      return '请先在运行面板处理暂停原因。';
+    return null;
+  }
+
+  resumeForInteraction(row:RunRow) {
+    const blocked=this.interactionResumeBlock(row);
+    if(blocked)throw new HttpError(409,blocked);
+    this.restorePausedRun(row);
+    this.ctx.store.log(row.id,[{title:'本机操作员继续运行并答复',output:'已恢复暂停的运行。'}]);
+  }
+
+  private restorePausedRun(row:RunRow,retryId?:string,limit?:number,teamBudget?:unknown,scheduledAt?:number) {
+    const {id}=row;
+    this.ctx.maintenance.assertWorkflowAvailable(row.workflow_id);
+    if (row.status !== 'paused') throw new HttpError(409, '只有暂停的运行可以继续。');
+    if(scheduledAt!==undefined&&row.manual_replay)throw new HttpError(409,manualReplayNotice);
+    if(this.ctx.runView.reworkExhausted(row))throw new HttpError(409,'返工已达到上限。可以结束运行并保留候选提交。');
+    const graph=this.ctx.runGraph(row);
+    if(limit!==undefined)graph.limit=limit;
+    const issues=validateGraph(graph);
+    if(issues.length)throw new HttpError(422,issues.map(issue=>issue.message).join('\n'));
+    const releaseIssues=teamReleaseIssues(graph,Boolean(row.base_sha));
+    if(releaseIssues.length)throw new HttpError(422,releaseIssues.map(issue=>issue.summary).join('\n'));
+    for(const node of graph.nodes)if(node.type==='agent')this.ctx.assertPermission(preflightAgent(graph,node));
+    const allDispatches = this.ctx.store.dispatches(id);
+    const blocked = allDispatches.find(dispatch => dispatch.cleanup_error && (!retryId || dispatch.id === retryId));
+    if (blocked) throw new HttpError(409, blocked.cleanup_error!);
+    const interrupted = allDispatches.filter(dispatch => dispatch.status === 'interrupted' && (dispatch.turn_kind === 'workflow'||dispatch.turn_kind==='pool_item'||dispatch.turn_kind==='discussion'&&!dispatch.team_id||Boolean(this.ctx.store.staticInterruptedDelegate(dispatch.id))));
+    if (retryId) {
+      if (this.ctx.active.has(retryId)||!interrupted.some(dispatch => dispatch.id === retryId&&dispatch.process_clean===1)) throw new HttpError(409, '此派发不可重试。');
+      if(!this.ctx.pool.retry(retryId)&&!this.ctx.humanRequests.retryQuestion(retryId)&&!this.ctx.store.resumeStaticDelegate(retryId,true))
+        this.ctx.store.db.prepare("UPDATE dispatches SET status='retrying' WHERE id=?").run(retryId);
+    } else if (interrupted.length) throw new HttpError(409, '请显式重试被中断的派发。');
+    this.ctx.store.db.prepare("DELETE FROM discussions WHERE run_id=? AND status='abstained'").run(id);
+    if(teamBudget!==undefined)this.ctx.supervisors.extendBudget(id,teamBudget);
+    if (limit !== undefined) this.ctx.store.db.prepare('UPDATE runs SET budget_json=? WHERE id=?').run(JSON.stringify({ limit }), id);
+    if(this.ctx.closed)throw new HttpError(409,'Knotu 正在关闭。');
+    this.ctx.quota.consume(id,scheduledAt);
+    this.ctx.store.db.prepare("UPDATE runs SET manual_replay=0 WHERE id=?").run(id);
+    this.ctx.pool.resumeQuota(id);
+    const state=this.ctx.store.restoreHumanWait(id,this.ctx.store.restorePoolWait(id,resume(this.ctx.store.state(row))));
+    const waiting=new Set(allDispatches.filter(dispatch=>dispatch.turn_kind==='workflow'&&dispatch.status==='waiting'&&
+      (dispatch.wait_reason==='delegation'||dispatch.wait_reason==='meeting'||dispatch.wait_reason==='ask'||dispatch.wait_reason==='submission')).map(dispatch=>dispatch.token_id));
+    for(const token of state.queue)if(waiting.has(token.uid)&&!state.running.includes(token.uid))state.running.push(token.uid);
+    this.ctx.store.writeRun(id,state,'running');
   }
 }

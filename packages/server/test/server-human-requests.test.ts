@@ -105,6 +105,12 @@ test('quota continuation reopens scheduling without deciding the frozen approval
   expect(paused.quotaPaused).toBe(true);
   expect(request.status).toBe('open');
   await decision(run.id,request,'approve','',409);
+  expect(paused.interactionResumeBlocked).toContain('额度');
+  expect(await api('runs/'+run.id+'/interactions/'+request.id,'POST',{
+    expectedRevision:request.revision,decision:'approve',resume:true,
+  },409)).toMatchObject({error:expect.stringContaining('额度')});
+  expect(app.store.db.prepare('SELECT status,revision FROM human_requests WHERE id=?').get(request.id))
+    .toMatchObject({status:'open',revision:request.revision});
   const resumed=await runStatus(run.id,'running');
   expect(resumed.interactions).toEqual([request]);
   await vi.waitFor(()=>expect(app.store.dispatches(run.id).at(-1)?.status).toBe('done'),{timeout:7000});
@@ -155,6 +161,37 @@ function publication(mode:'both'|'no-static'|'other-candidate'|'reject-to-end'|'
   }
   return graph('双门禁',nodes,edges);
 }
+
+test('resumes a restarted approval and publishes once for concurrent identical decisions',async()=>{
+  await initArtifactRepo();
+  const run=await launch(publication('both'));
+  const request=await open(run.id);
+  await app.close({crash:true});
+  replaceApp(await startServer({workspace:directory,database:join(directory,'knotu.sqlite'),port:0}));
+  expect(await runStatus(run.id,'paused')).toMatchObject({interactionResumeBlocked:null,interactions:[request]});
+  const url='runs/'+run.id+'/interactions/'+request.id;
+  const body={expectedRevision:request.revision,decision:'approve',comment:'确认候选',resume:true};
+  const [first,replay]=await Promise.all([api(url,'POST',body),api(url,'POST',body)]);
+  expect(first).toEqual(replay);
+  expect(first).toMatchObject({actor:'local-operator',revision:request.revision+1,status:'resolved'});
+  expect(await runStatus(run.id,'done')).toMatchObject({release:{sha:request.candidate.sha}});
+  const logs=app.store.logs(run.id,true);
+  expect(logs.filter(record=>record.title==='人工批准')).toHaveLength(1);
+  expect(logs.filter(record=>record.title==='本机操作员继续运行并答复')).toHaveLength(1);
+},12000);
+
+test('rolls back the resume when the decision no longer matches the reserved token',async()=>{
+  const run=await launch(ordinary());
+  const request=await open(run.id);
+  const paused=await api('runs/'+run.id+'/pause','POST');
+  app.store.db.prepare("UPDATE human_requests SET token_digest='stale' WHERE id=?").run(request.id);
+  await api('runs/'+run.id+'/interactions/'+request.id,'POST',{
+    expectedRevision:request.revision,decision:'reject',resume:true,
+  },409);
+  expect(await api('runs/'+run.id)).toMatchObject({status:'paused',revision:paused.revision,
+    interactions:[{status:'open',revision:request.revision}]});
+  expect(app.store.logs(run.id,true).some(record=>record.title==='本机操作员继续运行并答复')).toBe(false);
+});
 
 test.each(['no-static','other-candidate','reject-to-end'] as const)('rejects an unsafe publication graph before a model call when %s',async mode=>{
   await initArtifactRepo();
