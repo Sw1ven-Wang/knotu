@@ -49,7 +49,7 @@ test('serializes a persistent session across overlapping runs and isolates takeo
   expect((await api('runs/'+second.id)).revision).toBe(before.revision);
 });
 
-test.each(['fail','fresh'] as const)('handles missing CLI sessions with the %s policy', async resumeFailure => {
+test.each(['fail','fresh'] as const)('preserves the original ID for missing sessions with the %s policy', async resumeFailure => {
   await connect();
   const fixture=linear('续接失败',agent('a','claude',{sessionPolicy:'persistent',resumeFailure}));
   const {id}=await api('workflows','POST',{graph:fixture},201);
@@ -58,12 +58,12 @@ test.each(['fail','fresh'] as const)('handles missing CLI sessions with the %s p
   const [session]=await api('workflows/'+id+'/sessions/a');
   await rm(join(fixtureRoot,'.fake-sessions',session.cli_session_id));
   const second=await api('workflows/'+id+'/runs','POST',undefined,201);
-  await event(update=>update.type==='run'&&update.run.id===second.id&&update.run.status===(resumeFailure==='fail'?'paused':'done'));
+  await event(update=>update.type==='run'&&update.run.id===second.id&&update.run.status==='paused');
   const [dispatch]=await api('runs/'+second.id+'/dispatches');
   const records=await api('dispatches/'+dispatch.id+'/events');
   expect(records.some(({event}:{event:{kind:string;text?:string}})=>event.kind==='error'&&event.text?.includes('Session not found'))).toBe(true);
   const [updated]=await api('workflows/'+id+'/sessions/a');
-  if(resumeFailure==='fresh')expect(updated.cli_session_id).not.toBe(session.cli_session_id);
+  expect(updated.cli_session_id).toBe(session.cli_session_id);
 });
 
 test.each([['codex','openai'],['claude','anthropic']] as const)('injects %s credentials only into the scrubbed child environment', async (cli,kind) => {
@@ -231,3 +231,46 @@ test('truncates an oversized stdout line and still accepts the next protocol res
     kind:'stdout',text:'单条 CLI 输出过长，已截断。',
   })})]));
 },12000);
+
+test('resumes the original Codex session after project config changes and audits takeover choices',async()=>{
+  const run=await launch(linear('续接项目配置',agent('a','codex',{permission:'read-only',sessionPolicy:'run'})));
+  await runStatus(run.id,'done');
+  const dispatch=app.store.dispatches(run.id).find(item=>item.node_key==='a')!;
+  const session=app.engine.sessions.get(dispatch.session_id!);
+  await writeFile(join(directory,'AGENTS.md'),'changed project instruction');
+  const path='sessions/'+session.id;
+  const takeover=await api(path+'/takeover','POST',{prompt:'follow-up [assert-untrusted-config]'},202);
+  await vi.waitFor(()=>expect(app.store.dispatch(takeover.id)?.status).toBe('done'),{timeout:7000});
+  const events=await api('dispatches/'+takeover.id+'/events');
+  expect(events).toContainEqual(expect.objectContaining({event:expect.objectContaining({kind:'session',cliSessionId:session.cli_session_id})}));
+  const review=await api(path+'/trust-project-config');
+  await api(path+'/trust-project-config','POST',{mode:'trust',revision:review.revision});
+  expect(app.store.db.prepare('SELECT * FROM session_config_decisions WHERE session_id=?').get(session.id))
+    .toMatchObject({mode:'trusted',revision:review.revision,cwd:directory});
+  expect(app.engine.sessions.get(session.id).cli_session_id).toBe(session.cli_session_id);
+},14000);
+
+test.each(['run','persistent'] as const)('retains context on the next %s activation after an intervening config change',async sessionPolicy=>{
+  const gate=join(fixtureRoot,'next-activation');
+  const run=await launch(linear('继续逐项交付',agent('a','codex',{
+    permission:'read-only',sessionPolicy,delivery:'stream',prompt:'[after-tools='+gate+']',
+  })));
+  const first=await vi.waitFor(()=>{
+    const candidate=app.store.dispatches(run.id).find(item=>item.node_key==='a');
+    expect(candidate?.session_id).toBeTruthy();
+    const session=app.engine.sessions.get(candidate!.session_id!);
+    expect(session.cli_session_id).toBeTruthy();
+    return session;
+  },{timeout:6500});
+  await writeFile(join(directory,'AGENTS.md'),'configuration edited while the first activation is live');
+  await writeFile(gate,'release');
+  const done=await runStatus(run.id,'done');
+  expect(done.projectConfigWarning).toContain('AGENTS.md');
+  expect(done.outputs).toHaveLength(3);
+  const turns=app.store.dispatches(run.id).filter(item=>item.node_key==='a');
+  expect(turns).toHaveLength(3);
+  for(const turn of turns){
+    const events=await api('dispatches/'+turn.id+'/events');
+    expect(events).toContainEqual(expect.objectContaining({event:expect.objectContaining({kind:'session',cliSessionId:first.cli_session_id})}));
+  }
+},16000);

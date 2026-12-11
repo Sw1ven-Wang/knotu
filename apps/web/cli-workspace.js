@@ -38,7 +38,7 @@ function editCliStep(n){
     '<details class="settingsDetails"><summary>会话与模型</summary>'+
     select('sessionPolicy','会话策略',policyLabels,n.sessionPolicy||'fresh')+
     '<small id="sessionPolicyHint">每次新建会开启独立会话。运行内复用延续本次运行的上下文，跨运行复用保留该节点的会话。</small>'+
-    select('resumeFailure','续接失败时',{fail:'暂停并报告失败',fresh:'会话找不到时新建会话'},n.resumeFailure||'fail')+
+    '<small>原会话无法续接时将暂停并保留原会话 ID。</small>'+
     select('providerProfile','提供方配置',{'':'使用 CLI 本机登录'},'')+'<small>切换提供方或模型会新建会话。</small>'+field('model','模型 ID（可选）',n.model||'')+'</details>'+'<label>本步任务<textarea name="task" maxlength="24000" required>'+esc(n.prompt)+'</textarea></label>'+
     '<details class="settingsDetails"><summary>上下文共享</summary>'+
     select('shareContext','共享方式',{none:'关闭',summary:'共享摘要'},n.shareContext||'none')+
@@ -62,8 +62,7 @@ function editCliStep(n){
     const cli=controls.cli.value, caps=cliHost?.capabilities?.[cli];
     const allow=caps?.resume===true, kind=providerKindFor(cli);
     controls.sessionPolicy.disabled=!allow;
-    controls.resumeFailure.disabled=!allow;
-    if(!allow){controls.sessionPolicy.value='fresh';controls.resumeFailure.value='fail'}
+    if(!allow)controls.sessionPolicy.value='fresh';
     controls.providerProfile.replaceChildren(new Option('使用 CLI 本机登录',''),...providerProfiles.filter(p=>p.kind===kind).map(p=>new Option(p.name,p.id)));
     controls.providerProfile.value=[...controls.providerProfile.options].some(option=>option.value===provider)?provider:'';
     controls.providerProfile.disabled=!caps?.providerOverride;
@@ -114,7 +113,7 @@ function editCliStep(n){
     const team=v.team==='off'?undefined:{...(n.team??{allowedClis:enabledCliIds(),maxConcurrent:2,maxAgents:4,
       budget:{maxDispatches:20,maxWallTimeSeconds:1800}}),permissionCeiling:v.team};
     if(team?.permissionCeiling==='workspace-write'&&team.defaultWorkspace==='shared')delete team.defaultWorkspace;
-    return applyNodeChanges(n,{team,allowAskUser:!team&&(v.permission==='read-only'||v.permission==='workspace-write'&&v.workspace==='worktree')&&v.reviewTests!=='on'&&v.allowAskUser==='on'||undefined,reviewTests:v.reviewTests==='on'||undefined,timeoutSeconds,idleTimeoutSeconds,workspace:v.workspace==='auto'?undefined:v.workspace??n.workspace,shareContext:v.shareContext,summaryLimit,cli:v.cli,name:v.name.trim(),prompt:v.task.trim(),delivery:v.delivery,permission:team||v.reviewTests==='on'?'read-only':v.permission,sessionPolicy:v.reviewTests==='on'?'fresh':v.sessionPolicy||'fresh',resumeFailure:v.resumeFailure||'fail',providerProfile:v.providerProfile||'',model:v.model.trim(),inputs:declared,fields});
+    return applyNodeChanges(n,{team,allowAskUser:!team&&(v.permission==='read-only'||v.permission==='workspace-write'&&v.workspace==='worktree')&&v.reviewTests!=='on'&&v.allowAskUser==='on'||undefined,reviewTests:v.reviewTests==='on'||undefined,timeoutSeconds,idleTimeoutSeconds,workspace:v.workspace==='auto'?undefined:v.workspace??n.workspace,shareContext:v.shareContext,summaryLimit,cli:v.cli,name:v.name.trim(),prompt:v.task.trim(),delivery:v.delivery,permission:team||v.reviewTests==='on'?'read-only':v.permission,sessionPolicy:v.reviewTests==='on'?'fresh':v.sessionPolicy||'fresh',providerProfile:v.providerProfile||'',model:v.model.trim(),inputs:declared,fields});
   }
   if($('#connectStep'))$('#connectStep').onclick=()=>{const v=Object.fromEntries(new FormData(dlg.querySelector('form')));if(apply(v)){save();connectNodes(n,find(v.connectTo))}};
 }

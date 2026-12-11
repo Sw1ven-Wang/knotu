@@ -469,6 +469,8 @@ export class Engine {
   }
 
   complete(id:string,result:DispatchResult){return this.completion.complete(id,result);}
+  reviewTakeoverConfig(id:string){return this.turn.reviewTakeoverConfig(id).review;}
+  configureTakeover(id:string,mode:unknown,revision:unknown){return this.turn.configureTakeover(id,mode,revision);}
   takeover(id:string,prompt:string){return this.turn.takeover(id,prompt);}
 
   private track(id: string, operation: (signal: AbortSignal) => Promise<void>, onError: (error: unknown) => void, {discussionId,writer=false}:{discussionId?:string;writer?:boolean}={}) {

@@ -281,6 +281,12 @@ export async function startServer(options: ServerOptions) {
     if(resource==='usage'&&!id&&method==='GET')return send(response,200,engine.usage.view());
     if (resource === 'sessions' && id) {
       if (action === 'turns' && !child && method === 'GET') return send(response,200,engine.sessions.turns(engine.sessions.get(id),query.get('before')??undefined));
+      if(action==='trust-project-config'&&!child&&method==='GET')
+        return send(response,200,engine.reviewTakeoverConfig(id));
+      if(action==='trust-project-config'&&!child&&method==='POST'){
+        const data=await body(request);
+        return send(response,200,engine.configureTakeover(id,data.mode,data.revision));
+      }
       if (action === 'takeover' && !child && method === 'POST') {
         const data=await body(request);
         if(typeof data.prompt!=='string')throw new HttpError(400,'对话内容无效。');

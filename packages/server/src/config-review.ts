@@ -57,8 +57,7 @@ export function pendingConfigChanges(store:Store,snapshot:string|null){
   });
 }
 
-export function configReview(store:Store,previous?:string|null){
-  const snapshot=store.projectConfigSnapshot();
+export function configReview(store:Store,previous?:string|null,snapshot=store.projectConfigSnapshot()){
   const pending=pendingConfigChanges(store,snapshot);
   const saved=store.db.prepare("SELECT value FROM workspace_settings WHERE key='trustedProjectConfig'").get()?.value;
   const changes=new Map(configChanges(previous??(typeof saved==='string'?saved:snapshot),snapshot).map(item=>[item.path,item]));

@@ -47,6 +47,18 @@ function renderSessionControls(panel,session){
    await refreshSessionPanel();
   }catch(error){note.textContent=error.message;submit.disabled=false}
  };
+ const settings=planButton('确认续接的项目配置',async()=>{
+  try{
+   const path='sessions/'+session.id+'/trust-project-config',snapshot=await cliApi(path);
+   openDialog('确认续接的项目配置',projectConfigDetails(snapshot));
+   const choose=async mode=>{
+    try{await cliApi(path,'POST',{mode,revision:snapshot.revision});dlg.close();await refreshSessionPanel()}
+    catch(error){report(error.message)}
+   };
+   dlg.append(planButton('以受限模式续接',()=>choose('restricted'),true),planButton('信任当前配置',()=>choose('trust')));
+  }catch(error){report(error.message)}
+ });
+ form.append(settings);
  const terminal=document.createElement('details');
  terminal.className='sessionEvent';
  terminal.innerHTML='<summary>在终端打开</summary><pre>'+esc(session.terminal)+'</pre><button type=button>复制命令</button>'+

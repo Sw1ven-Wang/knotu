@@ -1,8 +1,8 @@
 import { poolTool } from './pool.js';
 import { consultationNotice } from '../consultation.js';
 import { adapters } from '../adapters/index.js';
-import { configSnapshotIssue, projectConfigMatches, runProjectConfig } from '../project-config.js';
-import { openConfigWrite, reconcileConfigWrites } from '../config-review.js';
+import { configChanges, configRevision, configSnapshotIssue, projectConfigMatches, runProjectConfig, snapshotProjectConfig } from '../project-config.js';
+import { assertConfigRecovery, configReview, openConfigWrite, reconcileConfigWrites } from '../config-review.js';
 import { buildPromptSections, promptText, type PromptSection } from '../turn-prompt.js';
 import { setImmediate as yieldIO } from 'node:timers/promises';
 import { canAskUser,maxQuestions } from '../human-requests.js';
@@ -248,24 +248,31 @@ export class TurnExecutor {
       const config=row&&runProjectConfig(row);
       const savedConfig=config?.snapshot;
       const configBase=effectiveCheckout||savedConfig==null?row?.base_sha:null;
-      const projectConfigRestricted=Boolean(row&&(config?.mode==='restricted'||!await projectConfigMatches(cwd,configBase,
-        savedConfig??this.ctx.store.projectConfigForVersion(row.workflow_version_id),this.ctx.workspace,config?.mode==='trusted')));
+      const takeoverConfig=dispatch?.turn_kind==='takeover'&&session?
+        this.ctx.store.db.prepare('SELECT mode,snapshot FROM session_config_decisions WHERE session_id=? AND cwd=? ORDER BY id DESC LIMIT 1')
+          .get(session.id,cwd):undefined;
+      const forcedRestriction=config?.mode==='restricted'&&(!takeoverConfig||row?.status!=='done');
+      const projectConfigRestricted=forcedRestriction||(takeoverConfig ? takeoverConfig.mode==='restricted'||
+        configRevision(snapshotProjectConfig(cwd))!==configRevision(String(takeoverConfig.snapshot)) :
+        Boolean(row&&(config?.mode==='restricted'||!await projectConfigMatches(cwd,configBase,
+        savedConfig??this.ctx.store.projectConfigForVersion(row.workflow_version_id),this.ctx.workspace,config?.mode==='trusted'))));
       if(projectConfigRestricted&&dispatch){
         const blocked=adapters[cli].restrictedProject==='read-only'&&(node?.reviewTests||node?.permission!=='read-only');
-        const warning=(blocked
-          ?'项目级 CLI 配置与运行基线不一致。当前 CLI 缺少安全的可写启动开关，已阻止此回合。'
-          :'项目级 CLI 配置与运行基线不一致。此回合已限制项目设置、hooks 和 MCP。')+
-          (!effectiveCheckout&&savedConfig&&config?.mode!=='restricted'?configSnapshotIssue(this.ctx.store.projectConfigSnapshot())??'':'');
+        const current=snapshotProjectConfig(cwd);
+        const paths=configChanges(savedConfig,current).map(item=>item.path).slice(0,12);
+        const warning=[config?.mode==='restricted'||takeoverConfig?.mode==='restricted'?'用户选择使用受限项目配置。':'项目级 CLI 配置与运行基线不一致。',
+          blocked?'当前 CLI 缺少安全的可写启动开关，已阻止此回合。请选择信任当前配置或改用只读节点。':
+            '此回合已限制项目设置、hooks 和 MCP。',
+          paths.length?'变化文件：'+paths.join('、'):configSnapshotIssue(current)].filter(Boolean).join(' ');
         this.ctx.store.log(dispatch.run_id,[{title:'项目配置警告',nodeId:dispatch.node_key,output:warning}]);
         this.emitTurnEvent(dispatch,this.ctx.sessions.sequence(dispatch.id)+1,{kind:'message',text:warning});
         this.ctx.changed(dispatch.run_id);
         if(blocked)throw Error(warning);
       }
       turnSignal.throwIfAborted();
-      const neutralRestriction=projectConfigRestricted&&adapters[cli].restrictedProject!=='settings'&&
-        config?.mode!=='restricted';
-      const resumedSession=node?.reviewTests||neutralRestriction||knownCwd&&knownCwd!==cwd?undefined:session?.cli_session_id??undefined;
-      if(options.requireResume&&!resumedSession)throw Error('无法恢复原会话来补交结果。'+manualReplayNotice);
+      const resumedSession=knownCwd&&knownCwd!==cwd?undefined:session?.cli_session_id??undefined;
+      if((options.requireResume||dispatch?.turn_kind==='takeover'&&dispatch.session_id||session?.cli_session_id)&&!resumedSession)
+        throw Error('无法恢复原会话。请检查原工作区，并选择以受限模式续接或信任当前配置。');
       if(dispatch&&!resumedSession&&this.ctx.humanRequests.resumeData(dispatch.id))
         throw Error('原会话无法在当前工作区权限下恢复。请检查工作区后显式重试。');
       if(dispatch&&durableEffects&&!resumedSession&&session?.cli_session_id)
@@ -306,7 +313,11 @@ export class TurnExecutor {
             event.kind==='stderr'&&classifyFailure(event.text)!=='other';
           if(!observableSafe)markSideEffects(event.kind!=='stderr');
         }else if(freeText!==undefined&&actionable)markSideEffects();
-        if(event.kind==='session')nativeSession=event.cliSessionId;
+        if(event.kind==='session'){
+          if(resumedSession&&event.cliSessionId!==resumedSession)
+            throw Error('CLI 返回了不同的会话 ID，已保留原会话。请尝试以受限模式续接或信任当前配置。');
+          nativeSession=event.cliSessionId;
+        }
         if(event.kind==='usage'){
           event=this.ctx.usage.record({id:usageId+':'+usageIndex++,cli,
             scope:JSON.stringify([node?.providerProfile??'',profile?.baseUrl??'',node?.model??profile?.model??'']),
@@ -433,6 +444,8 @@ export class TurnExecutor {
         if(saved&&current?.status==='running'&&current.process_clean===1&&!current.cleanup_error)return saved;
       }
       if(error instanceof TurnFailure&&sideEffects)error.afterSideEffects=true;
+      if(session?.cli_session_id&&/session.*not found|no conversation found|thread.*not found|no session found|找不到.*会话/i.test(message(error)))
+        throw Error(message(error)+'。已保留原会话 ID。请确认 CLI 仍能访问原会话，然后以受限模式续接或信任当前配置。',{cause:error});
       throw error;
     } finally {
       releaseLease();
@@ -445,12 +458,49 @@ export class TurnExecutor {
     }
   }
 
+  reviewTakeoverConfig(id:string){
+    const session=this.ctx.sessions.get(id);
+    if(!session.cwd||!this.ctx.sessions.canTakeOver(session))throw new HttpError(409,'原会话或其执行目录当前不可接管。');
+    assertConfigRecovery(this.ctx.store,this.ctx.active);
+    const row=this.ctx.store.run(session.run_id);
+    const current=snapshotProjectConfig(session.cwd);
+    const review=configReview(this.ctx.store,runProjectConfig(row).snapshot,current);
+    return {session,current,review};
+  }
+
+  configureTakeover(id:string,mode:unknown,revision:unknown){
+    if(mode!=='trust'&&mode!=='restricted')throw new HttpError(400,'请选择以受限模式续接或信任当前配置。');
+    const {session,current,review}=this.reviewTakeoverConfig(id);
+    if(revision!==review.revision)throw new HttpError(409,'项目配置已变化，请重新查看差异。');
+    const store=this.ctx.store;
+    store.db.prepare(`INSERT INTO session_config_decisions(session_id,cwd,mode,snapshot,revision,decided_at)
+      VALUES(?,?,?,?,?,?)`).run(id,session.cwd!,mode==='trust'?'trusted':'restricted',current,review.revision,store.timestamp());
+    return {sessionId:id,mode,revision:review.revision};
+  }
+
   async takeover(id: string, prompt: string) {
     this.ctx.recovery.assertProcessSafety(this.ctx.sessions.get(id).workflow_id);
     if (!prompt.trim() || prompt.length > 24000) throw new HttpError(400,'请输入有效的对话内容。');
     if (this.ctx.active.size >= this.ctx.maxCli) throw new HttpError(409,'本机 CLI 并发槽位已满，请稍后继续。');
+    const preview=this.reviewTakeoverConfig(id);
+    const previousRun=this.ctx.store.run(preview.session.run_id);
+    const agent=this.ctx.sessions.node(preview.session);
+    const decision=this.ctx.store.db.prepare('SELECT mode,revision FROM session_config_decisions WHERE session_id=? AND cwd=? ORDER BY id DESC LIMIT 1')
+      .get(id,preview.session.cwd!);
+    if(agent?.type==='agent'&&adapters[agent.cli].restrictedProject==='read-only'&&(agent.permission!=='read-only'||agent.reviewTests)){
+      const configured=runProjectConfig(previousRun);
+      const checkout=preview.session.cwd!==this.ctx.workspace;
+      const canOverride=previousRun.status==='done'||configured.mode!=='restricted';
+      const usable=decision?canOverride&&decision.mode==='trusted'&&decision.revision===preview.review.revision:
+        configured.mode!=='restricted'&&await projectConfigMatches(preview.session.cwd!,checkout?previousRun.base_sha:null,
+          configured.snapshot,this.ctx.workspace,configured.mode==='trusted');
+      if(!usable)throw new HttpError(409,'此 CLI 无法以受限模式续接可写回合。请查看差异并信任当前配置后续接原会话。');
+    }
     const { dispatch, node, writer } = this.ctx.store.transaction(() => {
+      if(this.ctx.active.size>=this.ctx.maxCli)throw new HttpError(409,'本机 CLI 并发槽位已满，请稍后继续。');
       const session = this.ctx.sessions.get(id);
+      if(session.cwd!==preview.session.cwd||session.cli_session_id!==preview.session.cli_session_id)
+        throw new HttpError(409,'原会话已变化，请重新查看。');
       if(this.ctx.maintenance.removingRun(session.run_id))throw new HttpError(409,'正在清理该运行。');
       if(session.cwd&&this.ctx.worktrees.isRemoving(session.cwd))throw new HttpError(409,'正在回收此会话的隔离工作区。');
       if (!this.ctx.sessions.canTakeOver(session)) throw new HttpError(409,'任务执行中不可接管，或此会话尚无可恢复的 CLI ID。');
@@ -552,7 +602,6 @@ export class TurnExecutor {
           if(!teamOwner)this.ctx.store.db.prepare("UPDATE delegations SET delivered=1 WHERE parent_dispatch_id=? AND mode='delegate' AND status IN ('done','failed')").run(dispatch.id);
           this.emitTurnEvent(dispatch,this.ctx.sessions.sequence(dispatch.id)+1,{kind:'message',text:'委托结果已到齐，继续原会话。'});
         }
-        const existing = this.ctx.sessions.get(dispatch.session_id!).cli_session_id;
         const cycle:AttemptCycle={};
         let output: Data;
         const runTurn=async()=>{
@@ -575,10 +624,7 @@ export class TurnExecutor {
           if(error instanceof WaitingForUser||error instanceof WaitingForDelegation&&this.ctx.channels.pendingAsk(dispatch.id))throw error;
           const reason=message(error);
           if (!this.ctx.closed) this.emitTurnEvent(dispatch,this.ctx.sessions.sequence(dispatch.id)+1,{kind:'error',text:reason});
-          if (reminding || answer || !existing || signal.aborted || this.ctx.store.dispatch(dispatch.id)?.side_effects || node.resumeFailure !== 'fresh' ||
-            !/session.*not found|no conversation found|thread.*not found|no session found|找不到.*会话/i.test(reason)) throw error;
-          this.ctx.sessions.updateCliId(dispatch.session_id!,null);
-          output = await runTurn();
+          throw error;
         }
         result = { output, ...(node.shareContext==='summary'?{contextSummary:latestSubmission(this.ctx.store,dispatch.id).summary}:{}) };
       } catch (error) {

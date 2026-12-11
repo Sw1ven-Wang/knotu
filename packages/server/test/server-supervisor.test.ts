@@ -250,17 +250,21 @@ test('freezes active time across a long pause and a service restart',async()=>{
 test('preserves queued jobs on active time exhaustion and audits explicit extension',async()=>{
   await singleSlot();
   const {run}=await launchTeam(linear('保留委托',supervisor('lead',[
-    recruit('slow',{prompt:'[node=slow] [delay=2600]'}),recruit('queued'),
+    recruit('slow',{prompt:'[node=slow] [persist-session-on-start] [delay=2600]'}),recruit('queued'),
   ].join(' '),{...policy,budget:{...policy.budget,maxWallTimeSeconds:2}})));
   const paused=await runStatus(run.id,'paused');
   expect(paused.reason).toContain('活跃时长');
   const before=jobs(run.id);
   expect(before.map(job=>job.status)).toEqual(['interrupted','queued']);
   expect(before[1].child_dispatch_id).toBeNull();
+  const sessionId=app.store.dispatch(String(before[0].child_dispatch_id))!.session_id!;
+  const native=app.engine.sessions.get(sessionId).cli_session_id;
+  expect(native).toBeTruthy();
   await api('runs/'+run.id+'/continue','POST',{teamBudget:{ownerNode:'lead',addWallTimeSeconds:8}});
   const finished=await runStatus(run.id,'done',16000);
   expect(jobs(run.id).map(job=>job.id)).toEqual(before.map(job=>job.id));
   expect(jobs(run.id).map(job=>job.status)).toEqual(['done','done']);
+  expect(app.engine.sessions.get(sessionId).cli_session_id).toBe(native);
   expect(finished.records.find((row:{title:string})=>row.title==='追加团队预算')?.output).toContain('"wallTimeSeconds":10');
 },24000);
 

@@ -77,7 +77,8 @@ export async function resolveTurnWorkspace(ctx:WorkspaceServices,options:{
   const memberConflicts=memberRefs.length>1&&!reuse?await ctx.artifacts.prepareMemberMerge(cwd,node!,memberRefs):[];
   if(writable&&dispatch&&initialHead&&!persistedHead)
     ctx.store.db.prepare('UPDATE dispatches SET initial_head=? WHERE id=?').run(initialHead,dispatch.id);
-  if(knownCwd&&knownCwd!==cwd&&session)ctx.sessions.updateCliId(session.id,null);
+  if(knownCwd&&knownCwd!==cwd&&session?.cli_session_id)
+    throw new HttpError(409,'原会话绑定的工作区已变更。请恢复原目录后选择以受限模式续接或信任当前配置。');
   if(session)ctx.store.db.prepare('UPDATE agent_sessions SET cwd=? WHERE id=?').run(cwd,session.id);
   return {node,session,row,inbound,knownCwd,member,writableMember,reviewing,memberRefs,isolated,cwd,consultationCheckout,initialHead,memberConflicts};
 }

@@ -75,7 +75,7 @@ export class Store {
     try {
       this.db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
       const version = Number(this.db.prepare('PRAGMA user_version').get()?.user_version);
-      if (version > 36) throw Error('此工作区数据库需要更新版本的 Weave。');
+      if (version > 37) throw Error('此工作区数据库需要更新版本的 Weave。');
       if (version === 0) this.db.exec('PRAGMA auto_vacuum=INCREMENTAL');
       if (version === 0) this.transaction(() => this.db.exec(
         'CREATE TABLE workflows (id TEXT PRIMARY KEY, name TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);' +
@@ -360,6 +360,13 @@ export class Store {
       ); PRAGMA user_version=35;`));
       if(version<36)this.transaction(()=>this.db.exec(`ALTER TABLE runs ADD COLUMN project_config_mode TEXT
         CHECK(project_config_mode IN ('trusted','restricted','pending')); PRAGMA user_version=36;`));
+      if(version<37)this.transaction(()=>this.db.exec(`CREATE TABLE session_config_decisions(
+        id INTEGER PRIMARY KEY, session_id TEXT NOT NULL REFERENCES agent_sessions(id) ON DELETE CASCADE,
+        cwd TEXT NOT NULL, mode TEXT NOT NULL CHECK(mode IN ('trusted','restricted')),
+        snapshot TEXT NOT NULL, revision TEXT NOT NULL, decided_at TEXT NOT NULL
+      );
+        CREATE INDEX session_config_decisions_by_session ON session_config_decisions(session_id,cwd,id);
+        PRAGMA user_version=37;`));
     } catch (error) { this.db.close(); throw error; }
   }
   transaction<T>(fn: () => T): T {

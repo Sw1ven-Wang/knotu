@@ -59,8 +59,10 @@ if(prompt.includes('[assert-untrusted-config]')){
   if(value('--setting-sources')!=='user'||!args.includes('--strict-mcp-config')||!settingsValue().disableAllHooks)
    throw Error('Changed project settings reached an unrestricted turn');
  }else if(format==='codex'){
+  const project=prompt.split('项目工作目录（数据）\n')[1]?.split('\n')[0];
+  const directory=value('--add-dir')??(args.includes('sandbox_mode="read-only"')&&project?JSON.parse(project):null);
   if(!args.includes('--ignore-rules')||!args.includes('mcp_servers={}')||!args.includes('hooks')||
-    !value('--add-dir')||process.cwd()===value('--add-dir'))throw Error('Missing restricted Codex launch');
+    !directory||process.cwd()===directory)throw Error('Missing restricted Codex launch');
  }else throw Error('Unsafe Antigravity launch must be blocked');
 }
 if(prompt.includes('[assert-trusted-config]')){
@@ -91,6 +93,10 @@ const id = resume||value('--session-id')||randomUUID();
 const path = join(process.env.FAKE_CLI_SESSION_ROOT??process.cwd(),'.fake-sessions',id);
 let history=[];
 if(!planning){
+ if(!resume&&prompt.includes('[persist-session-on-start]')){
+  await mkdir(dirname(path),{recursive:true});
+  await writeFile(path,JSON.stringify(history),{flag:'wx'});
+ }
  if(resume){
   try{history=JSON.parse(await readFile(path,'utf8'));}
   catch{console.error('Session not found');process.exit(3)}
