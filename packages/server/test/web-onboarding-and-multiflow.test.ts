@@ -145,17 +145,18 @@ test('restores pool progress and updates the same result card on partial complet
   expect(web.select('.poolCard').textContent).toContain('README 已核对');
 });
 
-test('renders configuration changes as text even when they contain HTML',async()=>{
-  const web=await loadWeb();
-  web.evaluate(`openDialog('确认项目配置',projectConfigDetails({changes:[{
-    path:'AGENTS.md',change:'modified',from:['AGENTS.md',false,'old',{text:'before <script>old</script>'}],
-    to:['AGENTS.md',false,'new',{text:'after <img src=x onerror=alert(1)>'}]
-  }]}))`);
+test('renders on-demand configuration previews as text',async()=>{
+  const values={before:'before <strong>old</strong>',after:'after <em>new</em>'};
+  const web=await loadWeb({handle:({path})=>path.startsWith('/api/config-preview?')?values:undefined});
+  web.evaluate(`openDialog('确认项目配置',projectConfigDetails({revision:'fixture',changes:[{
+    path:'AGENTS.md',change:'modified',from:['AGENTS.md',false,'old'],to:['AGENTS.md',false,'new']
+  }]})); bindConfigPreviews()`);
   const dialog=web.select('#dlg');
-  expect([...dialog.querySelectorAll('pre')].map(item=>item.textContent)).toEqual([
-    'before <script>old</script>','after <img src=x onerror=alert(1)>',
-  ]);
-  expect(dialog.querySelector('pre img,pre script')).toBeNull();
+  const preview=web.select<HTMLDetailsElement>('[data-config-preview]');
+  expect(dialog.querySelector('pre')).toBeNull();
+  preview.open=true;
+  await vi.waitFor(()=>expect([...dialog.querySelectorAll('pre')].map(item=>item.textContent)).toEqual(Object.values(values)));
+  expect(dialog.querySelector('pre strong,pre em')).toBeNull();
 });
 
 test('opens the selected pending request in the older run and retains that selection on reconnect',async()=>{

@@ -336,25 +336,37 @@ function poolCards(run){
    }).join('')+'</ol>','poolCard');
  });
 }
-function projectConfigDetails(snapshot){
+function projectConfigDetails(snapshot,scope={}){
  const actions={added:'新增',modified:'修改',removed:'删除'};
  return (snapshot.issue?'<p>'+esc(snapshot.issue)+'</p>':'')+
   (snapshot.inFlight?'<p>有回合正在写入共享工作区。写入结束后才能信任当前配置。</p>':'')+
   (snapshot.restrictedNodes?.length?'<p>受限模式会阻止以下可写或运行测试的步骤</p><ul>'+
     snapshot.restrictedNodes.map(node=>'<li>'+esc(node.name+' · '+node.cli)+'</li>').join('')+'</ul>':'')+
   (snapshot.changes?.length?'<ul>'+snapshot.changes.map(item=>{
-   const before=item.from?.[3]?.text,after=item.to?.[3]?.text;
-   const text=(label,value)=>typeof value==='string'?'<h4>'+label+'</h4><pre>'+esc(value)+'</pre>':'';
+   const preview=[item.from,item.to].some(entry=>entry&&entry[1]!=='link');
+   const query=new URLSearchParams({path:item.path,revision:snapshot.revision,...scope});
    return '<li>'+esc(actions[item.change]+' '+item.path)+
-    (before!==undefined||after!==undefined?'<details><summary>查看内容差异</summary>'+
-      text('变更前',before)+text('变更后',after)+'</details>':'')+'</li>';
+    (preview&&!snapshot.inFlight?'<details data-config-preview="'+esc(query.toString())+'"><summary>查看内容差异</summary><div></div></details>':'')+'</li>';
   }).join('')+'</ul>':'');
+}
+function bindConfigPreviews(){
+ for(const details of dlg.querySelectorAll('[data-config-preview]'))details.ontoggle=async()=>{
+  if(!details.open||details.dataset.loaded)return;
+  const body=details.querySelector('div');
+  details.dataset.loaded='true';
+  try{
+   const preview=await cliApi('config-preview?'+details.dataset.configPreview);
+   const item=(label,value)=>typeof value==='string'?'<h4>'+label+'</h4><pre>'+esc(value)+'</pre>':'';
+   body.innerHTML=item('变更前',preview.before)+item('变更后',preview.after)||'<p>当前磁盘上没有可预览的版本。</p>';
+  }catch(error){body.textContent=error.message;delete details.dataset.loaded;}
+ };
 }
 async function chooseRunProjectConfig(config){
  if(!config?.requiresDecision)return {};
  return new Promise(resolve=>{
   openDialog('运行前确认项目配置',projectConfigDetails(config)+
    '<p>信任当前配置允许 CLI 载入项目设置、hooks 和 MCP。外部链接可能引用工作区之外的配置。</p>');
+  bindConfigPreviews();
   const close=()=>resolve(null);
   dlg.addEventListener('close',close,{once:true});
   const choose=mode=>{
@@ -374,7 +386,8 @@ function projectConfigCard(run){
   try{
    const path='runs/'+run.id+'/trust-project-config';
    const snapshot=await cliApi(path);
-   openDialog('确认项目配置','<p>选择本次运行是否信任当前共享工作区配置。</p>'+projectConfigDetails(snapshot));
+   openDialog('确认项目配置','<p>选择本次运行是否信任当前共享工作区配置。</p>'+projectConfigDetails(snapshot,{run:run.id}));
+   bindConfigPreviews();
    const choose=mode=>{dlg.close();changeRun(path,{mode,revision:snapshot.revision})};
    const trust=planButton('信任当前状态',()=>choose('trust'));
    trust.disabled=Boolean(snapshot.inFlight||snapshot.incomplete);

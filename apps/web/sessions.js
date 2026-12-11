@@ -50,7 +50,8 @@ function renderSessionControls(panel,session){
  const settings=planButton('确认续接的项目配置',async()=>{
   try{
    const path='sessions/'+session.id+'/trust-project-config',snapshot=await cliApi(path);
-   openDialog('确认续接的项目配置',projectConfigDetails(snapshot));
+   openDialog('确认续接的项目配置',projectConfigDetails(snapshot,{session:session.id}));
+   bindConfigPreviews();
    const choose=async mode=>{
     try{await cliApi(path,'POST',{mode,revision:snapshot.revision});dlg.close();await refreshSessionPanel()}
     catch(error){report(error.message)}

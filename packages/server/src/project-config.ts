@@ -14,11 +14,11 @@ const locations = [
 const instructionNames=new Set(locations.filter(name=>name.endsWith('.md')));
 const scope='descendant-instructions-v1';
 const maxDirectories=2048, maxDiscoveryEntries=32000, maxGitTreeBytes=4*1024*1024;
-const maxFiles=1024, largeFile=16*1024*1024, textLimit=1024*1024, snapshotTextLimit=4*textLimit;
+const maxFiles=1024, externalHashLimit=1024*1024, previewLimit=64*1024;
 type Format='sha1'|'sha256';
-type Entry=[name:string,mode:boolean|'link',hash:string,info?:{size?:number;target?:string;kind?:'internal'|'external'|'broken'; external?:string;externalTarget?:string;text?:string}];
+type Entry=[name:string,mode:boolean|'link',hash:string,info?:{size?:number;target?:string;kind?:'internal'|'external'|'broken'; external?:string;externalTarget?:string}];
 type Scan={entries:Entry[];issue?:string;incomplete?:boolean;targets:string[]};
-const maxScanBytes=64*1024*1024, maxScanMs=2500, maxCacheEntries=1024, maxCacheText=8*textLimit;
+const maxScanBytes=64*1024*1024, maxScanMs=2500, maxCacheEntries=1024;
 class ScanLimit extends Error {}
 function scanBudget(){
   let remaining=maxScanBytes;
@@ -29,20 +29,10 @@ function scanBudget(){
   };
 }
 const signature=(info:BigIntStats)=>[info.dev,info.ino,info.size,info.mtimeNs,info.ctimeNs].join(':');
-type Digest={hash:string;text?:string};
-const digestCache=new Map<string,Digest>();
-let cachedText=0;
-const textSize=(entry:Digest)=>entry.text===undefined?0:Buffer.byteLength(entry.text);
-function cacheDigest(key:string,digest:Digest){
-  const previous=digestCache.get(key);
-  if(previous)cachedText-=textSize(previous);
-  digestCache.set(key,digest);
-  cachedText+=textSize(digest);
-  while(digestCache.size>maxCacheEntries||cachedText>maxCacheText){
-    const oldest=digestCache.keys().next().value!;
-    cachedText-=textSize(digestCache.get(oldest)!);
-    digestCache.delete(oldest);
-  }
+const digestCache=new Map<string,string>();
+function cacheDigest(key:string,hash:string){
+  digestCache.set(key,hash);
+  if(digestCache.size>maxCacheEntries)digestCache.delete(digestCache.keys().next().value!);
 }
 async function optionalStat(path:string){
   try{return await lstat(path,{bigint:true});}
@@ -78,11 +68,11 @@ async function sharedConfigRoot(workspace:string){
   }
 }
 
-async function fileDigest(path:string,info:BigIntStats,format:Format,budget:ReturnType<typeof scanBudget>,withText=false){
-  const identity=signature(info),key=[format,identity,withText].join('/');
+async function fileDigest(path:string,info:BigIntStats,format:Format,budget:ReturnType<typeof scanBudget>,content?:Buffer){
+  const identity=signature(info),key=[format,identity].join('/');
   // A recent rewrite can share the same timestamp on filesystems with coarse clocks.
   const cacheable=Date.now()-Number(info.ctimeMs)>2000;
-  const cached=cacheable?digestCache.get(key):undefined;
+  const cached=cacheable&&!content?digestCache.get(key):undefined;
   const size=Number(info.size);
   budget(cached?0:size);
   const file=await open(path,constants.O_RDONLY|(process.platform==='win32'?0:constants.O_NOFOLLOW|constants.O_NONBLOCK));
@@ -90,10 +80,11 @@ async function fileDigest(path:string,info:BigIntStats,format:Format,budget:Retu
     const actual=await file.stat({bigint:true});
     if(!actual.isFile()||signature(actual)!==identity)
       throw Error('读取期间文件已替换');
+    if(content&&process.platform==='linux'&&await realpath('/proc/self/fd/'+file.fd)!==path)
+      throw Error('预览路径已变化');
     if(cached)return cached;
     const hash=createHash(format).update('blob '+size+'\0');
     const block=Buffer.alloc(Math.min(64*1024,size||1));
-    const content=withText?Buffer.alloc(size):undefined;
     let offset=0;
     while(offset<size){
       budget();
@@ -106,27 +97,23 @@ async function fileDigest(path:string,info:BigIntStats,format:Format,budget:Retu
     const end=await file.stat({bigint:true});
     if(signature(end)!==identity)
       throw Error('读取期间文件已变化');
-    let text:string|undefined;
-    if(content&&!content.includes(0)){
-      try{text=new TextDecoder('utf-8',{fatal:true}).decode(content);}catch{ /* Binary configuration. */ }
-    }
-    const digest={hash:hash.digest('hex'),text};
+    const digest=hash.digest('hex');
     if(cacheable)cacheDigest(key,digest);
     return digest;
   }finally{await file.close();}
 }
 
-async function externalFingerprint(path:string,format:Format,budget:ReturnType<typeof scanBudget>,remainingText:number,canRead:(path:string)=>boolean){
+async function externalFingerprint(path:string,format:Format,budget:ReturnType<typeof scanBudget>,metadataOnly:boolean,canRead:(path:string)=>boolean){
   if(!canRead(path))throw Error('项目配置链接指向私有状态。');
   try{
     const resolved=await realpath(path);
     if(!canRead(resolved))throw Error('项目配置链接指向私有状态。');
     const info=await lstat(resolved,{bigint:true});
-    if(info.isFile()&&info.size<=textLimit){
-      const {hash,text}=await fileDigest(resolved,info,format,budget,info.size<=remainingText);
-      return {external:'file:'+hash,externalTarget:resolved,text};
+    if(!metadataOnly&&info.isFile()&&info.size<=externalHashLimit){
+      const hash=await fileDigest(resolved,info,format,budget);
+      return {external:'file:'+hash,externalTarget:resolved};
     }
-    return {external:JSON.stringify([info.isDirectory()?'directory':info.isFile()?'large file':'special',signature(info)]),externalTarget:resolved};
+    return {external:JSON.stringify([info.isDirectory()?'directory':info.isFile()?(metadataOnly?'file metadata':'large file'):'special',signature(info)]),externalTarget:resolved};
   }catch(error){
     const code=(error as NodeJS.ErrnoException).code;
     if(code!=='ENOENT'&&code!=='ENOTDIR')throw error;
@@ -167,9 +154,9 @@ async function discoverInstructions(root:string,cwd:string,excluded:readonly str
   return found.sort();
 }
 
-async function fingerprint(root:string,cwd:string,excluded:readonly string[],format:Format):Promise<Scan>{
+async function fingerprint(root:string,cwd:string,excluded:readonly string[],format:Format,metadataOnly:boolean):Promise<Scan>{
   const entries:Entry[]=[],seen=new Set<string>(),targets=new Set<string>();
-  let issue:string|undefined,textBytes=0,incomplete=false;
+  let issue:string|undefined,incomplete=false;
   const budget=scanBudget();
   const canRead=(path:string)=>!excludedPath(path,cwd,excluded)&&!portable(relative(root,path)).split('/').includes('.git');
   const hitLimit=()=>new ScanLimit('项目配置超过 '+maxFiles+' 个条目。');
@@ -208,8 +195,7 @@ async function fingerprint(root:string,cwd:string,excluded:readonly string[],for
           }
         }
         if(kind==='external')issue??='存在指向项目之外的配置链接：'+name;
-        const metadata=kind==='external'?await externalFingerprint(dest,format,budget,snapshotTextLimit-textBytes,canRead):undefined;
-        if(metadata?.text!==undefined)textBytes+=Buffer.byteLength(metadata.text);
+        const metadata=kind==='external'?await externalFingerprint(dest,format,budget,metadataOnly,canRead):undefined;
         entries.push([name,'link',hashBlob(format,Buffer.from(target)),{target,kind,...metadata}]);
       }else if(info.isDirectory()){
         if(await realpath(path)!==path)throw Error('重定向目录');
@@ -223,11 +209,8 @@ async function fingerprint(root:string,cwd:string,excluded:readonly string[],for
         for(const child of children.sort())await visit(name+'/'+child);
       }else if(info.isFile()){
         const size=Number(info.size);
-        const {hash,text}=await fileDigest(path,info,format,budget,size<=textLimit&&textBytes+size<=snapshotTextLimit);
-        const entry:Entry=[name,process.platform!=='win32'&&Boolean(info.mode&0o100n),hash];
-        if(text!==undefined){entry.push({text});textBytes+=size;}
-        else if(size>largeFile)entry.push({size});
-        entries.push(entry);
+        const hash=await fileDigest(path,info,format,budget);
+        entries.push([name,process.platform!=='win32'&&Boolean(info.mode&0o100n),hash,{size}]);
       }else throw Error('不支持的文件类型');
     }catch(error){
       if(error instanceof ScanLimit)throw error;
@@ -259,22 +242,22 @@ function withinScanDeadline<T>(run:Promise<T>,fallback:T,timeout=maxScanMs){
 }
 const scanTimedOut={entries:[],targets:[],issue:'项目配置扫描超过时间上限。',incomplete:true};
 const scans=new Map<string,Promise<Scan>>();
-function sharedScan(root:string,cwd:string,format:Format,excluded:readonly string[]){
-  const key=JSON.stringify([root,cwd,format,excluded]);
+function sharedScan(root:string,cwd:string,format:Format,excluded:readonly string[],metadataOnly=false){
+  const key=JSON.stringify([root,cwd,format,excluded,metadataOnly]);
   let scan=scans.get(key);
   if(!scan){
-    const operation=fingerprint(root,cwd,excluded,format).finally(()=>{scans.delete(key);});
+    const operation=fingerprint(root,cwd,excluded,format,metadataOnly).finally(()=>{scans.delete(key);});
     scan=withinScanDeadline(operation,scanTimedOut);
     scans.set(key,scan);
   }
   return scan;
 }
 const snapshots=new Map<string,Promise<string>>();
-export function snapshotProjectConfig(workspace:string,excluded:readonly string[]=[]){
-  const paths=normalizedExclusions(excluded),key=JSON.stringify([workspace,paths]);
+export function snapshotProjectConfig(workspace:string,excluded:readonly string[]=[],metadataOnly=false){
+  const paths=normalizedExclusions(excluded),key=JSON.stringify([workspace,paths,metadataOnly]);
   let snapshot=snapshots.get(key);
   if(!snapshot){
-    const operation=realpath(workspace).then(async cwd=>encode(await sharedScan(await sharedConfigRoot(cwd),cwd,'sha256',paths)))
+    const operation=realpath(workspace).then(async cwd=>encode(await sharedScan(await sharedConfigRoot(cwd),cwd,'sha256',paths,metadataOnly)))
       .catch(()=>JSON.stringify({entries:[],issue:'无法检查项目配置根目录。',incomplete:true}))
       .finally(()=>{snapshots.delete(key);});
     snapshot=withinScanDeadline(operation,encode(scanTimedOut));
@@ -345,12 +328,12 @@ export function sharedProjectConfigMatches(current:string|null,initial:string|nu
   return (allowIssue||!configSnapshotIssue(current))&&configRevision(current)===configRevision(initial??'[]');
 }
 
-async function snapshotSubproject(workspace:string,cwd:string,excluded:readonly string[]){
-  return encode(await sharedScan(await sharedConfigRoot(await realpath(workspace)),await realpath(cwd),'sha256',normalizedExclusions(excluded)));
+async function snapshotSubproject(workspace:string,cwd:string,excluded:readonly string[],metadataOnly:boolean){
+  return encode(await sharedScan(await sharedConfigRoot(await realpath(workspace)),await realpath(cwd),'sha256',normalizedExclusions(excluded),metadataOnly));
 }
 
 export async function projectConfigStatus(cwd:string,base:string|null|undefined,initial:string|null|undefined,workspace:string,allowIssue=false,
-  sharedSnapshot?:string,excluded:readonly string[]=[]){
+  sharedSnapshot?:string,excluded:readonly string[]=[],metadataOnly=false){
   const deadline=performance.now()+maxScanMs;
   const remaining=()=>{
     const ms=Math.floor(deadline-performance.now());
@@ -359,8 +342,8 @@ export async function projectConfigStatus(cwd:string,base:string|null|undefined,
   };
   const operation=async()=>{
     if(!base){
-      const current=sharedSnapshot??(cwd===workspace?await snapshotProjectConfig(workspace,excluded):
-        await snapshotSubproject(workspace,cwd,excluded));
+      const current=sharedSnapshot??(cwd===workspace?await snapshotProjectConfig(workspace,excluded,metadataOnly):
+        await snapshotSubproject(workspace,cwd,excluded,metadataOnly));
       const legacy=initial&&initial!==restrictedProjectConfig&&!hasProjectConfigScope(initial);
       return {matches:sharedProjectConfigMatches(current,initial,allowIssue),paths:configChanges(initial,current).map(item=>item.path),
         issue:configSnapshotIssue(current)??(legacy?legacyProjectConfigIssue:undefined),
@@ -371,7 +354,7 @@ export async function projectConfigStatus(cwd:string,base:string|null|undefined,
     const root=await realpath((await git(cwd,['rev-parse','--show-toplevel'],undefined,undefined,remaining())).trim());
     const paths=configPaths(root,cwd);
     const skip=normalizedExclusions(excluded);
-    const scan=await withinScanDeadline(sharedScan(root,cwd,base.length===40?'sha1':'sha256',skip),scanTimedOut,remaining());
+    const scan=await withinScanDeadline(sharedScan(root,cwd,base.length===40?'sha1':'sha256',skip,metadataOnly),scanTimedOut,remaining());
     const result={matches:false,paths:[] as string[],issue:scan.issue,externalTargets:externalTargets(scan.entries),incomplete:scan.incomplete};
     if(scan.incomplete)return result;
     const prefix=portable(relative(root,cwd));
@@ -411,6 +394,30 @@ export async function projectConfigStatus(cwd:string,base:string|null|undefined,
   const failed={matches:false,paths:[],incomplete:true,externalTargets:[]};
   return withinScanDeadline(operation().catch((error:unknown)=>({...failed,
     issue:error instanceof ScanLimit?error.message:'无法检查执行目录的项目配置。'})),{...failed,issue:scanTimedOut.issue});
+}
+
+/** Only preview entries selected by a fresh review. Links never yield preview text. */
+export async function projectConfigPreview(workspace:string,entry:Entry|null,excluded:readonly string[],allowBaseline=false){
+  if(!entry||entry[1]==='link')return;
+  const [name,,digest]=entry;
+  const operation=async()=>{
+    const cwd=await realpath(workspace);
+    const root=await sharedConfigRoot(cwd);
+    const path=resolve(root,name);
+    if(!inside(root,path)||excludedPath(path,cwd,excluded)||name.split('/').includes('.git'))return;
+    const format=digest.length===40?'sha1':'sha256';
+    const info=await optionalStat(path);
+    if(info?.isFile()&&info.size<=previewLimit&&await realpath(path)===path){
+      const content=Buffer.alloc(Number(info.size));
+      if(await fileDigest(path,info,format,scanBudget(),content)===digest&&await realpath(path)===path&&!content.includes(0))
+        return new TextDecoder('utf-8',{fatal:true}).decode(content);
+    }
+    if(allowBaseline){
+      const text=await git(root,['show','HEAD:'+name],previewLimit,undefined,maxScanMs);
+      if(!text.includes('\0')&&hashBlob(format,Buffer.from(text))===digest)return text;
+    }
+  };
+  return withinScanDeadline(operation().catch(()=>undefined),undefined);
 }
 
 export async function projectConfigMatches(...args:Parameters<typeof projectConfigStatus>){

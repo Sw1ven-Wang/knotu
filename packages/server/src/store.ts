@@ -6,6 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import type { Graph, RunLog, RunState } from '@knotu/core';
+import { removeConfigSnapshotText } from './config-snapshot-migration.js';
 import { redactObservability } from './cli-environment.js';
 
 export type RunStatus = 'running' | 'paused' | 'done';
@@ -77,7 +78,7 @@ export class Store {
     try {
       this.db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
       const version = Number(this.db.prepare('PRAGMA user_version').get()?.user_version);
-      if (version > 40) throw Error('此工作区数据库需要更新版本的 Knotu。');
+      if (version > 41) throw Error('此工作区数据库需要更新版本的 Knotu。');
       if (version === 0) this.db.exec('PRAGMA auto_vacuum=INCREMENTAL');
       if (version === 0) this.transaction(() => this.db.exec(
         'CREATE TABLE workflows (id TEXT PRIMARY KEY, name TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);' +
@@ -389,6 +390,23 @@ export class Store {
         run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
         token_uid TEXT NOT NULL, sha TEXT NOT NULL
       ); PRAGMA user_version=40;`));
+      if(version<41){
+        const secureDelete=this.db.prepare('PRAGMA secure_delete').get()?.secure_delete;
+        this.db.exec('PRAGMA secure_delete=ON');
+        const removed=this.transaction(()=>{
+          if(!removeConfigSnapshotText(this.db))return false;
+          this.db.exec("INSERT OR REPLACE INTO workspace_settings VALUES('purgeConfigSnapshotText','1')");
+          return true;
+        });
+        const requested=this.db.prepare("SELECT value FROM workspace_settings WHERE key='purgeConfigSnapshotText'").get();
+        if(removed||requested){
+          this.db.exec('VACUUM');
+          if(this.db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get()?.busy)
+            throw Error('配置快照清理尚未完成。请关闭其他数据库读取进程后重试。');
+        }
+        this.transaction(()=>this.db.exec("DELETE FROM workspace_settings WHERE key='purgeConfigSnapshotText'; PRAGMA user_version=41;"));
+        if(secureDelete===0)this.db.exec('PRAGMA secure_delete=OFF');
+      }
       // An additive journal can be ignored by the previous in-process reader.
       this.db.exec(`CREATE TABLE IF NOT EXISTS runner_tool_calls(
         dispatch_id TEXT NOT NULL REFERENCES dispatches(id) ON DELETE CASCADE,

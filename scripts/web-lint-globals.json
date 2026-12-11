@@ -30,6 +30,7 @@
   "badgesDone": "readonly",
   "basicEdgePreset": "readonly",
   "bindings": "readonly",
+  "bindConfigPreviews": "readonly",
   "boot": "readonly",
   "bootstrapNonce": "readonly",
   "btn": "readonly",

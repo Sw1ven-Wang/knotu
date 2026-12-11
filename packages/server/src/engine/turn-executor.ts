@@ -280,11 +280,13 @@ export class TurnExecutor {
       const takeoverConfig=dispatch?.turn_kind==='takeover'&&session?
         this.ctx.store.db.prepare('SELECT mode,snapshot FROM session_config_decisions WHERE session_id=? AND cwd=? ORDER BY id DESC LIMIT 1')
           .get(session.id,cwd):undefined;
-      const observed=watchConfig||takeoverConfig?.mode==='trusted'?await snapshotProjectConfig(cwd,this.ctx.store.projectConfigExcluded):undefined;
-      const configured=row&&await projectConfigStatus(cwd,configBase,
-        savedConfig??this.ctx.store.projectConfigForVersion(row.workflow_version_id),this.ctx.workspace,config?.mode==='trusted',observed,this.ctx.store.projectConfigExcluded);
-      const writerOpen=cwd===this.ctx.workspace&&configWriteWindows(this.ctx.store).some(window=>window.dispatch_id!==dispatch?.id);
       const forcedRestriction=config?.mode==='restricted'&&(!takeoverConfig||row?.status!=='done');
+      const skipExternalContent=forcedRestriction||takeoverConfig?.mode==='restricted';
+      const observed=watchConfig||takeoverConfig?.mode==='trusted'?
+        await snapshotProjectConfig(cwd,this.ctx.store.projectConfigExcluded,skipExternalContent):undefined;
+      const configured=row&&await projectConfigStatus(cwd,configBase,
+        savedConfig??this.ctx.store.projectConfigForVersion(row.workflow_version_id),this.ctx.workspace,config?.mode==='trusted',observed,this.ctx.store.projectConfigExcluded,skipExternalContent);
+      const writerOpen=cwd===this.ctx.workspace&&configWriteWindows(this.ctx.store).some(window=>window.dispatch_id!==dispatch?.id);
       const projectConfigRestricted=writerOpen||forcedRestriction||(takeoverConfig?
         takeoverConfig.mode==='restricted'||configSnapshotIncomplete(observed)||
           configRevision(observed??null)!==configRevision(String(takeoverConfig.snapshot)):

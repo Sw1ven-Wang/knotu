@@ -1,3 +1,4 @@
+import { redactObservability } from './cli-environment.js';
 import { homeIsolationStatus, homeIsolationMessage } from './member-isolation.js';
 import { Environment } from './environment.js';
 import { Remedies } from './remedies.js';
@@ -16,7 +17,7 @@ import { TurnFiles } from './turn-files.js';
 import { ProcessExecutionRunner } from './process-runner.js';
 import { runnerEnvironment } from './runner-stdio.js';
 import { Engine } from './engine.js';
-import { configSnapshotIssue, runProjectConfig } from './project-config.js';
+import { configSnapshotIssue, projectConfigPreview, runProjectConfig } from './project-config.js';
 import { configReview, confirmConfigChanges } from './config-review.js';
 import { asObject, fields, graphFrom } from './graph.js';
 import { cliIds } from './runner.js';
@@ -193,6 +194,22 @@ export async function startServer(options: ServerOptions) {
         }))])) });
     }
     const query=new URL(request.url??'/', 'http://127.0.0.1').searchParams;
+    if(resource==='config-preview'&&id===undefined&&method==='GET'){
+      const sessionId=query.get('session'),runId=query.get('run'),path=query.get('path');
+      const session=sessionId?await engine.reviewTakeoverConfig(sessionId):undefined;
+      const launch=session?undefined:await engine.reviewLaunchConfig();
+      const review=session??(runId?
+        configReview(store,runProjectConfig(store.run(runId)).snapshot,launch!.snapshot):launch!.review);
+      if((session?.inFlight??launch?.review.inFlight)||review.revision!==query.get('revision'))
+        throw new HttpError(409,'项目配置已变化，请重新查看。');
+      const change=review.changes.find(item=>item.path===path);
+      if(!change)throw new HttpError(404,'找不到这项配置变更。');
+      const root=sessionId?engine.sessions.get(sessionId).cwd??workspace:workspace;
+      const [before,after]=await Promise.all([projectConfigPreview(root,change.from,store.projectConfigExcluded,true),
+        projectConfigPreview(root,change.to,store.projectConfigExcluded)]);
+      return send(response,200,redactObservability({before,after},[...providers.allSecrets(),...Array.from(sessions.values())
+        .flatMap(({cookie,key})=>[cookie,key])]));
+    }
     if(resource==='run-stream'&&id&&action===undefined&&method==='GET')return send(response,200,stream.snapshot(id));
     if(artifactContent){
       if(method!=='GET')throw new HttpError(404,'API 不存在。');
