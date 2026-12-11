@@ -225,3 +225,21 @@ test('quota continuation cannot answer a waiting question on a parallel branch',
   expect((await api('runs/'+run.id)).interactions[0]).toMatchObject({id:item.id,status:'resolved',answer:{answer:'额度期间'}});
   expect((await runStatus(run.id,'done')).outputs).toContain('额度期间');
 },14000);
+
+test('scrubs known credentials from persisted answers, run views and the resumed prompt',async()=>{
+  const secret='weave-inert-human-secret';
+  app.store.observationSecrets=()=>[secret];
+  const run=await launch(linear('回答脱敏',asker()));
+  const item=await question(run.id);
+  await waiting(run.id,item.dispatchId);
+  const received=await answer(run.id,item,'检查 '+secret);
+  expect(received.answer.answer).toBe('检查 [已隐藏]');
+  const done=await runStatus(run.id,'done');
+  expect(done.outputs).toEqual(['检查 [已隐藏]']);
+  expect(JSON.stringify(done)).not.toContain(secret);
+  expect(app.store.db.prepare('SELECT answer_json FROM human_requests WHERE id=?').get(item.id)?.answer_json)
+    .toBe(JSON.stringify({answer:'检查 [已隐藏]'}));
+  const prompts=await api('dispatches/'+item.dispatchId+'/prompts');
+  expect(JSON.stringify(prompts)).not.toContain(secret);
+  expect(JSON.stringify(prompts)).toContain('[已隐藏]');
+},12000);

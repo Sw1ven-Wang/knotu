@@ -257,6 +257,19 @@ test('retains the writer checkout from publication time after a long approval wa
   expect(app.engine.sessions.canTakeOver(session)).toBe(false);
 },16000);
 
+test('stores redacted approval comments in the audit and outgoing token',async()=>{
+  const secret='weave-inert-approval-secret';
+  app.store.observationSecrets=()=>[secret];
+  const run=await launch(ordinary());
+  const request=await open(run.id);
+  await decision(run.id,request,'approve','同意 '+secret);
+  const done=await runStatus(run.id,'done');
+  const saved=app.store.db.prepare('SELECT answer_json FROM human_requests WHERE id=?').get(request.id)?.answer_json;
+  expect(saved).toBe(JSON.stringify({decision:'approve',comment:'同意 [已隐藏]'}));
+  expect(JSON.stringify(done)).not.toContain(secret);
+  expect(app.store.run(run.id).state_json).not.toContain(secret);
+},10000);
+
 test('matrix Git publication × first delivery publishes the winning SHA and cancels the other branch',async()=>{
   await initArtifactRepo();
   const flow=publication('both');

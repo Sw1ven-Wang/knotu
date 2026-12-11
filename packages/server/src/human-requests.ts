@@ -35,7 +35,7 @@ type Snapshot = {title:string; instructions:string; summary:string; round:number
 const digest = (token:Token)=>createHash('sha256').update(JSON.stringify(token)).digest('hex');
 const fullSha = (sha:string)=>/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sha);
 
-function visible(row:Request) {
+function visible(row:Request,secrets:string[]) {
   const common={
     id:row.id,runId:row.run_id,versionId:row.workflow_version_id,nodeId:row.node_key,
     tokenId:row.token_uid,sequence:row.sequence,dispatchId:row.dispatch_id,status:row.status,revision:row.revision,
@@ -44,9 +44,9 @@ function visible(row:Request) {
   };
   return row.kind==='approval'
     ? {...common,kind:row.kind,snapshot:JSON.parse(row.prompt_json) as Snapshot,
-      answer:row.answer_json?JSON.parse(row.answer_json) as Decision:null}
+      answer:row.answer_json?redactObservability(JSON.parse(row.answer_json) as Decision,secrets):null}
     : {...common,kind:row.kind,handedOff:Boolean(row.handed_off_at),snapshot:JSON.parse(row.prompt_json) as Question,
-      answer:row.answer_json?JSON.parse(row.answer_json) as Answer:null};
+      answer:row.answer_json?redactObservability(JSON.parse(row.answer_json) as Answer,secrets):null};
 }
 
 export class HumanRequests {
@@ -55,7 +55,7 @@ export class HumanRequests {
   view(runId:string) {
     const open=this.store.db.prepare("SELECT * FROM human_requests WHERE run_id=? AND status='open' ORDER BY rowid DESC").all(runId);
     const history=this.store.db.prepare("SELECT * FROM human_requests WHERE run_id=? AND status<>'open' ORDER BY rowid DESC LIMIT 100").all(runId);
-    return ([...open,...history] as Request[]).map(visible);
+    return ([...open,...history] as Request[]).map(row=>visible(row,this.store.observationSecrets()));
   }
 
   openTokenIds(runId:string) {
@@ -104,7 +104,7 @@ export class HumanRequests {
     const question=this.pendingQuestion(dispatchId);
     if(question?.status!=='resolved'||!question.handed_off_at)return;
     return {requestId:question.id,question:(JSON.parse(question.prompt_json) as Question).question,
-      answer:(JSON.parse(question.answer_json!) as Answer).answer};
+      answer:redactObservability((JSON.parse(question.answer_json!) as Answer).answer,this.store.observationSecrets())};
   }
 
   handOff(dispatch:DispatchRow) {
@@ -172,17 +172,19 @@ export class HumanRequests {
       if(typeof expectedRevision!=='number'||!Number.isSafeInteger(expectedRevision)||expectedRevision<0||
         Object.keys(input).some(key=>!keys.includes(key)))
         throw new HttpError(400,'请提供有效的请求版本和答复。');
-      let answer:string;
+      const secrets=this.store.observationSecrets();
+      let answer:string,cleanComment='';
       if(approval){
         if(decision!=='approve'&&decision!=='reject'||typeof comment!=='string'||comment.length>3000)
           throw new HttpError(400,'请提供有效的审批决定和不超过 3000 字的意见。');
-        answer=JSON.stringify({decision,comment} satisfies Decision);
+        cleanComment=redactObservability(comment,secrets);
+        answer=JSON.stringify({decision,comment:cleanComment} satisfies Decision);
       }else{
         if(typeof text!=='string'||!text.trim()||text.length>3000)
           throw new HttpError(400,'请输入 1–3000 字的回答。');
-        answer=JSON.stringify({answer:text} satisfies Answer);
+        answer=JSON.stringify({answer:redactObservability(text,secrets)} satisfies Answer);
       }
-      if(request.status==='resolved'&&request.revision===expectedRevision+1&&request.answer_json===answer)return visible(request);
+      if(request.status==='resolved'&&request.revision===expectedRevision+1&&request.answer_json===answer)return visible(request,secrets);
       const row=this.store.run(runId),state=this.store.state(row);
       const token=state.queue.find(item=>item.uid===request.token_uid&&item.id===request.node_key);
       const dispatch=request.dispatch_id&&this.store.dispatch(request.dispatch_id);
@@ -200,13 +202,13 @@ export class HumanRequests {
           .run(answer,this.store.timestamp(),id,expectedRevision);
         if(!updated.changes)throw new HttpError(409,'此问题已经回答。');
         this.store.log(runId,[{title:'用户已回答',nodeId:token.id,round:token.round,output:String(text)}]);
-        return visible(this.request(runId,id));
+        return visible(this.request(runId,id),secrets);
       }
       if(request.candidate_artifact_id&&!this.artifacts.reference(runId,{
         id:request.candidate_artifact_id,sha:request.candidate_sha,kind:'git-commit',
       }))throw new HttpError(409,'审批候选产物已失效。');
       const graph=graphFor(row);
-      const transition=commit(graph,state,token.uid,{approved:decision==='approve',comment});
+      const transition=commit(graph,state,token.uid,{approved:decision==='approve',comment:cleanComment});
       if(!transition.applied)throw new HttpError(409,'审批令牌已失效。');
       const at=this.store.timestamp();
       const result=this.store.db.prepare(`UPDATE human_requests SET status='resolved',revision=revision+1,answer_json=?,
@@ -216,8 +218,8 @@ export class HumanRequests {
       apply(graph,transition);
       this.store.log(runId,[{title:decision==='approve'?'人工批准':'人工驳回',nodeId:token.id,round:token.round,
         output:JSON.stringify({requestId:id,actor:'local-operator',decidedAt:at,versionId:row.workflow_version_id,
-          tokenId:token.uid,revision:transition.state.revision,artifactId:request.candidate_artifact_id,sha:request.candidate_sha,comment})}]);
-      return visible(this.request(runId,id));
+          tokenId:token.uid,revision:transition.state.revision,artifactId:request.candidate_artifact_id,sha:request.candidate_sha,comment:cleanComment})}]);
+      return visible(this.request(runId,id),secrets);
     });
   }
 
