@@ -9,7 +9,8 @@ test('updates the sidebar to show approval and question counts for another workf
   web.socket.receive({type:'run',run:{...webRun('run-b','b'),status:'paused'},workflowActiveRunStatus:'paused',
     workflowHumanWaiting:{waitingApprovals:2,waitingAnswers:1}});
   web.select('#historyToggle').click();
-  expect(web.select('[data-history-id=b] .historyRunBadge').textContent).toBe('等待你的审批（2） · 等待你的回答（1）');
+  expect(web.select('[data-history-id=b] .historyRunBadge').textContent).toBe('已暂停 · 待审批 2 · 待回答 1');
+  expect(web.document.title).toContain('(3)');
 });
 
 test('selects the template review mode from the reviewer CLI capability',async()=>{
@@ -155,4 +156,28 @@ test('renders configuration changes as text even when they contain HTML',async()
     'before <script>old</script>','after <img src=x onerror=alert(1)>',
   ]);
   expect(dialog.querySelector('pre img,pre script')).toBeNull();
+});
+
+test('opens the selected pending request in the older run and retains that selection on reconnect',async()=>{
+  const runs=['new','old'].map(id=>({id,status:'running',started_at:'2025-01-01T00:00:00Z',
+    waitingRequests:[{requestId:'request-'+id,kind:'approval',title:id}]}));
+  const view=(id:string)=>({...webRun(id,'a'),status:'running',versionId:'v-a',interactions:[{
+    id:'request-'+id,runId:id,versionId:'v-a',tokenId:'token',nodeId:'verify',kind:'approval',status:'open',revision:0,
+    snapshot:{title:id,round:1,summary:'{"inputs":{"result":"ready"}}'}
+  }]});
+  const web=await loadWeb({handle:request=>{
+    if(request.path==='/api/workflows/a/runs')return runs;
+    if(request.path==='/api/runs/old')return view('old');
+    if(request.path==='/api/runs/new')return view('new');
+  }});
+  await web.socket.open();
+  expect(web.evaluate('currentRun.id')).toBe('new');
+  await web.evaluate<Promise<void>>('presentLogs()');
+  web.select('[data-run-id="old"][data-request-id="request-old"]').click();
+  await vi.waitFor(()=>expect(web.evaluate('currentRun.id')).toBe('old'));
+  expect(web.select('[data-human-request="request-old"]').textContent).toContain('等待人工审批');
+  web.socket.receive({type:'run',run:view('new')});
+  await web.socket.open();
+  expect(web.evaluate('currentRun.id')).toBe('old');
+  expect(web.document.querySelector('[data-human-request="request-new"]')).toBeNull();
 });

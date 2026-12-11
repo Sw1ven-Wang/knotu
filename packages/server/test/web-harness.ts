@@ -42,6 +42,8 @@ export async function loadWeb({workflow='a',handle,claudeSandbox=true,storedOnbo
   const connections:MockWebSocket[]=[];
   class MockWebSocket {
     onmessage?:(event:{data:string})=>void;
+    onopen?:()=>void|Promise<void>;
+    open(){return this.onopen?.();}
     constructor(){connections.push(this);}
     receive(message:unknown){this.onmessage?.({data:JSON.stringify(message)});}
   }

@@ -147,6 +147,7 @@ function approvalCards(run){
   const state=request.status==='open'?'等待人工审批':request.status==='cancelled'?'审批已取消':
    answer?.decision==='approve'?'已批准':'已驳回';
   const card=planCard(state,'clipboard-list','','approvalCard');
+  card.dataset.humanRequest=request.id;card.tabIndex=-1;
   const heading=document.createElement('p');heading.className='approvalTitle';heading.textContent=snapshot.title;card.append(heading);
   const version=document.createElement('small');version.textContent='正式版本 v'+run.versionNumber+' · 第 '+snapshot.round+' 轮';card.append(version);
   if(snapshot.instructions){const instructions=document.createElement('p');instructions.textContent=snapshot.instructions;card.append(instructions)}
@@ -213,6 +214,7 @@ function questionCards(run,sessionId){
   const pending=request.status==='open';
   const card=planCard(pending?'等待用户回答':request.status==='cancelled'?'提问已取消':'已回答',
    'circle-help','','approvalCard questionCard');
+  card.dataset.humanRequest=request.id;card.tabIndex=-1;
   const from=document.createElement('small');
   from.textContent=request.snapshot.title+' · 第 '+request.sequence+' 个问题';
   const question=document.createElement('p');question.className='userQuestion';question.textContent=request.snapshot.question;

@@ -245,7 +245,7 @@ function templates(title='编码 Agent 模板'){
 async function presentLogs(){
  openDialog('运行记录','<label>历史运行<select id="runHistory"><option value="">当前运行</option></select></label>'+
   '<div class="flex"><button type="button" id="workflowUsage">工作流用量</button><button type="button" id="historyDelete" hidden>删除运行</button></div>'+
-  '<div id="historyUsage"></div><div id="entries"></div>');drawLogs();
+  '<div id="historyPending"></div><div id="historyUsage"></div><div id="entries"></div>');drawLogs();
  const select=$('#runHistory');
  const usage=$('#historyUsage'), remove=$('#historyDelete');
  remove.hidden=currentRun?.status!=='done';
@@ -257,6 +257,20 @@ async function presentLogs(){
  try{
   const runs=await cliApi('workflows/'+graph.uid+'/runs');
   if(!select.isConnected)return;
+  const pending=$('#historyPending'),waiting=runs.flatMap(run=>(run.waitingRequests??[]).map(request=>({run,request})));
+  if(waiting.length){
+   const heading=document.createElement('h3');heading.textContent='待办';pending.append(heading);
+   const items=document.createElement('ul');
+   for(const {run,request} of waiting){
+    const item=document.createElement('li');
+    const label=[request.kind==='approval'?'待审批':'待回答',request.title,
+      run.status==='paused'?'已暂停':null,new Date(run.started_at).toLocaleString()].filter(Boolean).join(' · ');
+    const button=planButton(label,()=>openPendingRequest(run.id,request.requestId).catch(error=>report(error.message)));
+    button.dataset.runId=run.id;button.dataset.requestId=request.requestId;
+    item.append(button);items.append(item);
+   }
+   pending.append(items);
+  }
   for(const run of runs)if(run.id!==currentRun?.id)select.add(new Option(new Date(run.started_at).toLocaleString()+' · '+
     (humanWaitingLabel(run)||({running:'运行中',paused:'已暂停',done:'已结束'})[run.status]),run.id));
   select.onchange=async()=>{

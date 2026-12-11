@@ -1,4 +1,15 @@
 let currentRun=null,runSocket=null,runAction=false;
+const pinnedRunKey=()=> 'weave.pendingRun.'+graph.uid;
+function pinnedRun(){return sessionStorage.getItem(pinnedRunKey());}
+async function openPendingRequest(runId,requestId){
+ const workflowId=graph.uid,run=await cliApi('runs/'+runId);
+ if(graph.uid!==workflowId||run.workflowId!==workflowId)return;
+ sessionStorage.setItem(pinnedRunKey(),runId);
+ dlg.close();applyRun(run,true);
+ const card=[...document.querySelectorAll('[data-human-request]')].find(item=>item.dataset.humanRequest===requestId);
+ card?.scrollIntoView?.({block:'nearest'});
+ card?.focus();
+}
 let editCanvas,canvasRunVersion,frozenRun=webState.frozenRun,frozenRequest;
 function alignRunCanvas(run){
  if(run.status!=='running'){
@@ -64,6 +75,7 @@ function displayRecord(entry){
  return {...entry,output:JSON.stringify(data,null,2)};
 }
 function applyRun(run,show=false){
+ if(!show&&pinnedRun()&&run.id!==pinnedRun())return;
  if(!show&&currentRun?.status==='running'&&currentRun.id!==run.id)return;
  if(run.workflowId!==graph.uid||currentRun?.id===run.id&&currentRun.revision>run.revision)return;
  const changed=JSON.stringify(currentRun?.conflict)!==JSON.stringify(run.conflict)||JSON.stringify(currentRun?.release)!==JSON.stringify(run.release)||
@@ -102,7 +114,11 @@ function applyRun(run,show=false){
 async function changeRun(path,payload){
  if(runAction)return;
  runAction=true;
- try{const run=await cliApi(path,'POST',payload);applyRun(run,true)}
+ try{
+  const run=await cliApi(path,'POST',payload);
+  if(path.startsWith('workflows/'))sessionStorage.removeItem(pinnedRunKey());
+  applyRun(run,true);
+ }
  catch(error){if(error.data?.blocked)showPreflight(error.data);report(error.message)}
  finally{runAction=false}
 }
@@ -294,7 +310,9 @@ function listenRuns(){
   try{
    await Promise.all([syncPlanning(),refreshDesigns()]);
    const runs=await cliApi('workflows/'+graph.uid+'/runs');
-   const run=runs.find(item=>item.status==='running')||runs[0];
+   const pinned=runs.find(item=>item.id===pinnedRun());
+   if(!pinned)sessionStorage.removeItem(pinnedRunKey());
+   const run=pinned||runs.find(item=>item.status==='running')||runs[0];
    if(run)applyRun(await cliApi('runs/'+run.id));
    window.dispatchEvent(new Event('weave:session-refresh'));
   }catch(error){report(error.message)}

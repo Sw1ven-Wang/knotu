@@ -496,8 +496,12 @@ export class Store {
     this.workflow(id);
     return this.db.prepare(`SELECT r.id,workflow_version_id,r.status,reason,started_at,
       (SELECT count(*) FROM human_requests h WHERE h.run_id=r.id AND h.kind='approval' AND h.status='open' AND r.status<>'done') AS waitingApprovals,
-      (SELECT count(*) FROM human_requests h WHERE h.run_id=r.id AND h.kind='question' AND h.status='open' AND r.status<>'done') AS waitingAnswers
-      FROM runs r WHERE workflow_id=? ORDER BY r.rowid DESC`).all(id);
+      (SELECT count(*) FROM human_requests h WHERE h.run_id=r.id AND h.kind='question' AND h.status='open' AND r.status<>'done') AS waitingAnswers,
+      (SELECT json_group_array(json_object('requestId',h.id,'kind',h.kind,'title',json_extract(h.prompt_json,'$.title')))
+        FROM human_requests h WHERE h.run_id=r.id AND h.status='open' AND r.status<>'done') AS requests_json
+      FROM runs r WHERE workflow_id=? ORDER BY r.rowid DESC`).all(id).map(({requests_json,...run})=>({
+        ...run,id:String(run.id),waitingRequests:JSON.parse(String(requests_json))
+      }));
   }
   assertRunRemovable(id:string){
     const run=this.run(id);

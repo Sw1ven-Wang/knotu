@@ -63,6 +63,11 @@ function humanWaitingLabel(entry){
  const approvals=entry?.waitingApprovals??0,answers=entry?.waitingAnswers??0;
  return [approvals?'等待你的审批（'+approvals+'）':'',answers?'等待你的回答（'+answers+'）':''].filter(Boolean).join(' · ');
 }
+const workspaceTitle=document.title;
+function updatePendingTitle(){
+ const count=readDesigns().reduce((sum,entry)=>sum+(entry.waitingApprovals??0)+(entry.waitingAnswers??0),0);
+ document.title=count?'('+count+') '+workspaceTitle:workspaceTitle;
+}
 function updateWorkflowActivity(id,status,waiting={}){
  const entry=readDesigns().find(item=>item.id===id);
  activityUpdates.set(id,{clock:++activityClock,status,waiting});
@@ -71,6 +76,7 @@ function updateWorkflowActivity(id,status,waiting={}){
  if(entry.activeRunStatus===status&&humanWaitingLabel(entry)===humanWaitingLabel(waiting))return;
  entry.activeRunStatus=status;
  Object.assign(entry,{waitingApprovals:0,waitingAnswers:0},waiting);
+ updatePendingTitle();
  window.dispatchEvent(new CustomEvent('weave:history-change',{detail:{id}}));
 }
 async function refreshDesigns(){
@@ -79,6 +85,7 @@ async function refreshDesigns(){
   const update=activityUpdates.get(entry.id);
   return update?.clock>clock?{...entry,activeRunStatus:update.status,...update.waiting,hasRuns:true}:entry;
  });
+ updatePendingTitle();
  window.dispatchEvent(new CustomEvent('weave:history-change',{detail:{indexChanged:true}}));
 }
 let saveChain=Promise.resolve(), pendingSave, saveTimer, saveConflict;

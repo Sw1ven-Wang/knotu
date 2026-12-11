@@ -71,7 +71,9 @@
     if(panel.hidden||panel.inert||!row)return;
     const entry=readDesigns().find(item=>item.id===id);
     const human=humanWaitingLabel(entry);
-    const status=human||{running:'运行中',paused:'已暂停'}[entry?.activeRunStatus];
+    const status=human&&entry?.activeRunStatus==='paused'?
+      ['已暂停',entry.waitingApprovals?'待审批 '+entry.waitingApprovals:null,entry.waitingAnswers?'待回答 '+entry.waitingAnswers:null].filter(Boolean).join(' · '):
+      human||{running:'运行中',paused:'已暂停'}[entry?.activeRunStatus];
     const description=[status,preview(id)].filter(Boolean).join(' · ');
     row.querySelector('.historyRunBadge')?.remove();
     if(status){
