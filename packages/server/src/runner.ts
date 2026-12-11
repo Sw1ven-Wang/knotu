@@ -1,3 +1,4 @@
+import { createTurnTemp, registerTurnTempChild } from './turn-temp.js';
 import { promptText, type PromptSection } from './turn-prompt.js';
 import { CLI_IDS } from '@knotu/core';
 import { adapters } from './adapters/index.js';
@@ -5,7 +6,7 @@ import type { CliAdapterSpec } from './adapters/types.js';
 import { json, object, resultLimit } from './adapters/protocol.js';
 import { spawn, execFile } from 'node:child_process';
 import { accessSync, constants, statSync } from 'node:fs';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -183,7 +184,7 @@ export function makeAdapter<Id extends string = Cli>(id:Id, workspace:string, ti
         signal.throwIfAborted();
         const command = commandFor(id,spec,workspace);
         if (!command) throw Error('项目电脑找不到 ' + spec.label + '（' + spec.command + '）。');
-        temp = await mkdtemp(join(tmpdir(), 'knotu-step-'));
+        temp = await createTurnTemp();
         const output = join(temp, 'last-message'), planning = options.planning ?? false;
         const restricted=options.projectConfigRestricted&&spec.restrictedProject!=='settings';
         const neutral=planning||restricted||options.trustedReview&&!spec.reviewInCheckout;
@@ -391,6 +392,7 @@ export function makeAdapter<Id extends string = Cli>(id:Id, workspace:string, ti
         });
         stdin.on('error', () => {});
         try {
+          if(child.pid)await registerTurnTempChild(temp,child.pid);
           if (child.pid && options.onProcess) {
             identity = await identifyProcess(child.pid);
             const registration=options.onProcess(identity);

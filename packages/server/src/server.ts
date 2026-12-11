@@ -1,3 +1,4 @@
+import { cleanOrphanTurnTemps } from './turn-temp.js';
 import { lockProject } from './project-lock.js';
 import { redactObservability } from './cli-environment.js';
 import { homeIsolationStatus, homeIsolationMessage } from './member-isolation.js';
@@ -587,6 +588,7 @@ export async function startServer(options: ServerOptions) {
     engine.tools.origin='http://127.0.0.1:'+port;
     if(engine.runner instanceof ProcessExecutionRunner)await engine.runner.connect();
     await engine.recover();
+    await cleanOrphanTurnTemps();
     if(database!==':memory:'&&store.claimWriter())remedies.recoveredWriter();
     expires=Date.now()+(options.bootstrapTtlMs??5*60_000);
     ready = true;
