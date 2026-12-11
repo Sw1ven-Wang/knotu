@@ -748,7 +748,7 @@ test('uses explicit restricted Claude flags on initial and resumed ordinary writ
   await writeFile(join(directory,'.claude','settings.json'),'{"hooks":{}}');
   git(directory,['add','.claude/settings.json']);
   git(directory,['commit','-m','tracked Claude configuration']);
-  const writer=agent('writer','claude',{workspace:'worktree',permission:'workspace-write',
+  const writer=agent('writer','claude',{workspace:'worktree',permission:hasClaudeSandbox?'workspace-write':'workspace-write-no-shell',
     prompt:'[assert-untrusted-config] [remind]'});
   const saved=await api('workflows','POST',{graph:linear('受限写入',writer)},201);
   const path='workflows/'+saved.id;

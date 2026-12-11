@@ -15,7 +15,8 @@ test('paginates 1750 events through the actual CLI stream without dropping the t
     expect(data.events.length).toBeLessThanOrEqual(200);
     expect(data.discarded).toBe(0);
     if(tail){
-      expect(data.events.at(-1)?.event.kind).toBe('turn_end');
+      // stderr diagnostics can arrive after the final stdout protocol frame.
+      expect(data.events.findLast(row=>row.event.kind!=='stderr')?.event.kind).toBe('turn_end');
       expect(data.events.some(row=>row.event.text?.includes('检查记录 1750'))).toBe(true);
       tail=false;
     }
@@ -81,7 +82,7 @@ test('keeps the tail and classification of a greater-than-two-MiB tool event',as
   const command=events.find(({event}:{event:{kind:string}})=>event.kind==='command').event;
   expect(command).toMatchObject({kind:'command',command:'fixture',output:expect.stringContaining('长工具输出结尾')});
   expect(Buffer.byteLength(JSON.stringify(command))).toBeLessThanOrEqual(256*1024);
-  expect(events.at(-1).event.kind).toBe('turn_end');
+  expect(events.findLast((row:{event:{kind:string}})=>row.event.kind!=='stderr')?.event.kind).toBe('turn_end');
 },18000);
 
 test.skipIf(!hasBwrapIsolation)('hides the observation database and WAL from the isolated agent',async()=>{

@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { expect, test, vi } from 'vitest';
 import { compilePlan } from '@knotu/core';
 import { startServer } from '../src/server.js';
+import { invalidateSchemaSupport } from '../src/runner.js';
 import { agent, api, app, connect, directory, fixtureRoot, initArtifactRepo, event, linear, replaceApp, runStatus } from './server-fixture.js';
 
 type Session = ReturnType<typeof app.engine.planning.create>;
@@ -421,6 +422,7 @@ test.each(['codex','claude','antigravity'])('sends strict schemas for each %s pl
 },16000);
 
 test.each(['flag','schema','help'])('falls back to text planning when native support fails (%s)',async kind=>{
+  invalidateSchemaSupport();
   const log=join(fixtureRoot,'fallback.ndjson');
   vi.stubEnv('FAKE_SCHEMA_LOG',log);
   if(kind==='help')vi.stubEnv('FAKE_SCHEMA_HELP','0');
