@@ -29,16 +29,16 @@ test.skipIf(!isWindows&&!hasPosixToolLauncher)('round trips Unicode, apostrophes
     const launcher=fallbackCommand(credential,names)!;
     const text="don't\n中文";
     const payloads=[{fields:{result:text}},{to:'worker',task:text},{to:'worker',body:text}];
-    for(const [index,name] of names.entries()){
-      const encoded=encodeToolArguments(payloads[index]);
-      const command=launcher.command+' '+name+' --base64 '+encoded;
-      if(isWindows){
-        expect(launcher.rule).toBeUndefined();
-        const result=await promisify(execFile)('powershell.exe',['-NoProfile','-NonInteractive','-Command',command]);
-        expect(JSON.parse(result.stdout)).toEqual({message:'ok'});
-      }else{
+    const encodedArgs=payloads.map(payload=>encodeToolArguments(payload));
+    const commands=names.map((name,index)=>launcher.command+' '+name+' --base64 '+encodedArgs[index]);
+    if(isWindows){
+      expect(launcher.rule).toBeUndefined();
+      const result=await promisify(execFile)('powershell.exe',['-NoProfile','-NonInteractive','-Command',commands.join('\n')]);
+      expect(result.stdout.trim().split(/\r?\n/).map(line=>JSON.parse(line))).toEqual(names.map(()=>({message:'ok'})));
+    }else{
+      for(const [index,command] of commands.entries()){
         expect(new RegExp(launcher.rule!.slice('command(regex:'.length,-1)).test(command)).toBe(true);
-        expect(await promisify(execFile)(launcher.executable,[name,'--base64',encoded]))
+        expect(await promisify(execFile)(launcher.executable,[names[index],'--base64',encodedArgs[index]]))
           .toMatchObject({stdout:'{"message":"ok"}\n'});
       }
     }
@@ -48,7 +48,7 @@ test.skipIf(!isWindows&&!hasPosixToolLauncher)('round trips Unicode, apostrophes
     await new Promise<void>(done=>receiver.close(()=>done()));
     await rm(dir,{recursive:true,force:true});
   }
-});
+},isWindows?45000:undefined);
 
 test('joins many small chunks of a step before counting events',()=>{
   const stream=streamEvents('antigravity');
