@@ -115,7 +115,7 @@ export class Remedies {
       .map(row=>({check:{id:'host.cleanup.'+row.id,label:'节点 '+row.node_key+' · 残留进程',status:'fail',summary:String(row.cleanup_error),durationMs:0},
         target:'派发 '+row.id+' · 节点 '+row.node_key+' · 工作流 '+row.workflow_id,
         remedy:confirm('confirm-process-exit','确认残留进程已结束','请先在系统终端或任务管理器确认该派发的全部残留进程已结束。确认会解除该派发的重试限制。','此确认无法撤销。确认后仍需手动重试。'),
-        run:()=>{this.engine.confirmCleanup(String(row.id));return '已解除重试限制。';}}));
+        run:async()=>{await this.engine.confirmCleanup(String(row.id));return '已解除重试限制。';}}));
   }
 
   private makeTask(check:Issue,remedy:Remedy,run:Task['run'],recheck?:string[],scope?:Scope,target?:string):Task {

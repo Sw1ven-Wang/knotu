@@ -334,7 +334,7 @@ async function chooseRunProjectConfig(config){
    resolve({projectConfigRevision:config.revision,projectConfigMode:mode});
   };
   const trust=planButton('信任当前状态并运行',()=>choose('trust'));
-  trust.disabled=Boolean(config.inFlight);
+  trust.disabled=Boolean(config.inFlight||config.incomplete);
   dlg.append(planButton('使用受限模式运行',()=>choose('restricted'),true),trust);
  });
 }
@@ -347,7 +347,9 @@ function projectConfigCard(run){
    const snapshot=await cliApi(path);
    openDialog('确认项目配置','<p>选择本次运行是否信任当前共享工作区配置。</p>'+projectConfigDetails(snapshot));
    const choose=mode=>{dlg.close();changeRun(path,{mode,revision:snapshot.revision})};
-   dlg.append(planButton('使用受限模式',()=>choose('restricted')),planButton('信任当前状态',()=>choose('trust')));
+   const trust=planButton('信任当前状态',()=>choose('trust'));
+   trust.disabled=Boolean(snapshot.inFlight||snapshot.incomplete);
+   dlg.append(planButton('使用受限模式',()=>choose('restricted'),true),trust);
   }catch(error){report(error.message)}
  }));
  return card;

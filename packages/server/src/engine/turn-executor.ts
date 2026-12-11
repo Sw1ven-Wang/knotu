@@ -1,8 +1,8 @@
 import { poolTool } from './pool.js';
 import { consultationNotice } from '../consultation.js';
 import { adapters } from '../adapters/index.js';
-import { configChanges, configRevision, configSnapshotIssue, projectConfigMatches, runProjectConfig, snapshotProjectConfig } from '../project-config.js';
-import { assertConfigRecovery, configLaunchReview, configReview, openConfigWrite, reconcileConfigWrites } from '../config-review.js';
+import { configChanges, configRevision, configSnapshotIncomplete, projectConfigMatches, projectConfigStatus, runProjectConfig, snapshotProjectConfig } from '../project-config.js';
+import { assertConfigRecovery, configLaunchReview, configReview, configWriteWindows, openConfigWrite, reconcileConfigWrites } from '../config-review.js';
 import { buildPromptSections, promptText, type PromptSection } from '../turn-prompt.js';
 import { setImmediate as yieldIO } from 'node:timers/promises';
 import { canAskUser,maxQuestions } from '../human-requests.js';
@@ -251,19 +251,23 @@ export class TurnExecutor {
       const takeoverConfig=dispatch?.turn_kind==='takeover'&&session?
         this.ctx.store.db.prepare('SELECT mode,snapshot FROM session_config_decisions WHERE session_id=? AND cwd=? ORDER BY id DESC LIMIT 1')
           .get(session.id,cwd):undefined;
+      const observed=watchConfig||takeoverConfig?.mode==='trusted'?await snapshotProjectConfig(cwd):undefined;
+      const configured=row&&await projectConfigStatus(cwd,configBase,
+        savedConfig??this.ctx.store.projectConfigForVersion(row.workflow_version_id),this.ctx.workspace,config?.mode==='trusted',observed);
+      const writerOpen=cwd===this.ctx.workspace&&configWriteWindows(this.ctx.store).some(window=>window.dispatch_id!==dispatch?.id);
       const forcedRestriction=config?.mode==='restricted'&&(!takeoverConfig||row?.status!=='done');
-      const projectConfigRestricted=forcedRestriction||(takeoverConfig ? takeoverConfig.mode==='restricted'||
-        configRevision(snapshotProjectConfig(cwd))!==configRevision(String(takeoverConfig.snapshot)) :
-        Boolean(row&&(config?.mode==='restricted'||!await projectConfigMatches(cwd,configBase,
-        savedConfig??this.ctx.store.projectConfigForVersion(row.workflow_version_id),this.ctx.workspace,config?.mode==='trusted'))));
+      const projectConfigRestricted=writerOpen||forcedRestriction||(takeoverConfig?
+        takeoverConfig.mode==='restricted'||configSnapshotIncomplete(observed)||
+          configRevision(observed??null)!==configRevision(String(takeoverConfig.snapshot)):
+        Boolean(configured&&!configured.matches));
       if(projectConfigRestricted&&dispatch){
         const blocked=adapters[cli].restrictedProject==='read-only'&&(node?.reviewTests||node?.permission!=='read-only');
-        const current=snapshotProjectConfig(cwd);
-        const paths=configChanges(savedConfig,current).map(item=>item.path).slice(0,12);
+        const paths=(takeoverConfig&&observed?configChanges(String(takeoverConfig.snapshot),observed).map(item=>item.path):
+          configured?.paths??[]).slice(0,12);
         const warning=[config?.mode==='restricted'||takeoverConfig?.mode==='restricted'?'用户选择使用受限项目配置。':'项目级 CLI 配置与运行基线不一致。',
           blocked?'当前 CLI 缺少安全的可写启动开关，已阻止此回合。请选择信任当前配置或改用只读节点。':
             '此回合已限制项目设置、hooks 和 MCP。',
-          paths.length?'变化文件：'+paths.join('、'):configSnapshotIssue(current)].filter(Boolean).join(' ');
+          paths.length?'变化文件：'+paths.join('、'):configured?.issue].filter(Boolean).join(' ');
         this.ctx.store.log(dispatch.run_id,[{title:'项目配置警告',nodeId:dispatch.node_key,output:warning}]);
         this.emitTurnEvent(dispatch,this.ctx.sessions.sequence(dispatch.id)+1,{kind:'message',text:warning});
         this.ctx.changed(dispatch.run_id);
@@ -277,7 +281,7 @@ export class TurnExecutor {
         throw Error('原会话无法在当前工作区权限下恢复。请检查工作区后显式重试。');
       if(dispatch&&durableEffects&&!resumedSession&&session?.cli_session_id)
         throw Error('原会话无法在当前工作区权限下恢复。'+manualReplayNotice);
-      if(watchConfig){openConfigWrite(this.ctx.store,dispatch!.id);configWindowOpened=true;}
+      if(watchConfig){openConfigWrite(this.ctx.store,dispatch!.id,observed??null);configWindowOpened=true;}
       const turn = this.ctx.runner.runTurn(cli,{ prompt:promptText(sections),promptSections:sections,
         onPrompt:dispatch?(parts,isolated)=>this.ctx.eventLog.prompt(dispatch.id,parts,isolated):undefined, tools:credential, useMcp, permission:node?.reviewTests?'workspace-write':node?.permission,
         isolation,checkout:effectiveCheckout,readOnlyRoots,outputSchema,reviewTests:node?.reviewTests,projectConfigRestricted,trustedReview:Boolean(reviewing||effectiveCheckout&&node?.permission==='read-only'),
@@ -450,7 +454,7 @@ export class TurnExecutor {
     } finally {
       releaseLease();
       credential?.close();
-      if(configWindowOpened&&!this.ctx.crashing)reconcileConfigWrites(this.ctx.store,dispatch!.id);
+      if(configWindowOpened&&!this.ctx.crashing)await reconcileConfigWrites(this.ctx.store,dispatch!.id);
       if(directory&&dispatch&&!this.ctx.crashing){
         this.ctx.runner.removeTurnDirectory(directory);
         this.ctx.store.db.prepare('UPDATE dispatches SET turn_directory=NULL WHERE id=?').run(dispatch.id);
@@ -458,20 +462,24 @@ export class TurnExecutor {
     }
   }
 
-  reviewTakeoverConfig(id:string){
+  async reviewTakeoverConfig(id:string){
     const session=this.ctx.sessions.get(id);
     if(!session.cwd||!this.ctx.sessions.canTakeOver(session))throw new HttpError(409,'原会话或其执行目录当前不可接管。');
     assertConfigRecovery(this.ctx.store,this.ctx.active);
     const row=this.ctx.store.run(session.run_id);
-    const workspace=session.cwd===this.ctx.workspace?configLaunchReview(this.ctx.store,this.ctx.active):undefined;
-    const current=workspace?.snapshot??snapshotProjectConfig(session.cwd);
+    const workspace=session.cwd===this.ctx.workspace?await configLaunchReview(this.ctx.store,this.ctx.active):undefined;
+    const current=workspace?.snapshot??await snapshotProjectConfig(session.cwd);
     const review={...configReview(this.ctx.store,runProjectConfig(row).snapshot,current),inFlight:Boolean(workspace?.review.inFlight)};
     return {session,current,review};
   }
 
-  configureTakeover(id:string,mode:unknown,revision:unknown){
+  async configureTakeover(id:string,mode:unknown,revision:unknown){
     if(mode!=='trust'&&mode!=='restricted')throw new HttpError(400,'请选择以受限模式续接或信任当前配置。');
-    const {session,current,review}=this.reviewTakeoverConfig(id);
+    const {session,current,review}=await this.reviewTakeoverConfig(id);
+    const latest=this.ctx.sessions.get(id);
+    if(latest.cwd!==session.cwd||latest.cli_session_id!==session.cli_session_id||!this.ctx.sessions.canTakeOver(latest))
+      throw new HttpError(409,'原会话已变化，请重新查看。');
+    if(review.incomplete&&mode==='trust')throw new HttpError(409,'配置扫描尚未完成。请选择受限模式。');
     if(review.inFlight&&mode==='trust')throw new HttpError(409,'共享工作区仍有写入回合。请等它结束后确认配置，或使用受限模式。');
     if(revision!==review.revision)throw new HttpError(409,'项目配置已变化，请重新查看差异。');
     const store=this.ctx.store;
@@ -484,7 +492,7 @@ export class TurnExecutor {
     this.ctx.recovery.assertProcessSafety(this.ctx.sessions.get(id).workflow_id);
     if (!prompt.trim() || prompt.length > 24000) throw new HttpError(400,'请输入有效的对话内容。');
     if (this.ctx.active.size >= this.ctx.maxCli) throw new HttpError(409,'本机 CLI 并发槽位已满，请稍后继续。');
-    const preview=this.reviewTakeoverConfig(id);
+    const preview=await this.reviewTakeoverConfig(id);
     const previousRun=this.ctx.store.run(preview.session.run_id);
     const agent=this.ctx.sessions.node(preview.session);
     const decision=this.ctx.store.db.prepare('SELECT mode,revision FROM session_config_decisions WHERE session_id=? AND cwd=? ORDER BY id DESC LIMIT 1')

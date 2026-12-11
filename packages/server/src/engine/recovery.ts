@@ -17,7 +17,7 @@ export class Recovery {
       const identity = JSON.parse(dispatch.process_json!) as ProcessIdentity;
       this.ctx.store.recordCleanup(dispatch.id, await this.ctx.runner.stopOrphanProcess(identity));
     }
-    reconcileConfigWrites(this.ctx.store);
+    await reconcileConfigWrites(this.ctx.store);
     for(const row of this.ctx.store.db.prepare('SELECT cli,result,process_json FROM environment_deep').all()){
       if(row.process_json&&await this.ctx.runner.stopOrphanProcess(JSON.parse(String(row.process_json)) as ProcessIdentity))
         this.ctx.store.db.prepare('UPDATE environment_deep SET process_json=NULL WHERE cli=?').run(row.cli);
@@ -90,7 +90,7 @@ export class Recovery {
     if (blocked) throw new HttpError(409,blocked.reason);
   }
 
-  confirmCleanup(id: string) {
+  async confirmCleanup(id: string) {
     const row = this.ctx.store.transaction(() => {
       const dispatch = this.ctx.store.dispatch(id);
       if (!dispatch) throw new HttpError(404,'找不到派发。');
@@ -102,7 +102,7 @@ export class Recovery {
       this.ctx.store.writeRun(run.id,this.ctx.store.state(run),run.status,run.reason===dispatch.cleanup_error?'已确认进程清理，可以重试。':run.reason);
       return run;
     });
-    reconcileConfigWrites(this.ctx.store,id);
+    await reconcileConfigWrites(this.ctx.store,id);
     this.ctx.changed(row.id);
     this.ctx.schedule();
     return this.ctx.runView.view(row.id);

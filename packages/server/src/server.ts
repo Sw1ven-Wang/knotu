@@ -13,7 +13,7 @@ import type { Cli, Data, Field } from '@weave/core';
 import { Providers } from './providers.js';
 import { TurnFiles } from './turn-files.js';
 import { Engine } from './engine.js';
-import { configRevision, configSnapshotIssue } from './project-config.js';
+import { configSnapshotIssue, runProjectConfig } from './project-config.js';
 import { configReview, confirmConfigChanges } from './config-review.js';
 import { asObject, fields, graphFrom } from './graph.js';
 import { cliIds } from './runner.js';
@@ -283,10 +283,10 @@ export async function startServer(options: ServerOptions) {
     if (resource === 'sessions' && id) {
       if (action === 'turns' && !child && method === 'GET') return send(response,200,engine.sessions.turns(engine.sessions.get(id),query.get('before')??undefined));
       if(action==='trust-project-config'&&!child&&method==='GET')
-        return send(response,200,engine.reviewTakeoverConfig(id));
+        return send(response,200,await engine.reviewTakeoverConfig(id));
       if(action==='trust-project-config'&&!child&&method==='POST'){
         const data=await body(request);
-        return send(response,200,engine.configureTakeover(id,data.mode,data.revision));
+        return send(response,200,await engine.configureTakeover(id,data.mode,data.revision));
       }
       if (action === 'takeover' && !child && method === 'POST') {
         const data=await body(request);
@@ -357,7 +357,7 @@ export async function startServer(options: ServerOptions) {
         const restrictedNodes=store.version(result.versionId).nodes.flatMap(node=>
           node.type==='agent'&&adapters[node.cli]?.restrictedProject==='read-only'&&
           (node.permission!=='read-only'||node.reviewTests)?[{id:node.id,name:node.name,cli:node.cli}]:[]);
-        return send(response,200,{...result,projectConfig:{...engine.reviewLaunchConfig().review,restrictedNodes},versionNumber:store.versionNumber(id,result.versionId),
+        return send(response,200,{...result,projectConfig:{...(await engine.reviewLaunchConfig()).review,restrictedNodes},versionNumber:store.versionNumber(id,result.versionId),
           pendingDraft:engine.planning.hasPendingDraft(id)});
       }
       if (id && action === 'runs' && !child) {
@@ -410,12 +410,14 @@ export async function startServer(options: ServerOptions) {
         return send(response,200,engine.setAutoResume(id,data.at));
       }
       if(action==='trust-project-config'&&!child&&method==='GET')
-        return send(response,200,configReview(store,store.run(id).project_config,engine.reviewLaunchConfig().snapshot));
+        return send(response,200,configReview(store,runProjectConfig(store.run(id)).snapshot,(await engine.reviewLaunchConfig()).snapshot));
       if(action==='trust-project-config'&&!child&&method==='POST'){
         const row=store.run(id);
         if(row.status==='done')throw new HttpError(409,'只能更新尚未结束的运行。');
         const {mode,revision}=await optionalBody(request);
-        const {snapshot,review}=engine.reviewLaunchConfig();
+        const {snapshot,review}=await engine.reviewLaunchConfig();
+        if(store.run(id).status==='done')throw new HttpError(409,'只能更新尚未结束的运行。');
+        if(review.incomplete&&mode!=='restricted')throw new HttpError(409,'配置扫描尚未完成。请选择受限模式。');
         if(review.inFlight&&mode!=='restricted')
           throw new HttpError(409,'共享工作区仍有写入回合。请等它结束后确认配置，或使用受限模式。');
         if((review.pending||review.requiresDecision||revision!==undefined)&&revision!==review.revision)throw new HttpError(409,'项目配置已变化，请重新查看差异。');
@@ -426,8 +428,9 @@ export async function startServer(options: ServerOptions) {
           store.db.prepare('UPDATE runs SET project_config=?,project_config_mode=? WHERE id=?')
             .run(snapshot,mode==='restricted'?'restricted':'trusted',id);
           if(mode!=='restricted')confirmConfigChanges(store,snapshot,true);
-          store.log(id,[{title:'用户重新信任项目配置',output:mode==='restricted'?'用户选择本次运行使用受限模式。':
-            ['用户确认了本次运行的共享工作区配置。',configSnapshotIssue(snapshot)].filter(Boolean).join(' ')}]);
+          store.log(id,[{title:'用户重新信任项目配置',output:[
+            mode==='restricted'?'用户选择本次运行使用受限模式。':'用户确认了本次运行的共享工作区配置。',
+            '快照版本 '+review.revision,configSnapshotIssue(snapshot)].filter(Boolean).join(' ')}]);
         });
         return send(response,200,engine.view(id));
       }

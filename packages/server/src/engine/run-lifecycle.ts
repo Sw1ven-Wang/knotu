@@ -5,7 +5,7 @@ import { cliIds } from '../runner.js';
 import { HttpError } from '../store.js';
 import { teamReleaseIssues } from '../team-release.js';
 import { configLaunchReview, confirmConfigChanges } from '../config-review.js';
-import { configRevision, configSnapshotIssue } from '../project-config.js';
+import { configSnapshotIssue } from '../project-config.js';
 import { manualReplayNotice, manualReplayRequired } from '../turn-failure.js';
 import type { EngineRuntime } from './runtime.js';
 
@@ -61,16 +61,19 @@ export class RunLifecycle {
     }
     const state = createRun(graph);
     const store=this.ctx.store;
-    const {snapshot:current,review}=configLaunchReview(store,this.ctx.active);
+    const {snapshot:current,review}=await configLaunchReview(store,this.ctx.active);
+    if(store.workflow(workflowId).version_id!==version.version_id)throw new HttpError(409,'画布已更新，请重新运行。');
+    this.ctx.maintenance.assertWorkflowAvailable(workflowId);
+    this.ctx.recovery.assertProcessSafety(workflowId);
     const snapshot=current??'null';
     if(review.inFlight&&projectConfig?.mode==='trust')
       throw new HttpError(409,'共享工作区仍有写入回合。请等它结束后确认配置，或使用受限模式。');
-    if(projectConfig&&projectConfig.revision!==configRevision(snapshot))
+    if(projectConfig&&projectConfig.revision!==review.revision)
       throw new HttpError(409,'项目配置已变化，请重新查看差异。');
     if(review.requiresDecision&&!projectConfig)
       throw new HttpError(409,'项目配置需要确认。请查看差异后选择受限模式或信任当前配置。');
-    const mode=projectConfig?.mode==='restricted'?'restricted':
-      'trusted';
+    if(review.incomplete&&projectConfig?.mode==='trust')throw new HttpError(409,'配置扫描尚未完成。请选择受限模式。');
+    const mode=projectConfig?.mode==='restricted'?'restricted':'trusted';
     store.transaction(()=>{
       store.db.prepare("INSERT INTO runs (id,workflow_id,workflow_version_id,status,state_json,started_at,base_sha,workspace_defaults,project_config,project_config_mode) VALUES (?,?,?,'running',?,?,?,2,?,?)")
         .run(id,workflowId,version.version_id,JSON.stringify(state),store.timestamp(),base,snapshot,mode);

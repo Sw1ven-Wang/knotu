@@ -55,7 +55,9 @@ function renderSessionControls(panel,session){
     try{await cliApi(path,'POST',{mode,revision:snapshot.revision});dlg.close();await refreshSessionPanel()}
     catch(error){report(error.message)}
    };
-   dlg.append(planButton('以受限模式续接',()=>choose('restricted'),true),planButton('信任当前配置',()=>choose('trust')));
+   const trust=planButton('信任当前配置',()=>choose('trust'));
+   trust.disabled=Boolean(snapshot.inFlight||snapshot.incomplete);
+   dlg.append(planButton('以受限模式续接',()=>choose('restricted'),true),trust);
   }catch(error){report(error.message)}
  });
  form.append(settings);

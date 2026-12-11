@@ -472,7 +472,7 @@ export class Engine {
   }
 
   complete(id:string,result:DispatchResult){return this.completion.complete(id,result);}
-  reviewTakeoverConfig(id:string){return this.turn.reviewTakeoverConfig(id).review;}
+  async reviewTakeoverConfig(id:string){return (await this.turn.reviewTakeoverConfig(id)).review;}
   configureTakeover(id:string,mode:unknown,revision:unknown){return this.turn.configureTakeover(id,mode,revision);}
   takeover(id:string,prompt:string){return this.turn.takeover(id,prompt);}
 

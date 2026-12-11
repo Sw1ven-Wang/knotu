@@ -55,7 +55,7 @@ export function removeLegacyWorkspaceToken(database:string) {
 export class Store {
   observationSecrets:()=>string[]=()=>[];
   projectConfigWorkspace='';
-  projectConfigSnapshot:()=>string|null=()=>null;
+  projectConfigSnapshot:()=>Promise<string|null>=async()=>null;
   retentionDays(configured?:number) {
     if(configured!==undefined&&(!Number.isSafeInteger(configured)||configured<0||configured>365))
       throw Error('隔离工作区保留天数必须是 0–365 的整数。');
@@ -447,8 +447,9 @@ export class Store {
       if(!forceVersion&&isDeepStrictEqual(JSON.parse(previous.graph_json),JSON.parse(normalized)))return {id,versionId:previous.version_id};
       this.db.prepare('UPDATE workflows SET name=?,updated_at=? WHERE id=?').run(graph.name, now, id);
     }
-    this.db.prepare('INSERT INTO workflow_versions (id,workflow_id,graph_json,created_at,project_config) VALUES (?,?,?,?,?)')
-      .run(versionId,id,normalized,now,this.projectConfigSnapshot());
+    // New Runs capture their baseline at launch. Older version snapshots remain readable.
+    this.db.prepare('INSERT INTO workflow_versions (id,workflow_id,graph_json,created_at) VALUES (?,?,?,?)')
+      .run(versionId,id,normalized,now);
     return { id, versionId };
   }
   pin(id: string, value: boolean) {
