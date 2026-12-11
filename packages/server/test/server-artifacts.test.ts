@@ -754,3 +754,25 @@ test('uses explicit restricted Claude flags on initial and resumed ordinary writ
   expect(ids).toHaveLength(2);
   expect(ids[0]).toBe(ids[1]);
 },14000);
+
+test.skipIf(process.platform==='win32')('requires external link confirmation for both run entry points and remembers the exact target fingerprint',async()=>{
+  const external=join(fixtureRoot,'external-rules.md');
+  await writeFile(external,'first external snapshot');
+  await symlink(external,join(directory,'AGENTS.md'));
+  const saved=await api('workflows','POST',{graph:linear('外部配置',agent('reader','codex',{permission:'read-only'}))},201);
+  const path='workflows/'+saved.id;
+  const preflight=await api(path+'/preflight','POST');
+  expect(preflight.projectConfig).toMatchObject({requiresDecision:true,confirmed:false,issue:expect.stringContaining('AGENTS.md')});
+  await api(path+'/runs','POST',undefined,409);
+  const fromPreflight=path+'/runs?preflight='+preflight.versionId;
+  await api(fromPreflight,'POST',undefined,409);
+  const first=await api(fromPreflight,'POST',{projectConfigRevision:preflight.projectConfig.revision,projectConfigMode:'trust'},201);
+  await runStatus(first.id,'done');
+  expect((await api(path+'/preflight','POST')).projectConfig).toMatchObject({requiresDecision:false,confirmed:true});
+  await writeFile(external,'other external snapshot');
+  const {projectConfig:next}=await api(path+'/preflight','POST');
+  expect(next).toMatchObject({requiresDecision:true,confirmed:false});
+  expect(next.revision).not.toBe(preflight.projectConfig.revision);
+  expect(next.changes).toContainEqual(expect.objectContaining({path:'AGENTS.md',change:'modified'}));
+  await api(fromPreflight,'POST',undefined,409);
+},14000);

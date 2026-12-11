@@ -44,7 +44,9 @@ async function runOnboarding(cli){
   const {id}=onboardingExample;
   const preflight=await cliApi('workflows/'+id+'/preflight','POST');
   if(preflight.blocked)throw Error(preflight.issues.filter(issue=>issue.status==='fail').map(issue=>issue.summary).join('。')||'运行前检查未通过。');
-  const run=await cliApi('workflows/'+id+'/runs?preflight='+encodeURIComponent(preflight.versionId),'POST');
+  const choice=await chooseRunProjectConfig(preflight.projectConfig);
+  if(!choice){onboardingBusy=false;paintPlannerMessages();return;}
+  const run=await cliApi('workflows/'+id+'/runs?preflight='+encodeURIComponent(preflight.versionId),'POST',choice);
   setOnboarding({status:'completed',workflowId:id,runId:run.id});
   sessionStorage.setItem(selectedWorkflowKey,id);
   sessionStorage.setItem('weave.panel.'+id,'chat');

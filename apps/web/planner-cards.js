@@ -312,6 +312,21 @@ function projectConfigDetails(snapshot){
  return (snapshot.issue?'<p>'+esc(snapshot.issue)+'</p>':'')+
   (snapshot.changes?.length?'<ul>'+snapshot.changes.map(item=>'<li>'+esc(actions[item.change]+' '+item.path)+'</li>').join('')+'</ul>':'');
 }
+async function chooseRunProjectConfig(config){
+ if(!config?.requiresDecision)return {};
+ return new Promise(resolve=>{
+  openDialog('运行前确认项目配置',projectConfigDetails(config)+
+   '<p>信任当前配置允许 CLI 载入项目设置、hooks 和 MCP。外部链接可能引用工作区之外的配置。</p>');
+  const close=()=>resolve(null);
+  dlg.addEventListener('close',close,{once:true});
+  const choose=mode=>{
+   dlg.removeEventListener('close',close);
+   dlg.close();
+   resolve({projectConfigRevision:config.revision,projectConfigMode:mode});
+  };
+  dlg.append(planButton('使用受限模式运行',()=>choose('restricted'),true),planButton('信任当前状态并运行',()=>choose('trust')));
+ });
+}
 function projectConfigCard(run){
  if(!run.projectConfigWarning||run.status==='done')return null;
  const card=planCard('项目配置已变化','lock','<p>'+esc(run.projectConfigWarning)+'</p>');

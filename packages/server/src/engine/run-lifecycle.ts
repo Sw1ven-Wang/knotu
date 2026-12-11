@@ -4,7 +4,7 @@ import { createRun, resume, validateGraph, worktreeDefaults } from '@weave/core'
 import { cliIds } from '../runner.js';
 import { HttpError } from '../store.js';
 import { teamReleaseIssues } from '../team-release.js';
-import { assertConfigRecovery, confirmConfigChanges, pendingConfigChanges, recordConfigChanges } from '../config-review.js';
+import { assertConfigRecovery, configReview, confirmConfigChanges, recordConfigChanges } from '../config-review.js';
 import { configRevision, configSnapshotIssue } from '../project-config.js';
 import { manualReplayNotice, manualReplayRequired } from '../turn-failure.js';
 import type { EngineRuntime } from './runtime.js';
@@ -67,19 +67,19 @@ export class RunLifecycle {
       const previous=store.run(writer.run_id).project_config;
       if(previous)recordConfigChanges(store,writer.run_id,previous,snapshot);
     }
-    const pending=pendingConfigChanges(store,snapshot);
+    const review=configReview(store,undefined,snapshot);
     if(projectConfig&&projectConfig.revision!==configRevision(snapshot))
       throw new HttpError(409,'项目配置已变化，请重新查看差异。');
-    if(pending.length&&!projectConfig)
-      throw new HttpError(409,'发现上次运行留下的项目配置变化，请查看差异并确认后启动。');
+    if(review.requiresDecision&&!projectConfig)
+      throw new HttpError(409,'项目配置需要确认。请查看差异后选择受限模式或信任当前配置。');
     const mode=projectConfig?.mode==='restricted'?'restricted':
-      projectConfig?.mode==='trust'||!configSnapshotIssue(snapshot)?'trusted':'pending';
+      'trusted';
     store.transaction(()=>{
       store.db.prepare("INSERT INTO runs (id,workflow_id,workflow_version_id,status,state_json,started_at,base_sha,workspace_defaults,project_config,project_config_mode) VALUES (?,?,?,'running',?,?,?,2,?,?)")
         .run(id,workflowId,version.version_id,JSON.stringify(state),store.timestamp(),base,snapshot,mode);
-      if(projectConfig?.mode==='trust'||!projectConfig&&!configSnapshotIssue(snapshot))confirmConfigChanges(store,snapshot);
+      if(projectConfig?.mode==='trust'||!projectConfig&&(review.confirmed||!review.issue))confirmConfigChanges(store,snapshot,projectConfig?.mode==='trust');
       if(projectConfig)store.log(id,[{title:projectConfig.mode==='restricted'?'用户选择受限项目配置':'用户确认项目配置',
-        output:[configSnapshotIssue(snapshot),...pending.map(item=>item.path)].filter(Boolean).join('\n')}]);
+        output:['快照版本 '+review.revision,configSnapshotIssue(snapshot),...review.changes.map(item=>item.path)].filter(Boolean).join('\n')}]);
     });
     if(startWarning)this.ctx.store.log(id,[{title:'共享工作区',output:startWarning}]);
     this.ctx.changed(id);

@@ -11,7 +11,7 @@ const locations = [
 ];
 const maxFiles=1024, largeFile=16*1024*1024;
 type Format='sha1'|'sha256';
-type Entry=[name:string,mode:boolean|'link',hash:string,info?:{size?:number;target?:string;kind?:'internal'|'external'|'broken'}];
+type Entry=[name:string,mode:boolean|'link',hash:string,info?:{size?:number;target?:string;kind?:'internal'|'external'|'broken'; external?:string}];
 type Scan={entries:Entry[];issue?:string;targets:string[]};
 export const restrictedProjectConfig='!restricted';
 const explicitTrust='!trusted:';
@@ -61,6 +61,17 @@ function fileDigest(path:string,info:Stats,format:Format){
   }finally{closeSync(file);}
 }
 
+function externalFingerprint(path:string,format:Format){
+  try{
+    const resolved=realpathSync(path);
+    const info=lstatSync(resolved);
+    if(info.isFile()&&info.size<=1024*1024)return 'file:'+fileDigest(resolved,info,format);
+    return JSON.stringify([info.isDirectory()?'directory':info.isFile()?'large file':'special',info.dev,info.ino,info.size,info.mtimeMs,info.ctimeMs]);
+  }catch(error){
+    return 'unavailable:'+((error as NodeJS.ErrnoException).code??'unknown');
+  }
+}
+
 function fingerprint(root:string,paths:string[],format:Format):Scan{
   const entries:Entry[]=[],seen=new Set<string>(),targets=new Set<string>();
   let issue:string|undefined;
@@ -91,7 +102,9 @@ function fingerprint(root:string,paths:string[],format:Format):Scan{
           }
         }
         if(kind==='external')issue??='存在指向项目之外的配置链接：'+name;
-        entries.push([name,'link',hashBlob(format,Buffer.from(target)),{target,kind}]);
+        entries.push([name,'link',hashBlob(format,Buffer.from(target)),{
+          target,kind,...(kind==='external'?{external:externalFingerprint(dest,format)}:{})
+        }]);
       }else if(info.isDirectory()){
         if(realpathSync(path)!==path)throw Error('重定向目录');
         const directory=opendirSync(path);

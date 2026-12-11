@@ -62,10 +62,16 @@ export function configReview(store:Store,previous?:string|null,snapshot=store.pr
   const saved=store.db.prepare("SELECT value FROM workspace_settings WHERE key='trustedProjectConfig'").get()?.value;
   const changes=new Map(configChanges(previous??(typeof saved==='string'?saved:snapshot),snapshot).map(item=>[item.path,item]));
   for(const item of pending)changes.set(item.path,item);
-  return {changes:[...changes.values()],pending:pending.length,issue:configSnapshotIssue(snapshot),revision:configRevision(snapshot)};
+  const revision=configRevision(snapshot),issue=configSnapshotIssue(snapshot);
+  const confirmed=Boolean(store.db.prepare('SELECT 1 FROM project_config_confirmations WHERE workspace=? AND revision=?')
+    .get(store.projectConfigWorkspace,revision));
+  return {changes:[...changes.values()],pending:pending.length,issue,revision,confirmed,
+    requiresDecision:Boolean((pending.length||issue)&&!confirmed)};
 }
 
-export function confirmConfigChanges(store:Store,snapshot:string){
+export function confirmConfigChanges(store:Store,snapshot:string,explicit=false){
+  if(explicit) store.db.prepare('INSERT OR IGNORE INTO project_config_confirmations VALUES(?,?,?)')
+    .run(store.projectConfigWorkspace,configRevision(snapshot),store.timestamp());
   const remove=store.db.prepare('DELETE FROM project_config_changes WHERE path=?');
   for(const {path} of pendingConfigChanges(store,snapshot))remove.run(path);
   store.db.prepare("INSERT OR REPLACE INTO workspace_settings(key,value) VALUES('trustedProjectConfig',?)").run(snapshot);

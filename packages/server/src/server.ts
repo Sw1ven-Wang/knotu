@@ -419,7 +419,7 @@ export async function startServer(options: ServerOptions) {
         store.transaction(()=>{
           store.db.prepare('UPDATE runs SET project_config=?,project_config_mode=? WHERE id=?')
             .run(snapshot,mode==='restricted'?'restricted':'trusted',id);
-          if(mode!=='restricted')confirmConfigChanges(store,snapshot);
+          if(mode!=='restricted')confirmConfigChanges(store,snapshot,true);
           store.log(id,[{title:'用户重新信任项目配置',output:mode==='restricted'?'用户选择本次运行使用受限模式。':
             ['用户确认了本次运行的共享工作区配置。',configSnapshotIssue(snapshot)].filter(Boolean).join(' ')}]);
         });

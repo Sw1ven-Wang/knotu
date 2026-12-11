@@ -90,6 +90,7 @@ export class Engine {
 
   constructor(readonly store: Store, readonly workspace: string, readonly maxCli: number,
     private readonly publish: Publish, readonly providers: Providers, readonly turnFiles: LocalExecutionRunnerOptions['turnFiles'], timeoutOverride?: number, stateRoot = turnFiles.root+'.state', protectedPaths:string[]=[], managementSecrets:()=>string[]=()=>[], retry={turnTimeoutMs:1800000,idleTimeoutMs:300000,rateRetries:2,retryDelayMs:1000,quotaProbes:4,quotaDelayMs:60_000}, worktreeRetentionDays=7, runner?:ExecutionRunner) {
+    store.projectConfigWorkspace=workspace;
     store.projectConfigSnapshot=()=>snapshotProjectConfig(workspace);
     this.quota=new QuotaResume(store,retry.quotaProbes,retry.quotaDelayMs,(id,at)=>this.continue(id,undefined,undefined,undefined,at),id=>this.changed(id));
     this.clis = new CliSettings(store,workspace);

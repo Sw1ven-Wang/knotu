@@ -54,6 +54,7 @@ export function removeLegacyWorkspaceToken(database:string) {
 
 export class Store {
   observationSecrets:()=>string[]=()=>[];
+  projectConfigWorkspace='';
   projectConfigSnapshot:()=>string|null=()=>null;
   retentionDays(configured?:number) {
     if(configured!==undefined&&(!Number.isSafeInteger(configured)||configured<0||configured>365))
@@ -75,7 +76,7 @@ export class Store {
     try {
       this.db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
       const version = Number(this.db.prepare('PRAGMA user_version').get()?.user_version);
-      if (version > 37) throw Error('此工作区数据库需要更新版本的 Weave。');
+      if (version > 38) throw Error('此工作区数据库需要更新版本的 Weave。');
       if (version === 0) this.db.exec('PRAGMA auto_vacuum=INCREMENTAL');
       if (version === 0) this.transaction(() => this.db.exec(
         'CREATE TABLE workflows (id TEXT PRIMARY KEY, name TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);' +
@@ -367,6 +368,10 @@ export class Store {
       );
         CREATE INDEX session_config_decisions_by_session ON session_config_decisions(session_id,cwd,id);
         PRAGMA user_version=37;`));
+      if(version<38)this.transaction(()=>this.db.exec(`CREATE TABLE project_config_confirmations(
+        workspace TEXT NOT NULL, revision TEXT NOT NULL, confirmed_at TEXT NOT NULL,
+        PRIMARY KEY(workspace,revision)
+      ); PRAGMA user_version=38;`));
     } catch (error) { this.db.close(); throw error; }
   }
   transaction<T>(fn: () => T): T {
