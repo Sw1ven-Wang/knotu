@@ -1,3 +1,4 @@
+import { isWindows } from './platform-skips.js';
 import { readFile,writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect,test,vi } from 'vitest';
@@ -108,7 +109,7 @@ test('serializes concurrent requests for the last member and uses one submit-onl
     recruit('two',{resultFile:receipt('two'),allowEither:true}),
     recruit('after',{afterDelegation:true,expectError:'不允许调用'}),
   ].join(' '),{...policy,maxAgents:1,budget:{...policy.budget,maxDispatches:3}})));
-  await runStatus(run.id,'done');
+  await runStatus(run.id,'done',isWindows?22000:11000);
   expect(memberRows(run.id)).toHaveLength(1);
   expect(jobs(run.id)).toHaveLength(1);
   expect(attempts().map(row=>row.final)).toEqual([0,0,1]);
@@ -118,7 +119,7 @@ test('serializes concurrent requests for the last member and uses one submit-onl
   const outcomes=await Promise.all(['one','two'].map(id=>readFile(receipt(id),'utf8')));
   expect(outcomes.filter(outcome=>outcome.includes('delegationId'))).toHaveLength(1);
   expect(outcomes.filter(outcome=>outcome.includes('累计招募上限'))).toHaveLength(1);
-});
+},isWindows?30000:undefined);
 
 test('marks the team dispatch budget exhausted when a queued delegation holds the last reservation',async()=>{
   await singleSlot();
@@ -154,13 +155,13 @@ test.each(['queued','result'])('recovers without repeating a completed or unstar
   expect(jobs(run.id)).toMatchObject([{id:original.id,status:expected,delivered:0}]);
   expect(app.store.run(run.id).status).toBe('paused');
   await workflowRetry(run.id);
-  await runStatus(run.id,'done');
+  await runStatus(run.id,'done',isWindows?22000:11000);
   expect(jobs(run.id)).toMatchObject([{id:original.id,status:'done',delivered:1}]);
   expect(memberRows(run.id)).toHaveLength(1);
   const executions=app.store.dispatches(run.id).filter(item=>item.turn_kind==='delegate');
   expect(executions.map(dispatch=>dispatch.token_id)).toEqual([original.id]);
   if(boundary==='result')expect(executions[0].id).toBe(original.child_dispatch_id);
-},15000);
+},isWindows?35000:15000);
 
 test('pauses active work when its active time is exhausted and rejects invalid team policies',async()=>{
   await singleSlot();
@@ -232,16 +233,17 @@ test('a second loop activation cannot use the first team and receives its own ro
 test('freezes active time across a long pause and a service restart',async()=>{
   await singleSlot();
   const gate=receipt('ready');
-  const {run}=await launchTeam(linear('暂停耗时',supervisor('lead','[delay=300] [fail-until='+gate+']',{
-    ...policy,budget:{...policy.budget,maxWallTimeSeconds:2},
-  })));
+  const {run}=await launchTeam(linear('暂停耗时',supervisor('lead','[delay=300] [fail-until='+gate+']')));
   const paused=await runStatus(run.id,'paused');
   const charged=paused.teams[0].activeElapsedMs;
   expect(charged).toBeGreaterThan(250);
   await app.close();
-  await new Promise(resolve=>setTimeout(resolve,2500));
-  await restart();
-  expect((await api('runs/'+run.id)).teams[0].activeElapsedMs).toBe(charged);
+  const now=Date.now;
+  const clock=vi.spyOn(Date,'now').mockImplementation(()=>now()+60000);
+  try{
+    await restart();
+    expect((await api('runs/'+run.id)).teams[0].activeElapsedMs).toBe(charged);
+  }finally{clock.mockRestore();}
   await writeFile(gate,'available');
   await api('runs/'+run.id+'/continue','POST',{});
   expect((await runStatus(run.id,'done')).teams[0].remainingMs).toBeGreaterThan(0);

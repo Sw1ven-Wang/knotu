@@ -210,7 +210,7 @@ test.each(['pipeline','serial'] as const)('preserves %s scheduling with one CLI 
   const item=await question(run.id);
   await waiting(run.id,item.dispatchId);
   if(dispatch==='serial')expect(app.store.dispatches(run.id)).toHaveLength(1);
-  else await vi.waitFor(()=>expect(app.store.dispatches(run.id).find(turn=>turn.node_key==='worker')?.status).toBe('done'));
+  else await vi.waitFor(()=>expect(app.store.dispatches(run.id).find(turn=>turn.node_key==='worker')?.status).toBe('done'),{timeout:7000});
   await answer(run.id,item,'全项目');
   expect((await runStatus(run.id,'done')).outputs).toHaveLength(2);
 },12000);

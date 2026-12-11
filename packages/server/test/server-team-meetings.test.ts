@@ -1,4 +1,4 @@
-import { hasBwrapIsolation } from './platform-skips.js';
+import { hasBwrapIsolation, isWindows } from './platform-skips.js';
 import { join } from 'node:path';
 import { writeFile } from 'node:fs/promises';
 import { expect,test,vi } from 'vitest';
@@ -37,7 +37,7 @@ test('maxCli=1 recruits three, discusses two rounds, delegates again and extract
     tool('knotu_dismiss',{referenceFile:receipt('one'),referenceParam:'memberId',expectError:'正在参与讨论'}),
     tool('knotu_delegate',{referenceFile:receipt('one'),task:'补充建议',afterDelegation:true,afterMeeting:true,resultCount:3}),
   ]);
-  const finished=await runStatus(run.id,'done',15000);
+  const finished=await runStatus(run.id,'done',isWindows?35000:15000);
   expect(finished.count).toBe(3);
   expect(finished.meetings[0]).toMatchObject({status:'done',state:{round:2,consensus:true}});
   expect(finished.meetings[0].state.transcript.map((line:{round:number})=>line.round)).toEqual([1,1,1,2,2,2]);
@@ -64,11 +64,11 @@ test('maxCli=1 recruits three, discusses two rounds, delegates again and extract
     expectedIntentRevision:planned.acceptedIntentRevision,expectedDraftRevision:planned.draftRevision});
   expect(final.session.stage).toBe('confirmed');
   const newRun=await api('workflows/'+saved.id+'/runs','POST',undefined,201);
-  await runStatus(newRun.id,'done');
+  await runStatus(newRun.id,'done',isWindows?22000:11000);
   const oldSessions=new Set(app.store.dispatches(run.id).map(dispatch=>dispatch.session_id));
   expect(app.store.dispatches(newRun.id).filter(dispatch=>dispatch.turn_kind==='delegate')).toHaveLength(3);
   expect(app.store.dispatches(newRun.id).every(dispatch=>!oldSessions.has(dispatch.session_id))).toBe(true);
-},30000);
+},isWindows?65000:30000);
 
 test('restarts on the missing speech, preserving already committed turns',async()=>{
   await app.close();

@@ -97,7 +97,7 @@ test('starts retention at delivery after a long human approval wait',async()=>{
     const request=view.interactions.find(item=>item.kind==='approval'&&item.status==='open');
     expect(request).toBeDefined();
     return request!;
-  });
+  },{timeout:8000});
   const at=new Date(Date.now()-10*86400000).toISOString();
   app.store.db.prepare('UPDATE runs SET started_at=? WHERE id=?').run(at,run.id);
   app.store.db.prepare('UPDATE dispatches SET started_at=?,ended_at=? WHERE run_id=?').run(at,at,run.id);

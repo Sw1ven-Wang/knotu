@@ -1,11 +1,11 @@
 import { DatabaseSync } from 'node:sqlite';
 import { expect,test } from 'vitest';
 import { api,app,agent,linear,launch,runStatus,initArtifactRepo,directory } from './server-fixture.js';
-import { hasBwrapIsolation } from './platform-skips.js';
+import { hasBwrapIsolation, isWindows } from './platform-skips.js';
 
 test('paginates 1750 events through the actual CLI stream without dropping the tail',async()=>{
   const run=await launch(linear('完整日志',agent('a','codex',{prompt:'[node=a] [long-history]'})));
-  await runStatus(run.id,'done');
+  await runStatus(run.id,'done',isWindows?30000:11000);
   const [dispatch]=app.store.dispatches(run.id);
   const collected:number[]=[];
   let before:number|null=null,tail=true;
@@ -43,7 +43,7 @@ test('paginates 1750 events through the actual CLI stream without dropping the t
   expect(retained).toMatchObject({gap:{after:2,retainedFrom:14},discarded:13,after:18});
   expect(retained.events.map((row:{seq:number})=>row.seq)).toEqual([14,15,16,17,18]);
   expect((await api('dispatches/'+dispatch.id+'/events?tail=5&after=18')).gap).toBeUndefined();
-},18000);
+},isWindows?40000:18000);
 
 test('keeps committed legacy rows after an interrupted transaction and stores only redacted diagnostics',async()=>{
   const run=await launch(linear('脱敏',agent('a','codex',{permission:'read-only'})));

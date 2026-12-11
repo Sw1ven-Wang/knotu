@@ -90,12 +90,12 @@ export async function connect() {
   socket.on('message', packet => messages.push(JSON.parse(packet.toString())));
   await once(socket, 'open');
 }
-export function event(predicate: (event: Record<string, any>) => boolean) {
+export function event(predicate: (event: Record<string, any>) => boolean, timeout=8000) {
   return vi.waitFor(() => {
     const item = messages.find(predicate);
     expect(item).toBeDefined();
     return item!;
-  }, { timeout: 8000, interval: 20 });
+  }, { timeout, interval: 20 });
 }
 export function rawStatus(headers: Record<string, string>) {
   return new Promise<number>((resolve, reject) => {

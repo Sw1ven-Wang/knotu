@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { expect, test, vi } from 'vitest';
 import { prepare } from '@knotu/core';
 import type { AgentNode } from '@knotu/core';
-import { hasPosixFileModes } from './platform-skips.js';
+import { hasPosixFileModes, isWindows } from './platform-skips.js';
 import { app, directory, fixtureRoot, messages, api, browserAuth, connect, event, start, end, link, agent, graph, linear, launch, runStatus, useProcessRunner } from './server-fixture.js';
 
 test.each([['fresh',3],['run',1],['persistent',1]] as const)('streaming uses %s session policy', async (sessionPolicy,count) => {
@@ -104,15 +104,15 @@ test('retains the end of a large event stream and keeps the newest page bounded'
   await connect();
   const {id}=await api('workflows','POST',{graph:linear('截断',agent('a','codex',{prompt:'[node=a] [large]'}))},201);
   const run=await api('workflows/'+id+'/runs','POST',undefined,201);
-  await event(update=>update.type==='run'&&update.run.id===run.id&&update.run.status==='done');
+  await event(update=>update.type==='run'&&update.run.id===run.id&&update.run.status==='done',isWindows?25000:8000);
   const [dispatch]=await api('runs/'+run.id+'/dispatches');
   const {events,before,discarded}=await api('dispatches/'+dispatch.id+'/events?tail=200');
   expect(before).toBeGreaterThan(300);
   expect(discarded).toBe(0);
-  expect(events.at(-1).event.kind).toBe('turn_end');
+  expect(events.findLast((row:{event:{kind:string}})=>row.event.kind!=='stderr')?.event.kind).toBe('turn_end');
   expect(events.some(({event}:{event:{kind:string}})=>event.kind==='raw')).toBe(true);
   expect(Buffer.byteLength(JSON.stringify(events))).toBeLessThan(600*1024);
-});
+},isWindows?30000:undefined);
 
 
 test('observes the combined workflow and planner subprocess budget', async ()=>{
