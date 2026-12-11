@@ -42,6 +42,7 @@ test('snapshots parallel writes, reviews exact merge, and publishes without touc
   await vi.waitFor(()=>expect(registered()).toHaveLength(2));
   app.store.db.prepare('UPDATE dispatches SET ended_at=? WHERE run_id=?')
     .run(new Date(Date.now()-8*86400000).toISOString(),run.id);
+  app.store.db.prepare('UPDATE runs SET finished_at=? WHERE id=?').run(new Date(Date.now()-8*86400000).toISOString(),run.id);
   await app.engine.worktrees.cleanup();
   expect(registered()).toEqual([]);
   await writeFile(join(directory,'untracked.txt'),'dirty');

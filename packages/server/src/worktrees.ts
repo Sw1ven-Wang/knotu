@@ -279,7 +279,7 @@ export class Worktrees {
       "(d.process_clean=0 OR d.cleanup_error IS NOT NULL OR d.status IN ('running','waiting'))) "+
       "AND (? OR w.purpose IN ('review','audit','join') OR NOT EXISTS (SELECT 1 FROM agent_sessions s JOIN dispatches d ON d.session_id=s.id "+
       "WHERE r.id IS NOT NULL AND d.run_id=r.id AND s.cli_session_id IS NOT NULL "+
-      "AND (s.cwd=w.path OR instr(s.cwd,w.path||?)=1) AND d.ended_at>=?))"
+      "AND (s.cwd=w.path OR instr(s.cwd,w.path||?)=1) AND max(coalesce(r.finished_at,r.started_at),coalesce(d.ended_at,d.started_at))>=?))"
     ).all(Number(includeRetained||this.retentionDays===0),sep,cutoff) as Tree[];
   }
   private async owns(row:Tree) {

@@ -240,6 +240,23 @@ test.each(['pause-before-ref','terminate-after-ref','restart-after-ref'] as cons
   }finally{exit();barrier.mockRestore();}
 },18000);
 
+test('retains the writer checkout from publication time after a long approval wait',async()=>{
+  await initArtifactRepo();
+  const run=await launch(publication('both'));
+  const request=await open(run.id);
+  const writer=app.store.dispatches(run.id).find(turn=>turn.node_key==='writer')!;
+  const session=app.engine.sessions.get(writer.session_id!);
+  const old=new Date(Date.now()-9*86400000).toISOString();
+  app.store.db.prepare('UPDATE dispatches SET ended_at=? WHERE id=?').run(old,writer.id);
+  await decision(run.id,request,'approve');
+  await runStatus(run.id,'done');
+  await app.engine.worktrees.cleanup();
+  expect(app.engine.sessions.canTakeOver(session)).toBe(true);
+  app.store.db.prepare('UPDATE runs SET finished_at=? WHERE id=?').run(old,run.id);
+  await app.engine.worktrees.cleanup();
+  expect(app.engine.sessions.canTakeOver(session)).toBe(false);
+},16000);
+
 test('matrix Git publication × first delivery publishes the winning SHA and cancels the other branch',async()=>{
   await initArtifactRepo();
   const flow=publication('both');
