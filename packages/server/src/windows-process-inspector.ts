@@ -1,17 +1,42 @@
 import { spawn, type ChildProcessByStdio } from 'node:child_process';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
 import type { Readable, Writable } from 'node:stream';
 
 const queryLoop = String.raw`
 $ErrorActionPreference = 'Stop'
 while ($null -ne ($line = [Console]::ReadLine())) {
-  if ($line -notmatch '^(\d+) (\d+)$') { continue }
+  if ($line -notmatch '^(\d+) (\d+)(?: (gate|stop:\d+))?$') { continue }
   $requestId = $Matches[1]
   $processId = $Matches[2]
+  $operation = $Matches[3]
   try {
-    $process = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $processId)
-    $birth = if ($process) { $process.CreationDate.ToUniversalTime().Ticks } else { '-' }
+    try {
+      $process = [Diagnostics.Process]::GetProcessById([int]$processId)
+    } catch [ArgumentException] {
+      [Console]::WriteLine("$requestId -")
+      continue
+    }
+    try {
+      if ($operation) { $null = $process.Handle }
+      $ticks = $process.StartTime.ToUniversalTime().Ticks
+      # Persist the same microsecond precision as Win32_Process.CreationDate.
+      $birth = $ticks - ($ticks % 10)
+      if ($operation -eq 'gate') {
+        if (-not ('WindowsGateJob' -as [type])) {
+          Add-Type -Path '${fileURLToPath(new URL('../native/WindowsGateJob.cs',import.meta.url)).replaceAll("'","''")}'
+        }
+        [WindowsGateJob]::Attach($process)
+      } elseif ($operation -like 'stop:*') {
+        if ($operation.Substring(5) -ne [string]$birth) { throw 'Process identity changed' }
+        $process.Kill()
+        if (-not $process.WaitForExit(6000)) { throw 'Gate did not exit' }
+        $birth = '-'
+      }
+    } finally {
+      $process.Dispose()
+    }
     [Console]::WriteLine("$requestId $birth")
   } catch {
     [Console]::WriteLine("$requestId !")
@@ -31,15 +56,16 @@ export class WindowsProcessInspector {
 
   constructor(private readonly start=launch, private readonly timeoutMs=8000) {}
 
-  query(pid:number):Promise<string> {
+  query(pid:number,operation?:string):Promise<string> {
     if(!Number.isSafeInteger(pid)||pid<=0)return Promise.reject(Error('无效的进程 ID。'));
+    if(operation!==undefined&&!/^(?:gate|stop:\d+)$/.test(operation))return Promise.reject(Error('无效的进程查询。'));
     const pipe=this.pipe??this.open();
     const id=++this.sequence;
     this.setPipeReferenced(pipe,true);
     return new Promise((resolve,reject)=>{
       const timer=setTimeout(()=>this.reset(pipe,Error('Windows 进程身份查询超时。')),this.timeoutMs);
       this.pending.set(id,{resolve,reject,timer});
-      pipe.stdin.write(id+' '+pid+'\n',error=>{if(error)this.reset(pipe,error);});
+      pipe.stdin.write(id+' '+pid+(operation?' '+operation:'')+'\n',error=>{if(error)this.reset(pipe,error);});
     });
   }
 
@@ -92,4 +118,6 @@ export class WindowsProcessInspector {
 
 const inspector=new WindowsProcessInspector();
 export const windowsBirth=(pid:number)=>inspector.query(pid);
+export const attachWindowsGate=(pid:number)=>inspector.query(pid,'gate');
+export const stopWindowsGate=async(pid:number,birth:string)=>(await inspector.query(pid,'stop:'+birth))==='';
 export const closeWindowsInspector=()=>inspector.close();

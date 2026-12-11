@@ -3,7 +3,7 @@ import { promisify } from 'node:util';
 import { readFileSync, readdirSync, readlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
-import { windowsBirth } from './windows-process-inspector.js';
+import { attachWindowsGate, stopWindowsGate, windowsBirth } from './windows-process-inspector.js';
 
 import type { ProcessIdentity } from './execution-runner.js';
 export type { ProcessIdentity } from './execution-runner.js';
@@ -20,7 +20,7 @@ function proc(pid: number) {
 }
 const windowsExe = (relative: string) => join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', relative);
 const exec=promisify(execFile);
-export async function identifyProcess(pid: number): Promise<ProcessIdentity> {
+export async function identifyProcess(pid: number, gated=false): Promise<ProcessIdentity> {
   const base = { pid, platform: process.platform, startedAt: new Date().toISOString() };
   if (process.platform === 'linux') {
     const leader = proc(pid);
@@ -28,9 +28,9 @@ export async function identifyProcess(pid: number): Promise<ProcessIdentity> {
     return { ...base, pgid: pid, birth: linuxBoot() + ':' + leader.start };
   }
   if (process.platform === 'win32') {
-    const birth = await windowsBirth(pid);
+    const birth = gated ? await attachWindowsGate(pid) : await windowsBirth(pid);
     if (!birth) throw Error('无法确认 CLI 进程启动时间。');
-    return { ...base, pgid: null, birth };
+    return { ...base, pgid: null, birth:gated?'job:'+birth:birth };
   }
   return { ...base, pgid: pid, birth: '' };
 }
@@ -65,6 +65,7 @@ export async function stopRecordedProcess(identity: ProcessIdentity, rootExited 
       return !linuxSessionGroups(identity).size;
     }
     if (process.platform === 'win32') {
+      if(/^job:\d+$/.test(identity.birth))return await stopWindowsGate(identity.pid,identity.birth.slice(4));
       const birth = await windowsBirth(identity.pid);
       if (!birth || birth !== identity.birth) return false; // The UI requests operator confirmation when the root cannot be identified.
       await exec(windowsExe('taskkill.exe'), ['/PID', String(identity.pid), '/T', '/F'], { windowsHide: true, timeout: 6000 });

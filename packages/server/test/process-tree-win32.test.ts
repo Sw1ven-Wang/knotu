@@ -74,3 +74,31 @@ test.skipIf(!isWindows)('verifies the Windows root identity and stops its orphan
     closeWindowsInspector();
   }
 },25000);
+
+test.skipIf(!isWindows)('a registered gate takes its descendants with it when it exits before recovery',async()=>{
+  const root=spawn(process.execPath,['-e',`
+    process.stdin.once('data',()=>{
+      const child=require('node:child_process').spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});
+      console.log(child.pid);
+    });
+  `],{windowsHide:true,stdio:['pipe','pipe','ignore']});
+  let descendant:number|undefined;
+  try{
+    const identity=await identifyProcess(root.pid!,true);
+    const ready=once(root.stdout,'data',{signal:AbortSignal.timeout(5000)});
+    root.stdin.end('start');
+    descendant=Number(String((await ready)[0]).trim());
+    const exited=once(root,'exit');
+    root.kill();
+    await exited;
+    await vi.waitFor(()=>expect(()=>process.kill(descendant!,0)).toThrow());
+    descendant=undefined;
+    closeWindowsInspector();
+    expect(await stopRecordedProcess(identity)).toBe(true);
+    expect(await stopRecordedProcess({...identity,birth:identity.birth.slice(4)})).toBe(false);
+  }finally{
+    root.kill();
+    if(descendant){try{process.kill(descendant);}catch{/* Already exited. */}}
+    closeWindowsInspector();
+  }
+});

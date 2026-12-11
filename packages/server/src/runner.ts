@@ -394,7 +394,7 @@ export function makeAdapter<Id extends string = Cli>(id:Id, workspace:string, ti
         try {
           if(child.pid)await registerTurnTempChild(temp,child.pid);
           if (child.pid && options.onProcess) {
-            identity = await identifyProcess(child.pid);
+            identity = await identifyProcess(child.pid, Boolean(gated));
             const registration=options.onProcess(identity);
             if(registration){
               const cancelled=Promise.withResolvers<never>();
