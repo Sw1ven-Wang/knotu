@@ -20,17 +20,18 @@ async function main() {
     return;
   }
   if(command==='gc'){
-    const {values}=parseArgs({args,options:{workspace:{type:'string'},workflow:{type:'string'},'include-results':{type:'boolean',default:false},'worktree-retention-days':{type:'string'}}});
+    const {values}=parseArgs({args,options:{workspace:{type:'string'},workflow:{type:'string'},preview:{type:'boolean'},'include-results':{type:'boolean',default:false},'worktree-retention-days':{type:'string'}}});
     if(!values.workspace)throw Error('请通过 --workspace 指定项目目录。');
     const workspace=await realpath(values.workspace);
     const {databasePath,lockWorkspace,Store}=await import('./store.js');
-    const {collectHistory,deleteStoredRun,maintainStorage}=await import('./git-history.js');
+    const {collectHistory,deleteStoredRun,maintainStorage,previewStoredRuns}=await import('./git-history.js');
     const {Worktrees}=await import('./worktrees.js');
     const {Artifacts}=await import('./artifacts.js');
     const db=databasePath(workspace), unlock=lockWorkspace(db);
     try {
       const store=new Store(db);
       try{
+        if(values.preview){console.log(JSON.stringify(previewStoredRuns(store,values.workflow),null,2));return;}
         const days=values['worktree-retention-days'];
         const {configured,persisted,effective}=store.retentionDays(days===undefined?undefined:Number(days));
         const retentionDays=Math.max(effective,persisted??effective);
@@ -47,7 +48,7 @@ async function main() {
     }finally{unlock();}
     return;
   }
-  if (command !== 'start') throw Error('用法：weave start --workspace <目录> [--port 4777] [--max-cli 2]，或 weave gc --workspace <目录> [--workflow ID] [--include-results] [--worktree-retention-days 天数]');
+  if (command !== 'start') throw Error('用法：weave start --workspace <目录> [--port 4777] [--max-cli 2]，或 weave gc --workspace <目录> [--workflow ID] [--preview] [--include-results] [--worktree-retention-days 天数]');
   const { values } = parseArgs({ args, options: {
     workspace: { type: 'string' }, port: { type: 'string', default: '4777' }, 'max-cli': { type: 'string', default: '2' },
     'turn-timeout':{type:'string',default:'1800'},'idle-timeout':{type:'string',default:'300'},

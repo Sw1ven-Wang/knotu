@@ -1,6 +1,6 @@
 import { Environment } from './environment.js';
 import { Remedies } from './remedies.js';
-import { collectHistory,saveStoragePolicy,storagePolicy,storageUsage } from './git-history.js';
+import { collectHistory,previewStoredRuns,saveStoragePolicy,storagePolicy,storageUsage } from './git-history.js';
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { mkdir, realpath, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -277,6 +277,8 @@ export async function startServer(options: ServerOptions) {
     }
     if(resource==='environment'&&id==='storage'&&!action&&method==='GET')
       return send(response,200,await storageUsage(store,engine.worktrees,engine.artifacts.blobsRoot));
+    if(resource==='environment'&&id==='gc'&&!action&&method==='GET')
+      return send(response,200,previewStoredRuns(store,query.get('workflow')??undefined));
     if(resource==='environment'&&id==='gc'&&!action&&method==='POST')
       return send(response,200,await engine.collectStorage());
     if(resource==='usage'&&!id&&method==='GET')return send(response,200,engine.usage.view());

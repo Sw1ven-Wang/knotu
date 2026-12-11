@@ -95,9 +95,13 @@ export function saveStoragePolicy(store:Store,input:Record<string,unknown>){
   return saved;
 }
 
-const eventBytes=(store:Store)=>Number(store.db.prepare(`SELECT
-  (SELECT coalesce(sum(event_bytes),0) FROM dispatches)+(SELECT coalesce(sum(payload_bytes),0) FROM turn_prompts)+
-  (SELECT coalesce(sum(payload_bytes),0) FROM orchestration_log) AS bytes`).get()!.bytes);
+const eventBytes=(store:Store,workflowId?:string)=>Number(store.db.prepare(`WITH scoped AS (
+  SELECT id FROM runs WHERE (? IS NULL OR workflow_id=?)
+) SELECT
+  (SELECT coalesce(sum(event_bytes),0) FROM dispatches WHERE run_id IN scoped)+
+  (SELECT coalesce(sum(payload_bytes),0) FROM turn_prompts p JOIN dispatches d ON d.id=p.dispatch_id WHERE d.run_id IN scoped)+
+  (SELECT coalesce(sum(payload_bytes),0) FROM orchestration_log WHERE run_id IN scoped) AS bytes`)
+  .get(workflowId??null,workflowId??null)!.bytes);
 
 async function diskBytes(path:string):Promise<number>{
   try{
@@ -125,24 +129,50 @@ export async function deleteStoredRun(store:Store,workspace:string,id:string){
   store.removeRun(id);
 }
 
-export async function pruneStoredRuns(store:Store,remove:(id:string)=>Promise<void>,workflowId?:string){
+function storageSelection(store:Store,workflowId?:string){
+  if(workflowId)store.workflow(workflowId);
   const {runDays,maxRuns,eventMiB}=storagePolicy(store);
   const cutoff=new Date(Date.now()-runDays*86400000).toISOString();
   const candidates=store.db.prepare(`SELECT r.id,${lastRunActivity} AS finished,
     (SELECT coalesce(sum(event_bytes),0) FROM dispatches WHERE run_id=r.id)+
     (SELECT coalesce(sum(payload_bytes),0) FROM turn_prompts p JOIN dispatches d ON d.id=p.dispatch_id WHERE d.run_id=r.id)+
     (SELECT coalesce(sum(payload_bytes),0) FROM orchestration_log WHERE run_id=r.id) AS bytes
-    FROM runs r WHERE r.status='done' AND (? IS NULL OR r.workflow_id=?) AND
-    NOT EXISTS(SELECT 1 FROM releases WHERE run_id=r.id AND merged_sha IS NULL)
+    FROM runs r WHERE r.status='done' AND (? IS NULL OR r.workflow_id=?)
+    AND NOT EXISTS(SELECT 1 FROM releases WHERE run_id=r.id AND merged_sha IS NULL)
+    AND NOT EXISTS(SELECT 1 FROM publication_intents WHERE run_id=r.id)
     AND NOT EXISTS(SELECT 1 FROM dispatches WHERE run_id=r.id AND
       (process_clean=0 OR cleanup_error IS NOT NULL OR status IN ('running','waiting')))
     ORDER BY finished,r.rowid ASC`).all(workflowId??null,workflowId??null);
-  let bytes=eventBytes(store),count=candidates.length;
+  const usage=eventBytes(store,workflowId);
+  let bytes=usage,count=candidates.length;
+  return {
+    usage,candidates,
+    reasons(candidate:typeof candidates[number]){
+      return [String(candidate.finished)<=cutoff?'age':null,count>maxRuns?'count':null,bytes>eventMiB*1048576?'capacity':null]
+        .filter(reason=>reason!==null);
+    },
+    removed(candidate:typeof candidates[number]){count--;bytes-=Number(candidate.bytes);},
+  };
+}
+
+export function previewStoredRuns(store:Store,workflowId?:string){
+  const plan=storageSelection(store,workflowId);
+  const runs=plan.candidates.flatMap(candidate=>{
+    const reasons=plan.reasons(candidate);
+    if(!reasons.length)return [];
+    plan.removed(candidate);
+    return [{id:String(candidate.id),lastActivity:String(candidate.finished),bytes:Number(candidate.bytes),reasons}];
+  });
+  return {workflowId:workflowId??null,events:plan.usage,runs};
+}
+
+export async function pruneStoredRuns(store:Store,remove:(id:string)=>Promise<void>,workflowId?:string){
+  const plan=storageSelection(store,workflowId);
   const removedRuns:string[]=[],skippedRuns:string[]=[];
-  for(const candidate of candidates){
-    if(String(candidate.finished)>cutoff&&count<=maxRuns&&bytes<=eventMiB*1048576)continue;
+  for(const candidate of plan.candidates){
+    if(!plan.reasons(candidate).length)continue;
     const id=String(candidate.id);
-    try{await remove(id);removedRuns.push(id);count--;bytes-=Number(candidate.bytes);}
+    try{await remove(id);removedRuns.push(id);plan.removed(candidate);}
     catch{skippedRuns.push(id);}
   }
   return {removedRuns,skippedRuns};
@@ -155,7 +185,7 @@ export function compactStorage(store:Store){
 export async function maintainStorage(store:Store,worktrees:Worktrees,blobsRoot:string,
   remove:(id:string)=>Promise<void>,workflowId?:string){
   const runs=await pruneStoredRuns(store,remove,workflowId);
-  const removedWorktrees=await worktrees.cleanup();
+  const removedWorktrees=await worktrees.cleanup(workflowId);
   const removedBlobs=await worktrees.withPath(blobsRoot,()=>{
     pruneExpiredFiles(store,workflowId,undefined,worktrees.retentionDays);
     return sweepOrphanBlobs(store,blobsRoot);

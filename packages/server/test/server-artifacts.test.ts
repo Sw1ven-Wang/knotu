@@ -815,3 +815,25 @@ test('preflight names writable steps whose CLI cannot launch in restricted mode'
   const {projectConfig}=await api('workflows/'+saved.id+'/preflight','POST');
   expect(projectConfig.restrictedNodes).toEqual([{id:'blocked',name:'blocked',cli:'antigravity'}]);
 });
+
+test('scopes GC capacity and previews the reasons without charging active workflow B to workflow A',async()=>{
+  const {pruneStoredRuns}=await import('../src/git-history.js');
+  const small=await launch(linear('A',agent('small','codex',{permission:'read-only'})));
+  await runStatus(small.id,'done');
+  const hold=join(fixtureRoot,'hold-large-history');
+  const large=await launch(linear('B',agent('large','codex',{permission:'read-only',prompt:'[wait-for='+hold+']'})));
+  const dispatch=await vi.waitFor(()=>{const turn=app.store.dispatches(large.id)[0];expect(turn).toBeDefined();return turn;});
+  await api('settings/retention','PUT',{eventMiB:1});
+  app.store.db.prepare('UPDATE dispatches SET event_bytes=? WHERE id=?').run(2*1048576,dispatch.id);
+  const global=await api('environment/gc');
+  expect(global.runs).toContainEqual(expect.objectContaining({id:small.id,reasons:['capacity']}));
+  const scoped=await api('environment/gc?workflow='+small.workflowId);
+  expect(scoped.events).toBeLessThan(1048576);
+  expect(scoped.runs).toEqual([]);
+  const remove=vi.fn(async (_id:string)=>{});
+  expect(await pruneStoredRuns(app.store,remove,small.workflowId)).toEqual({removedRuns:[],skippedRuns:[]});
+  expect(remove).not.toHaveBeenCalled();
+  app.store.db.prepare('UPDATE dispatches SET event_bytes=0 WHERE id=?').run(dispatch.id);
+  await writeFile(hold,'release');
+  await runStatus(large.id,'done');
+},12000);

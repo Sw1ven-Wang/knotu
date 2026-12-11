@@ -270,17 +270,17 @@ export class Worktrees {
     this.store.db.prepare('UPDATE worktrees SET run_id=?,base=?,branch=? WHERE path=?').run(row.id,base,branch,path);
     return path;
   }
-  private completedTrees(includeRetained=false) {
+  private completedTrees(includeRetained=false,workflowId?:string) {
     const cutoff=new Date(Date.now()-this.retentionDays*86400000).toISOString();
     return this.store.db.prepare(
       "SELECT w.* FROM worktrees w LEFT JOIN runs r ON r.id=w.run_id "+
-      "WHERE (r.id IS NULL OR (r.status='done' AND w.persistent=0) OR (r.status='paused' AND w.purpose='audit')) "+
+      "WHERE (? IS NULL OR r.workflow_id=?) AND (r.id IS NULL OR (r.status='done' AND w.persistent=0) OR (r.status='paused' AND w.purpose='audit')) "+
       "AND NOT EXISTS (SELECT 1 FROM dispatches d WHERE d.run_id=w.run_id AND "+
       "(d.process_clean=0 OR d.cleanup_error IS NOT NULL OR d.status IN ('running','waiting'))) "+
       "AND (? OR w.purpose IN ('review','audit','join') OR NOT EXISTS (SELECT 1 FROM agent_sessions s JOIN dispatches d ON d.session_id=s.id "+
       "WHERE r.id IS NOT NULL AND d.run_id=r.id AND s.cli_session_id IS NOT NULL "+
       "AND (s.cwd=w.path OR instr(s.cwd,w.path||?)=1) AND max(coalesce(r.finished_at,r.started_at),coalesce(d.ended_at,d.started_at))>=?))"
-    ).all(Number(includeRetained||this.retentionDays===0),sep,cutoff) as Tree[];
+    ).all(workflowId??null,workflowId??null,Number(includeRetained||this.retentionDays===0),sep,cutoff) as Tree[];
   }
   private async owns(row:Tree) {
     if(row.path===this.root||!inside(this.root,row.path)||!row.gitdir||!row.marker)return false;
@@ -324,9 +324,9 @@ export class Worktrees {
     try{await this.removeCompleted(row);}
     finally{this.removing.delete(path);}
   }
-  async cleanup() {
+  async cleanup(workflowId?:string) {
     let removed=0;
-    for(const row of this.completedTrees()) {
+    for(const row of this.completedTrees(false,workflowId)) {
       try{await this.cleanupOne(row.path);removed++;}
       catch{ /* Keep the record for recovery or inspection. */ }
     }
