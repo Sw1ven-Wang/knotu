@@ -1,95 +1,157 @@
 import { createHash } from 'node:crypto';
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, opendirSync, realpathSync } from 'node:fs';
-import { dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, opendirSync, readlinkSync, realpathSync } from 'node:fs';
+import type { Stats } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { git } from './worktrees.js';
 
 const locations = [
   '.claude', '.codex', '.gemini', '.agents', '.agent', '.antigravity', '.mcp.json',
   'CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md', 'AGENTS.override.md', 'GEMINI.md',
 ];
-const maxFiles = 1024, maxBytes = 16 * 1024 * 1024;
-type Format = 'sha1'|'sha256';
-type Entry = [name:string, executable:boolean, hash:string];
-const encode = (entries:Entry[])=>JSON.stringify(entries.sort(([a],[b])=>a<b?-1:a>b?1:0));
+const maxFiles=1024, largeFile=16*1024*1024;
+type Format='sha1'|'sha256';
+type Entry=[name:string,mode:boolean|'link',hash:string,info?:{size?:number;target?:string;kind?:'internal'|'external'|'broken'}];
+type Scan={entries:Entry[];issue?:string;targets:string[]};
+export const restrictedProjectConfig='!restricted';
+const explicitTrust='!trusted:';
+const inside=(root:string,path:string)=>{
+  const part=relative(root,path);
+  return !isAbsolute(part)&&part!=='..'&&!part.startsWith('..'+sep);
+};
+const hashBlob=(format:Format,content:Buffer)=>createHash(format).update('blob '+content.length+'\0').update(content).digest('hex');
+const portable=(path:string)=>path.split(sep).join('/');
 
 function configPaths(root:string,cwd:string){
+  if(!inside(root,cwd))throw Error('目录不属于项目');
   const paths:string[]=[];
   for(let current=cwd;;current=dirname(current)){
-    const part=relative(root,current);
-    if(isAbsolute(part)||part==='..'||part.startsWith('..'+sep))throw Error('Invalid config root');
-    const prefix=part?part.split(sep).join('/')+'/':'';
-    paths.push(...locations.map(name=>prefix+name));
-    if(!part)return paths;
+    const prefix=portable(relative(root,current));
+    paths.push(...locations.map(name=>prefix?prefix+'/'+name:name));
+    if(current===root)return paths;
   }
 }
 
 function sharedConfigRoot(workspace:string){
   for(let current=workspace;;current=dirname(current)){
+    if(current===homedir()&&current!==workspace)return workspace;
     if(lstatSync(join(current,'.git'),{throwIfNoEntry:false}))return current;
     if(dirname(current)===current)return workspace;
   }
 }
 
-function fingerprint(root:string,paths:string[],format:Format) {
-  const entries:Entry[]=[];
-  let bytes=0,visited=0;
-  function visit(name:string){
-    if(++visited>maxFiles)throw Error('Too many project config entries');
-    const path=join(root,name);
-    const info=lstatSync(path,{throwIfNoEntry:false});
-    if(!info)return;
-    if(info.isDirectory()){
-      if(realpathSync(path)!==path)throw Error('Redirected project config');
-      const directory=opendirSync(path);
-      try{
-        for(let entry=directory.readSync();entry;entry=directory.readSync())visit(name+'/'+entry.name);
-      }finally{directory.closeSync();}
-      return;
+function fileDigest(path:string,info:Stats,format:Format){
+  const file=openSync(path,constants.O_RDONLY|(process.platform==='win32'?0:constants.O_NOFOLLOW|constants.O_NONBLOCK));
+  try{
+    const actual=fstatSync(file);
+    if(!actual.isFile()||actual.size!==info.size||actual.ino!==info.ino||actual.dev!==info.dev)
+      throw Error('读取期间文件已替换');
+    const hash=createHash(format).update('blob '+actual.size+'\0');
+    const block=Buffer.alloc(Math.min(64*1024,actual.size||1));
+    let offset=0;
+    while(offset<actual.size){
+      const count=readSync(file,block,0,Math.min(block.length,actual.size-offset),offset);
+      if(!count)throw Error('读取期间文件已变化');
+      hash.update(block.subarray(0,count));offset+=count;
     }
-    if(!info.isFile()||bytes+info.size>maxBytes)throw Error('Unsupported project config file');
-    const flags=constants.O_RDONLY|(process.platform==='win32'?0:constants.O_NOFOLLOW|constants.O_NONBLOCK);
-    const file=openSync(path,flags);
-    try{
-      const actual=fstatSync(file);
-      if(!actual.isFile()||actual.size!==info.size||actual.ino!==info.ino||actual.dev!==info.dev)
-        throw Error('Project config changed during inspection');
-      const content=Buffer.alloc(actual.size+1);
-      const bytesRead=readSync(file,content,0,content.length,0);
-      if(bytesRead!==actual.size)throw Error('Project config changed during inspection');
-      bytes+=bytesRead;
-      const hash=createHash(format).update('blob '+bytesRead+'\0').update(content.subarray(0,bytesRead)).digest('hex');
-      entries.push([name,process.platform!=='win32'&&Boolean(actual.mode&0o100),hash]);
-    }finally{closeSync(file);}
-  }
-  for(const name of new Set(paths))visit(name);
-  return encode(entries);
+    const end=fstatSync(file);
+    if(end.size!==actual.size||end.mtimeMs!==actual.mtimeMs||end.ctimeMs!==actual.ctimeMs)
+      throw Error('读取期间文件已变化');
+    return hash.digest('hex');
+  }finally{closeSync(file);}
 }
 
+function fingerprint(root:string,paths:string[],format:Format):Scan{
+  const entries:Entry[]=[],seen=new Set<string>(),targets=new Set<string>();
+  let issue:string|undefined;
+  function visit(name:string){
+    if(seen.has(name))return;
+    if(seen.size>=maxFiles){issue??='项目配置超过 '+maxFiles+' 个条目。';return;}
+    seen.add(name);
+    const path=join(root,name);
+    try{
+      const info=lstatSync(path,{throwIfNoEntry:false});
+      if(!info)return;
+      if(info.isSymbolicLink()){
+        const target=readlinkSync(path);
+        let dest=resolve(dirname(path),target),kind:NonNullable<Entry[3]>['kind']='external';
+        if(inside(root,dest)){
+          try{
+            dest=realpathSync(dest);
+            if(inside(root,dest)){
+              kind='internal';
+              const relativeTarget=portable(relative(root,dest));
+              if(relativeTarget&&relativeTarget!=='.git'&&!relativeTarget.startsWith('.git/')){
+                targets.add(relativeTarget);visit(relativeTarget);
+              }else issue??='项目配置链接目标超出可扫描范围：'+name;
+            }
+          }catch(error){
+            if(['ENOENT','ENOTDIR'].includes((error as NodeJS.ErrnoException).code??''))kind='broken';
+            else issue??='无法解析项目配置链接：'+name;
+          }
+        }
+        if(kind==='external')issue??='存在指向项目之外的配置链接：'+name;
+        entries.push([name,'link',hashBlob(format,Buffer.from(target)),{target,kind}]);
+      }else if(info.isDirectory()){
+        if(realpathSync(path)!==path)throw Error('重定向目录');
+        const directory=opendirSync(path);
+        try{
+          for(let entry=directory.readSync();entry;entry=directory.readSync()){
+            if(seen.size>=maxFiles){issue??='项目配置超过 '+maxFiles+' 个条目。';break;}
+            visit(name+'/'+entry.name);
+          }
+        }finally{directory.closeSync();}
+      }else if(info.isFile()){
+        const entry:Entry=[name,process.platform!=='win32'&&Boolean(info.mode&0o100),fileDigest(path,info,format)];
+        if(info.size>largeFile)entry.push({size:info.size});
+        entries.push(entry);
+      }else throw Error('不支持的文件类型');
+    }catch{issue??='无法读取项目配置：'+name;}
+  }
+  for(const name of paths)visit(name);
+  entries.sort(([a],[b])=>a<b?-1:a>b?1:0);
+  return {entries,issue,targets:[...targets]};
+}
+
+function encode({entries,issue}:Scan){
+  return JSON.stringify(issue?{entries,issue}:entries);
+}
 export function snapshotProjectConfig(workspace:string){
   try{
     const root=sharedConfigRoot(workspace);
-    return fingerprint(root,configPaths(root,workspace),'sha256');
-  }
-  catch{return null;}
+    return encode(fingerprint(root,configPaths(root,workspace),'sha256'));
+  }catch{return JSON.stringify({entries:[],issue:'无法检查项目配置根目录。'});}
 }
-
+export function configSnapshotIssue(snapshot:string|null|undefined){
+  if(!snapshot)return '无法读取项目配置快照。';
+  if(snapshot===restrictedProjectConfig||snapshot.startsWith(explicitTrust))return undefined;
+  const parsed=JSON.parse(snapshot);
+  return Array.isArray(parsed)?undefined:parsed?.issue??'无法读取项目配置快照。';
+}
+export function trustProjectSnapshot(snapshot:string){
+  return configSnapshotIssue(snapshot)?explicitTrust+snapshot:snapshot;
+}
 export async function projectConfigMatches(cwd:string,base:string|null|undefined,initial:string|null|undefined,workspace:string){
   try{
     if(!base){
+      if(initial===restrictedProjectConfig)return false;
       const root=sharedConfigRoot(workspace);
-      const paths=configPaths(root,cwd);
-      return fingerprint(root,paths,'sha256')===(initial??'[]');
+      const scan=fingerprint(root,configPaths(root,cwd),'sha256');
+      if(initial?.startsWith(explicitTrust))return encode(scan)===initial.slice(explicitTrust.length);
+      return !scan.issue&&encode(scan)===(initial??'[]');
     }
     if(!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(base))return false;
     const root=realpathSync((await git(cwd,['rev-parse','--show-toplevel'])).trim());
     const paths=configPaths(root,cwd);
-    const tree=await git(cwd,['--literal-pathspecs','ls-tree','-rz','--full-tree',base,'--',...paths]);
-    const expected:Entry[]=tree.split('\0').filter(Boolean).map(line=>{
-      const tab=line.indexOf('\t'), name=line.slice(tab+1);
+    const scan=fingerprint(root,paths,base.length===40?'sha1':'sha256');
+    if(scan.issue)return false;
+    const tree=await git(cwd,['--literal-pathspecs','ls-tree','-rz','--full-tree',base,'--',...new Set([...paths,...scan.targets])]);
+    const expected=tree.split('\0').filter(Boolean).map(line=>{
+      const tab=line.indexOf('\t'),name=line.slice(tab+1);
       const [mode,type,hash]=line.slice(0,tab).split(' ');
-      if(type!=='blob'||mode!=='100644'&&mode!=='100755')throw Error('Unsupported baseline config');
-      return [name,process.platform!=='win32'&&mode==='100755',hash];
-    });
-    return fingerprint(root,paths,base.length===40?'sha1':'sha256')===encode(expected);
+      if(type!=='blob'||!['100644','100755','120000'].includes(mode))throw Error('Unsupported baseline config');
+      return [name,mode==='120000'?'link':process.platform!=='win32'&&mode==='100755',hash];
+    }).sort(([a],[b])=>String(a)<String(b)?-1:String(a)>String(b)?1:0);
+    return JSON.stringify(scan.entries.map(entry=>entry.slice(0,3)))===JSON.stringify(expected);
   }catch{return false;}
 }

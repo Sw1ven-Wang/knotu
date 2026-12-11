@@ -310,9 +310,14 @@ function poolCards(run){
 function projectConfigCard(run){
  if(!run.projectConfigWarning||run.status==='done')return null;
  const card=planCard('项目配置已变化','lock','<p>'+esc(run.projectConfigWarning)+'</p>');
- card.append(planButton('重新信任当前项目配置',()=>{
-  if(confirm('确认当前项目配置是你信任的内容，并更新本次运行的共享工作区基线？'))
-   changeRun('runs/'+run.id+'/trust-project-config');
+ card.append(planButton('查看并确认项目配置',async()=>{
+  try{
+   const path='runs/'+run.id+'/trust-project-config';
+   const snapshot=await cliApi(path);
+   openDialog('确认项目配置',snapshot.issue?'<p>'+esc(snapshot.issue)+'</p>':'<p>选择本次运行是否信任当前共享工作区配置。</p>');
+   const choose=mode=>{dlg.close();changeRun(path,{mode})};
+   dlg.append(planButton('使用受限模式',()=>choose('restricted')),planButton('信任当前状态',()=>choose('trust')));
+  }catch(error){report(error.message)}
  }));
  return card;
 }

@@ -1,7 +1,7 @@
 import { poolTool } from './pool.js';
 import { consultationNotice } from '../consultation.js';
 import { adapters } from '../adapters/index.js';
-import { projectConfigMatches } from '../project-config.js';
+import { configSnapshotIssue, projectConfigMatches, restrictedProjectConfig } from '../project-config.js';
 import { buildPromptSections, promptText, type PromptSection } from '../turn-prompt.js';
 import { setImmediate as yieldIO } from 'node:timers/promises';
 import { canAskUser,maxQuestions } from '../human-requests.js';
@@ -248,16 +248,18 @@ export class TurnExecutor {
         savedConfig??this.ctx.store.projectConfigForVersion(row.workflow_version_id),this.ctx.workspace));
       if(projectConfigRestricted&&dispatch){
         const blocked=adapters[cli].restrictedProject==='read-only'&&(node?.reviewTests||node?.permission!=='read-only');
-        const warning=blocked
+        const warning=(blocked
           ?'项目级 CLI 配置与运行基线不一致。当前 CLI 缺少安全的可写启动开关，已阻止此回合。'
-          :'项目级 CLI 配置与运行基线不一致。此回合已限制项目设置、hooks 和 MCP。';
+          :'项目级 CLI 配置与运行基线不一致。此回合已限制项目设置、hooks 和 MCP。')+
+          (!effectiveCheckout&&savedConfig&&savedConfig!==restrictedProjectConfig?configSnapshotIssue(this.ctx.store.projectConfigSnapshot())??'':'');
         this.ctx.store.log(dispatch.run_id,[{title:'项目配置警告',nodeId:dispatch.node_key,output:warning}]);
         this.emitTurnEvent(dispatch,this.ctx.sessions.sequence(dispatch.id)+1,{kind:'message',text:warning});
         this.ctx.changed(dispatch.run_id);
         if(blocked)throw Error(warning);
       }
       turnSignal.throwIfAborted();
-      const neutralRestriction=projectConfigRestricted&&adapters[cli].restrictedProject!=='settings';
+      const neutralRestriction=projectConfigRestricted&&adapters[cli].restrictedProject!=='settings'&&
+        savedConfig!==restrictedProjectConfig;
       const resumedSession=node?.reviewTests||neutralRestriction||knownCwd&&knownCwd!==cwd?undefined:session?.cli_session_id??undefined;
       if(options.requireResume&&!resumedSession)throw Error('无法恢复原会话来补交结果。'+manualReplayNotice);
       if(dispatch&&!resumedSession&&this.ctx.humanRequests.resumeData(dispatch.id))

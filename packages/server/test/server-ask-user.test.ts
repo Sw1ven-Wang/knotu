@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, test, vi } from 'vitest';
 import type { AgentNode } from '@weave/core';
@@ -61,6 +61,37 @@ test('accepts an early answer once and blocks further tools in the referring tur
   expect(app.store.db.prepare('SELECT 1 FROM submissions WHERE dispatch_id=?').get(item.dispatchId)).toBeUndefined();
   await writeFile(barrier,'done');
   expect((await runStatus(run.id,'done')).outputs).toEqual(['全项目']);
+},12000);
+
+test.skipIf(process.platform==='win32')('resumes a Codex question when project instructions are a symlink',async()=>{
+  await initArtifactRepo();
+  await writeFile(join(directory,'AGENTS.md'),'Fixture instructions');
+  await symlink('AGENTS.md',join(directory,'CLAUDE.md'));
+  const run=await launch(linear('链接配置续接',asker()));
+  const item=await question(run.id);
+  await waiting(run.id,item.dispatchId);
+  const native=app.engine.sessions.get(item.sessionId).cli_session_id;
+  await answer(run.id,item,'只看测试');
+  expect(await runStatus(run.id,'done')).toMatchObject({outputs:['只看测试']});
+  expect(app.engine.sessions.get(item.sessionId).cli_session_id).toBe(native);
+},12000);
+
+test.skipIf(process.platform==='win32')('can explicitly resume an original session in restricted mode after a snapshot issue',async()=>{
+  await initArtifactRepo();
+  await symlink('../outside',join(directory,'CLAUDE.md'));
+  const run=await launch(linear('受限续接',asker()));
+  const item=await question(run.id);
+  await waiting(run.id,item.dispatchId);
+  const native=app.engine.sessions.get(item.sessionId).cli_session_id;
+  await answer(run.id,item,'只看测试');
+  const paused=await runStatus(run.id,'paused');
+  expect(paused.projectConfigWarning).toContain('项目之外');
+  const endpoint='runs/'+run.id+'/trust-project-config';
+  expect(await api(endpoint)).toMatchObject({issue:expect.stringContaining('项目之外')});
+  await api(endpoint,'POST',{mode:'restricted'});
+  await api('runs/'+run.id+'/retry/'+item.dispatchId,'POST',{});
+  expect(await runStatus(run.id,'done')).toMatchObject({outputs:['只看测试']});
+  expect(app.engine.sessions.get(item.sessionId).cli_session_id).toBe(native);
 },12000);
 
 test('keeps ignored local project settings trusted through a user question and native resume',async()=>{

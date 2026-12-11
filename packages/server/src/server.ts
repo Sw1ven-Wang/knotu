@@ -12,7 +12,7 @@ import type { Cli, Data, Field } from '@weave/core';
 import { Providers } from './providers.js';
 import { TurnFiles } from './turn-files.js';
 import { Engine } from './engine.js';
-import { snapshotProjectConfig } from './project-config.js';
+import { configSnapshotIssue, restrictedProjectConfig, snapshotProjectConfig, trustProjectSnapshot } from './project-config.js';
 import { asObject, fields, graphFrom } from './graph.js';
 import { cliIds } from './runner.js';
 import { loadWebAssets, webManifestPath } from './web-assets.js';
@@ -31,6 +31,10 @@ function secured(response: ServerResponse) {
 function send(response: ServerResponse, status: number, value: unknown = null) {
   response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
   response.end(JSON.stringify(value));
+}
+async function optionalBody(request:IncomingMessage){
+  if(!request.headers['transfer-encoding']&&Number(request.headers['content-length']??0)===0)return {};
+  return body(request);
 }
 async function body(request: IncomingMessage): Promise<Record<string, unknown>> {
   if (request.headers['content-type']?.split(';')[0]?.trim() !== 'application/json') throw new HttpError(415, '请发送 JSON。');
@@ -389,14 +393,21 @@ export async function startServer(options: ServerOptions) {
         if(Object.keys(data).length!==1||!Object.hasOwn(data,'at'))throw new HttpError(400,'请指定自动继续时间或取消。');
         return send(response,200,engine.setAutoResume(id,data.at));
       }
+      if(action==='trust-project-config'&&!child&&method==='GET')
+        return send(response,200,{issue:configSnapshotIssue(store.projectConfigSnapshot())});
       if(action==='trust-project-config'&&!child&&method==='POST'){
         const row=store.run(id);
         if(row.status==='done')throw new HttpError(409,'只能更新尚未结束的运行。');
         const snapshot=store.projectConfigSnapshot();
-        if(snapshot===null)throw new HttpError(422,'无法读取当前项目配置。');
+        const {mode}=await body(request);
+        if(mode!==undefined&&mode!=='trust'&&mode!=='restricted')throw new HttpError(400,'项目配置选择无效。');
+        if(!snapshot||mode===undefined&&configSnapshotIssue(snapshot))
+          throw new HttpError(422,(configSnapshotIssue(snapshot)??'无法读取当前项目配置。')+'请选择受限模式或明确确认当前状态。');
         store.transaction(()=>{
-          store.db.prepare('UPDATE runs SET project_config=? WHERE id=?').run(snapshot,id);
-          store.log(id,[{title:'用户重新信任项目配置',output:'本次运行的共享工作区配置基线已更新。'}]);
+          store.db.prepare('UPDATE runs SET project_config=? WHERE id=?')
+            .run(mode==='restricted'?restrictedProjectConfig:trustProjectSnapshot(snapshot),id);
+          store.log(id,[{title:'用户重新信任项目配置',output:mode==='restricted'?'用户选择本次运行使用受限模式。':
+            ['用户确认了本次运行的共享工作区配置。',configSnapshotIssue(snapshot)].filter(Boolean).join(' ')}]);
         });
         return send(response,200,engine.view(id));
       }
