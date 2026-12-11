@@ -11,7 +11,7 @@ import { message } from './runtime.js';
 
 export class RunArtifacts {
   constructor(private readonly ctx: Pick<EngineRuntime,
-    | 'active' | 'artifacts' | 'assertPermission' | 'changed' | 'channelFlow' | 'closed' | 'completion' | 'humanRequests'
+    | 'active' | 'artifacts' | 'assertPermission' | 'changed' | 'channelFlow' | 'closed' | 'completion' | 'crashing' | 'humanRequests'
     | 'dispatchEvent' | 'maintenance' | 'maxCli' | 'planning' | 'publish' | 'quota' | 'recovery' | 'runGraph'
     | 'runView' | 'schedule' | 'sessions' | 'sharedBusy' | 'sharedWriter' | 'store' | 'track' | 'turn'
     | 'workspace' | 'worktrees'
@@ -31,7 +31,7 @@ export class RunArtifacts {
         output:JSON.stringify({sha:reviewed[0].sha,reason:typeof data.reason==='string'?data.reason.slice(0,3000):''})}]);
   }
 
-  private async publishArtifact(row:RunRow,graph:Graph,token:Token,deliver?:string,requiredHumanApproval?:string){
+  private publicationSha(row:RunRow,graph:Graph,token:Token,deliver?:string,requiredHumanApproval?:string){
     const choice=deliver&&deliver!=='auto'?token.state[deliver]:
       Object.keys(token.message.fields).length===1?Object.values(token.message.fields)[0]:undefined;
     const ref=this.ctx.artifacts.reference(row.id,choice);
@@ -50,7 +50,17 @@ export class RunArtifacts {
     if(!matching.length||matching.some(review=>review.approved!==1))
       throw new HttpError(409,'拒绝发布 '+ref.sha+'：当前交付路径没有通过审核的同一提交。');
     if(requiredHumanApproval)this.ctx.humanRequests.assertPublication(row,token,requiredHumanApproval,ref);
-    await this.ctx.artifacts.release(row,ref.sha);
+    return ref.sha;
+  }
+
+  async recoverPublications(){
+    for(const intent of this.ctx.store.db.prepare('SELECT * FROM publication_intents ORDER BY rowid').all()){
+      const row=this.ctx.store.run(String(intent.run_id)),state=this.ctx.store.state(row),graph=this.ctx.runGraph(row);
+      const token=state.queue.find(item=>item.uid===intent.token_uid&&state.running.includes(item.uid));
+      if(!token||row.status!=='running')continue;
+      const node=getNode(graph,token.id);
+      if(node.type==='end')await this.finishControl(row,graph,state,token,node);
+    }
   }
 
   async mergeRelease(id:string,mode:unknown){
@@ -135,7 +145,9 @@ export class RunArtifacts {
   }
 
   async finishControl(row:RunRow,graph:Graph,reserved:RunState,token:Token,node:ControlNode){
-    let artifact:Json=null, failure:string|undefined;
+    const store=this.ctx.store;
+    let artifact:Json=null, failure:string|undefined, release:{sha:string;branch:string}|undefined;
+    let publishing=false;
     try {
       if(node.type==='join'&&node.mergeArtifacts){
         const refs=this.ctx.artifacts.references(row.id,token.parts).filter(ref=>ref.kind==='git-commit');
@@ -159,17 +171,39 @@ export class RunArtifacts {
       }
       if(node.type==='end'){
         commit(graph,reserved,token.uid,{artifact});
-        await this.publishArtifact(row,graph,token,node.deliver,node.requiredHumanApproval);
+        const sha=this.publicationSha(row,graph,token,node.deliver,node.requiredHumanApproval);
+        if(sha){
+          const latest=store.run(row.id);
+          if(latest.status!=='running'||!store.state(latest).running.includes(token.uid))return;
+          store.db.prepare('INSERT OR IGNORE INTO publication_intents(run_id,token_uid,sha) VALUES(?,?,?)').run(row.id,token.uid,sha);
+          const intent=store.db.prepare('SELECT token_uid,sha FROM publication_intents WHERE run_id=?').get(row.id);
+          if(intent?.token_uid!==token.uid||intent.sha!==sha)throw new HttpError(409,'待对账的发布与当前候选不一致。');
+          publishing=true;
+          release={sha,branch:await this.ctx.artifacts.ensureReleaseRef(row,sha)};
+        }
       }
     }catch(error){failure=message(error);}
-    this.ctx.store.transaction(()=>{
+    if(publishing&&this.ctx.crashing)return;
+    store.transaction(()=>{
       const latest=this.ctx.store.run(row.id), current=this.ctx.store.state(latest);
       if(latest.status!=='running'||!current.running.includes(token.uid))return;
       let transition:Transition;
       try{
         transition=failure===undefined?commit(graph,current,token.uid,{artifact}):fail(graph,current,token.uid,failure);
       }catch(error){transition=fail(graph,current,token.uid,message(error));}
+      if(publishing&&!release){
+        store.writeRun(row.id,current,'paused','发布需要对账。'+failure);
+        return;
+      }
+      if(release){
+        store.db.prepare('INSERT OR IGNORE INTO releases(run_id,sha,branch) VALUES(?,?,?)').run(row.id,release.sha,release.branch);
+        store.db.prepare('DELETE FROM publication_intents WHERE run_id=?').run(row.id);
+      }
       this.ctx.completion.apply(row.id,graph,transition);
+      if(release&&!transition.state.goalReached&&!transition.state.failure&&!transition.state.queue.length){
+        store.writeRun(row.id,transition.state,'done');
+        this.logFinished(row.id,transition.state,graph);
+      }
     });
     this.ctx.completion.cancelInactive(row.id);
     if(this.ctx.store.run(row.id).status==='done')this.ctx.maintenance.cleanWorktrees();

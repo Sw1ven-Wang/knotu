@@ -1,3 +1,4 @@
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, test, vi } from 'vitest';
 import type { ApprovalNode, Graph, Token } from '@weave/core';
@@ -113,7 +114,7 @@ test('migrates a v26 frozen graph and retains the old dispatch without guessing 
   const db=join(directory,'v26.sqlite');
   const legacy=new Store(db);
   const wf=legacy.saveWorkflow(graph('旧画布',[start,end],[link('start','end')]),'old',true);
-  legacy.db.exec('DROP TABLE human_requests; ALTER TABLE dispatches DROP COLUMN wait_reason; ALTER TABLE delegations DROP COLUMN mode; ALTER TABLE agent_sessions DROP COLUMN purpose; DROP TABLE project_config_write_windows; DROP TABLE session_config_decisions; DROP TABLE project_config_confirmations; ALTER TABLE runs DROP COLUMN project_config_mode; DROP TABLE project_config_changes; ALTER TABLE runs DROP COLUMN finished_at; ALTER TABLE dispatches DROP COLUMN initial_head; ALTER TABLE runs DROP COLUMN project_config; DROP TABLE pool_items; DROP TABLE pool_activations; ALTER TABLE agent_sessions DROP COLUMN pool_worker; PRAGMA user_version=26;');
+  legacy.db.exec('DROP TABLE human_requests; ALTER TABLE dispatches DROP COLUMN wait_reason; ALTER TABLE delegations DROP COLUMN mode; ALTER TABLE agent_sessions DROP COLUMN purpose; DROP TABLE publication_intents; DROP TABLE project_config_write_windows; DROP TABLE session_config_decisions; DROP TABLE project_config_confirmations; ALTER TABLE runs DROP COLUMN project_config_mode; DROP TABLE project_config_changes; ALTER TABLE runs DROP COLUMN finished_at; ALTER TABLE dispatches DROP COLUMN initial_head; ALTER TABLE runs DROP COLUMN project_config; DROP TABLE pool_items; DROP TABLE pool_activations; ALTER TABLE agent_sessions DROP COLUMN pool_worker; PRAGMA user_version=26;');
   legacy.db.prepare("INSERT INTO runs(id,workflow_id,workflow_version_id,status,state_json,started_at) VALUES ('legacy',?,?,'paused','{}','before')")
     .run(wf.id,wf.versionId);
   legacy.db.exec(`INSERT INTO dispatches(id,run_id,token_id,node_key,attempt,status,started_at) VALUES
@@ -124,7 +125,7 @@ test('migrates a v26 frozen graph and retains the old dispatch without guessing 
   legacy.db.close();
   const upgraded=new Store(db);
   try{
-    expect(upgraded.db.prepare('PRAGMA user_version').get()?.user_version).toBe(39);
+    expect(upgraded.db.prepare('PRAGMA user_version').get()?.user_version).toBe(40);
     expect(upgraded.version(wf.versionId).nodes).toEqual([start,end]);
     expect(upgraded.db.prepare('PRAGMA table_info(dispatches)').all()).toContainEqual(expect.objectContaining({name:'wait_reason'}));
     expect(upgraded.dispatch('legacy-dispatch')).toMatchObject({status:'waiting',wait_reason:null});
@@ -200,3 +201,90 @@ test('rejection starts a new approval activation even when the re-reviewed SHA i
   await decision(run.id,second,'approve');
   expect((await runStatus(run.id,'done')).release.sha).toBe(second.candidate.sha);
 });
+
+test.each(['pause-before-ref','terminate-after-ref','restart-after-ref'] as const)(
+  'matrix Git publication × %s keeps the reference and end token in agreement',async action=>{
+  await initArtifactRepo();
+  const run=await launch(publication('both'));
+  const request=await open(run.id);
+  const artifactService=app.engine.artifacts;
+  const real=artifactService.ensureReleaseRef.bind(artifactService);
+  let enter!:()=>void,exit!:()=>void;
+  const entered=new Promise<void>(resolve=>{enter=resolve});
+  const release=new Promise<void>(resolve=>{exit=resolve});
+  const barrier=vi.spyOn(artifactService,'ensureReleaseRef').mockImplementation(async (...args)=>{
+    if(action==='pause-before-ref'){enter();await release;return real(...args);}
+    const result=await real(...args);
+    enter();await release;
+    return result;
+  });
+  try{
+    await decision(run.id,request,'approve');
+    await entered;
+    expect(artifactService.releaseView(run.id)).toBeUndefined();
+    if(action==='restart-after-ref'){
+      const close=app.close({crash:true});
+      exit();
+      await close;
+      replaceApp(await startServer({workspace:directory,database:join(directory,'weave.sqlite'),port:0}));
+    }else{
+      await api('runs/'+run.id+'/pause','POST',undefined,409);
+      if(action==='terminate-after-ref')await api('runs/'+run.id+'/terminate','POST',undefined,409);
+      exit();
+    }
+    const done=await runStatus(run.id,'done');
+    expect(done.release.sha).toBe(request.candidate.sha);
+    expect(done.outputs).toHaveLength(1);
+    expect(done.terminatedAt).toBeNull();
+    expect(app.store.db.prepare('SELECT * FROM publication_intents WHERE run_id=?').get(run.id)).toBeUndefined();
+  }finally{exit();barrier.mockRestore();}
+},18000);
+
+test('matrix Git publication × first delivery publishes the winning SHA and cancels the other branch',async()=>{
+  await initArtifactRepo();
+  const flow=publication('both');
+  const delivering=flow.nodes.find(node=>node.id==='end');
+  if(delivering?.type!=='end')throw Error('Missing delivery');
+  delivering.finish='first';
+  const side=agent('side','codex',{permission:'read-only',prompt:'[wait-for='+join(fixtureRoot,'not-released')+']'});
+  flow.nodes.push(side,{...end,id:'sideEnd',type:'end'});
+  flow.edges.push(link('start',side.id),link(side.id,'sideEnd'));
+  const run=await launch(flow);
+  const request=await open(run.id);
+  await decision(run.id,request,'approve');
+  const done=await runStatus(run.id,'done');
+  expect(done.release.sha).toBe(request.candidate.sha);
+  expect(done.outputs).toHaveLength(1);
+  expect(app.store.dispatches(run.id).find(turn=>turn.node_key===side.id)?.status).toBe('cancelled');
+},14000);
+
+test('matrix Git publication × quota settles the reserved winning release while another branch hits quota',async()=>{
+  await initArtifactRepo();
+  const flow=publication('both');
+  const delivering=flow.nodes.find(node=>node.id==='end');
+  if(delivering?.type!=='end')throw Error('Missing delivery');
+  delivering.finish='first';
+  const worker=agent('worker','codex',{permission:'read-only',prompt:'[pool-json]'});
+  const gate=join(fixtureRoot,'pool-quota-during-release');
+  flow.nodes.push(worker,{id:'pool',name:'旁路任务池',type:'pool',worker:worker.id,
+    maxConcurrent:1,maxRetries:0,items:[{hold:gate,quotaOnce:join(fixtureRoot,'pool-quota-receipt')}]},
+    {...end,id:'sideEnd',type:'end'});
+  flow.edges.push(link('start','pool'),link('pool','sideEnd'));
+  const run=await launch(flow);
+  const request=await open(run.id);
+  const service=app.engine.artifacts, real=service.ensureReleaseRef.bind(service);
+  const barrier=vi.spyOn(service,'ensureReleaseRef').mockImplementation(async (...args)=>{
+    await writeFile(gate,'quota');
+    await vi.waitFor(()=>{
+      expect(app.store.db.prepare("SELECT status FROM pool_items WHERE status='quota'").get()).toBeDefined();
+    },{timeout:6500});
+    return real(...args);
+  });
+  try{
+    await decision(run.id,request,'approve');
+    const done=await runStatus(run.id,'done');
+    expect(done.release.sha).toBe(request.candidate.sha);
+    expect(done.pools[0].items[0]).toMatchObject({status:'cancelled',attempts:0,dispatches:1});
+    expect(done.autoResumeAt).toBeNull();
+  }finally{barrier.mockRestore();}
+},18000);

@@ -506,7 +506,8 @@ export class Engine {
   async close(crash = false) {
     this.quota.close();
     this.crashing = crash;
-    if (!crash) for (const id of this.store.runningIds()) this.lifecycle.pause(id);
+    if(!crash)for(const id of this.store.runningIds())
+      if(!this.store.db.prepare('SELECT 1 FROM publication_intents WHERE run_id=?').get(id))this.lifecycle.pause(id);
     this.closed = true;
     for (const active of this.active.values()) active.controller.abort();
     await Promise.allSettled([...this.active.values()].map(active => active.done));

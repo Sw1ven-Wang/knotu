@@ -94,6 +94,16 @@ export class RunLifecycle {
   }
 
   pause(id: string, reason='运行已暂停', quotaFailure=false) {
+    const publication=this.ctx.controlWork.get(id);
+    if(publication&&this.ctx.store.db.prepare('SELECT 1 FROM publication_intents WHERE run_id=?').get(id)){
+      if(reason==='运行已暂停'&&!quotaFailure)throw new HttpError(409,'Git 发布正在提交，请在发布结算后查看运行。');
+      void publication.then(()=>{
+        if(this.ctx.closed||this.ctx.store.run(id).status!=='running')return;
+        this.pause(id,reason,quotaFailure);
+        if(quotaFailure)this.ctx.quota.ready(id);
+      });
+      return this.ctx.runView.view(id);
+    }
     if(!quotaFailure&&this.ctx.quota.view(id)!==null)this.ctx.quota.cancel(id);
     const stopped = this.ctx.store.transaction(() => {
       const row = this.ctx.store.run(id);
@@ -142,7 +152,7 @@ export class RunLifecycle {
       this.ctx.maintenance.assertWorkflowAvailable(row.workflow_id);
       if(row.terminated_at)return [];
       if(row.status!=='paused')throw new HttpError(409,'只有已暂停的运行可以终止。');
-      if(this.ctx.controlWork.has(id)||store.dispatches(id).some(dispatch=>
+      if(this.ctx.controlWork.has(id)||store.db.prepare('SELECT 1 FROM publication_intents WHERE run_id=?').get(id)||store.dispatches(id).some(dispatch=>
         this.ctx.active.has(dispatch.id)||dispatch.process_clean===0||dispatch.cleanup_error))
         throw new HttpError(409,'请先确认残留进程已结束，并等待回合与 Git 操作清理。');
       const pending=store.dispatches(id).filter(dispatch=>['running','waiting','interrupted','retrying'].includes(dispatch.status));

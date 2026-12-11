@@ -296,9 +296,9 @@ export class Artifacts {
     }
     return this.commitRef(row,node.id,null,cwd,base);
   }
-  async release(row:RunRow,sha:string) {
+  async ensureReleaseRef(row:RunRow,sha:string) {
     const current=this.releaseView(row.id);
-    if(current?.sha===sha)return;
+    if(current?.sha===sha)return current.branch;
     if(current)throw new HttpError(409,'此运行已发布不同版本的产物。');
     const branch='weave/result/'+shortRun(row.id);
     const zero='0'.repeat(sha.length);
@@ -307,7 +307,7 @@ export class Artifacts {
       if((await git(this.trees.workspace,['rev-parse','--verify','refs/heads/'+branch])).trim()!==sha)
         throw new HttpError(409,'结果分支已指向其他提交。');
     }
-    this.store.db.prepare('INSERT INTO releases(run_id,sha,branch) VALUES(?,?,?)').run(row.id,sha,branch);
+    return branch;
   }
   releaseView(id:string){
     return this.store.db.prepare('SELECT sha,branch,merged_sha FROM releases WHERE run_id=?').get(id) as Release|undefined;

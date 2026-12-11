@@ -7,7 +7,7 @@ import type { EngineRuntime } from './runtime.js';
 
 export class Recovery {
   constructor(private readonly ctx: Pick<EngineRuntime,
-    | 'active' | 'changed' | 'maintenance' | 'planning' | 'planningProcesses' | 'quota' | 'runView'
+    | 'active' | 'artifactFlow' | 'changed' | 'maintenance' | 'planning' | 'planningProcesses' | 'quota' | 'runView'
     | 'pool' | 'runner' | 'schedule' | 'sessions' | 'store' | 'worktrees'
   >) {}
 
@@ -33,6 +33,7 @@ export class Recovery {
       this.ctx.runner.sweepTurnDirectories();
       this.ctx.store.db.prepare("UPDATE dispatches SET turn_directory=NULL WHERE turn_directory IS NOT NULL").run();
     }
+    await this.ctx.artifactFlow.recoverPublications();
     const interruptedRuns=this.ctx.store.runningIds();
     this.ctx.store.recover(resume);
     for(const id of interruptedRuns){
