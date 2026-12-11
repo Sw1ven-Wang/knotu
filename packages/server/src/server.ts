@@ -12,7 +12,7 @@ import type { Cli, Data, Field } from '@weave/core';
 import { Providers } from './providers.js';
 import { TurnFiles } from './turn-files.js';
 import { Engine } from './engine.js';
-import { configRevision, configSnapshotIssue, restrictedProjectConfig, snapshotProjectConfig, trustProjectSnapshot } from './project-config.js';
+import { configRevision, configSnapshotIssue, restrictedProjectConfig, trustProjectSnapshot } from './project-config.js';
 import { configReview, confirmConfigChanges } from './config-review.js';
 import { asObject, fields, graphFrom } from './graph.js';
 import { cliIds } from './runner.js';
@@ -133,7 +133,6 @@ export async function startServer(options: ServerOptions) {
   let webAssets: Awaited<ReturnType<typeof loadWebAssets>>;
   try {
     store = new Store(database);
-    store.projectConfigSnapshot=()=>snapshotProjectConfig(workspace);
     try {
       for (const {path} of store.db.prepare('SELECT path FROM worktrees').all()) {
         const registered = await existingPath(String(path));

@@ -1,3 +1,4 @@
+import { reconcileConfigWrites } from '../config-review.js';
 import type { DeepResult } from '../environment-deep.js';
 import { resume } from '@weave/core';
 import type { ProcessIdentity } from '../execution-runner.js';
@@ -16,6 +17,7 @@ export class Recovery {
       const identity = JSON.parse(dispatch.process_json!) as ProcessIdentity;
       this.ctx.store.recordCleanup(dispatch.id, await this.ctx.runner.stopOrphanProcess(identity));
     }
+    reconcileConfigWrites(this.ctx.store);
     for(const row of this.ctx.store.db.prepare('SELECT cli,result,process_json FROM environment_deep').all()){
       if(row.process_json&&await this.ctx.runner.stopOrphanProcess(JSON.parse(String(row.process_json)) as ProcessIdentity))
         this.ctx.store.db.prepare('UPDATE environment_deep SET process_json=NULL WHERE cli=?').run(row.cli);
@@ -100,6 +102,7 @@ export class Recovery {
       this.ctx.store.writeRun(run.id,this.ctx.store.state(run),run.status,run.reason===dispatch.cleanup_error?'已确认进程清理，可以重试。':run.reason);
       return run;
     });
+    reconcileConfigWrites(this.ctx.store,id);
     this.ctx.changed(row.id);
     this.ctx.schedule();
     return this.ctx.runView.view(row.id);

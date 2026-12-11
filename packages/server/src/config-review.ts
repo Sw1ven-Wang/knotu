@@ -1,4 +1,5 @@
 import { configChanges, configEntries, configRevision, configSnapshotIssue } from './project-config.js';
+import { HttpError } from './store.js';
 import type { Store } from './store.js';
 
 export function recordConfigChanges(store:Store,runId:string,before:string|null,after:string|null){
@@ -6,7 +7,7 @@ export function recordConfigChanges(store:Store,runId:string,before:string|null,
   const save=store.db.prepare(`INSERT INTO project_config_changes(path,run_id,before_json,after_json) VALUES(?,?,?,?)
     ON CONFLICT(path) DO UPDATE SET run_id=excluded.run_id,after_json=excluded.after_json
     WHERE project_config_changes.after_json<>excluded.after_json`);
-  store.transaction(()=>{
+  const persist=()=>{
     const changed:string[]=[];
     for(const item of configChanges(before,after)){
       if(!item.to&&configSnapshotIssue(after))continue;
@@ -14,7 +15,36 @@ export function recordConfigChanges(store:Store,runId:string,before:string|null,
     }
     store.db.prepare('DELETE FROM project_config_changes WHERE before_json=after_json').run();
     if(changed.length)store.log(runId,[{title:'运行期间项目配置变更',output:changed.join('\n')}]);
-  });
+  };
+  if(store.db.isTransaction)persist();
+  else store.transaction(persist);
+}
+
+export function openConfigWrite(store:Store,dispatchId:string){
+  store.db.prepare('INSERT INTO project_config_write_windows VALUES(?,?,?)')
+    .run(dispatchId,store.projectConfigSnapshot(),store.timestamp());
+}
+
+export function configWriteWindows(store:Store){
+  return store.db.prepare(`SELECT w.dispatch_id,w.before_snapshot,d.run_id,d.process_clean,d.cleanup_error
+    FROM project_config_write_windows w JOIN dispatches d ON d.id=w.dispatch_id ORDER BY w.rowid`)
+    .all() as {dispatch_id:string;before_snapshot:string|null;run_id:string;process_clean:number;cleanup_error:string|null}[];
+}
+
+export function reconcileConfigWrites(store:Store,dispatchId?:string){
+  for(const window of configWriteWindows(store)){
+    if(dispatchId&&window.dispatch_id!==dispatchId||window.process_clean!==1||window.cleanup_error)continue;
+    const after=store.projectConfigSnapshot();
+    store.transaction(()=>{
+      recordConfigChanges(store,window.run_id,window.before_snapshot,after);
+      store.db.prepare('DELETE FROM project_config_write_windows WHERE dispatch_id=?').run(window.dispatch_id);
+    });
+  }
+}
+
+export function assertConfigRecovery(store:Store,active:ReadonlyMap<string,unknown>){
+  if(configWriteWindows(store).some(window=>!active.has(window.dispatch_id)))
+    throw new HttpError(409,'共享工作区存在尚未对账的配置写入。请先确认残留进程已结束。');
 }
 
 export function pendingConfigChanges(store:Store,snapshot:string|null){
@@ -32,7 +62,7 @@ export function configReview(store:Store,previous?:string|null){
   const pending=pendingConfigChanges(store,snapshot);
   const saved=store.db.prepare("SELECT value FROM workspace_settings WHERE key='trustedProjectConfig'").get()?.value;
   const changes=new Map(configChanges(previous??(typeof saved==='string'?saved:snapshot),snapshot).map(item=>[item.path,item]));
-  for(const item of pending)if(!changes.has(item.path))changes.set(item.path,item);
+  for(const item of pending)changes.set(item.path,item);
   return {changes:[...changes.values()],pending:pending.length,issue:configSnapshotIssue(snapshot),revision:configRevision(snapshot)};
 }
 

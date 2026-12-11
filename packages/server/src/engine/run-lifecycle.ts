@@ -4,7 +4,7 @@ import { createRun, resume, validateGraph, worktreeDefaults } from '@weave/core'
 import { cliIds } from '../runner.js';
 import { HttpError } from '../store.js';
 import { teamReleaseIssues } from '../team-release.js';
-import { confirmConfigChanges, pendingConfigChanges, recordConfigChanges } from '../config-review.js';
+import { assertConfigRecovery, confirmConfigChanges, pendingConfigChanges, recordConfigChanges } from '../config-review.js';
 import { configRevision, configSnapshotIssue, restrictedProjectConfig, trustProjectSnapshot } from '../project-config.js';
 import { manualReplayNotice, manualReplayRequired } from '../turn-failure.js';
 import type { EngineRuntime } from './runtime.js';
@@ -60,6 +60,7 @@ export class RunLifecycle {
       if(node.workspace==='worktree')this.ctx.worktrees.assertPersistentAvailable({id,workflow_id:workflowId},node);
     }
     const state = createRun(graph);
+    assertConfigRecovery(this.ctx.store,this.ctx.active);
     const store=this.ctx.store, snapshot=store.projectConfigSnapshot()??'null';
     const writer=this.ctx.sharedWriter&&store.dispatch(this.ctx.sharedWriter);
     if(writer){

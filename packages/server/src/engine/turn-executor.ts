@@ -2,7 +2,7 @@ import { poolTool } from './pool.js';
 import { consultationNotice } from '../consultation.js';
 import { adapters } from '../adapters/index.js';
 import { configSnapshotIssue, projectConfigMatches, restrictedProjectConfig } from '../project-config.js';
-import { recordConfigChanges } from '../config-review.js';
+import { openConfigWrite, reconcileConfigWrites } from '../config-review.js';
 import { buildPromptSections, promptText, type PromptSection } from '../turn-prompt.js';
 import { setImmediate as yieldIO } from 'node:timers/promises';
 import { canAskUser,maxQuestions } from '../human-requests.js';
@@ -125,7 +125,7 @@ export class TurnExecutor {
     signal.throwIfAborted();
     const effectiveCheckout=overrideCwd??consultationCheckout??(isolated?lockPath:undefined);
     const watchConfig=Boolean(row&&dispatch&&node&&!effectiveCheckout&&this.ctx.writesShared(node,cwd));
-    const configBefore=watchConfig?this.ctx.store.projectConfigSnapshot():null;
+    let configWindowOpened=false;
     const gitProducer=Boolean(node&&row?.base_sha&&node.permission!=='read-only'&&gitDeliveryProducers(this.ctx.runGraph(row)).has(node.id));
     if(gitProducer&&!effectiveCheckout)throw new HttpError(422,'Git 交付链路中的可写节点必须使用独立 worktree。');
     const readOnlyRoots=node&&(effectiveCheckout||node.permission==='read-only')?await this.ctx.worktrees.repositoryWriteRoots():[];
@@ -269,6 +269,7 @@ export class TurnExecutor {
         throw Error('原会话无法在当前工作区权限下恢复。请检查工作区后显式重试。');
       if(dispatch&&durableEffects&&!resumedSession&&session?.cli_session_id)
         throw Error('原会话无法在当前工作区权限下恢复。'+manualReplayNotice);
+      if(watchConfig){openConfigWrite(this.ctx.store,dispatch!.id);configWindowOpened=true;}
       const turn = this.ctx.runner.runTurn(cli,{ prompt:promptText(sections),promptSections:sections,
         onPrompt:dispatch?(parts,isolated)=>this.ctx.eventLog.prompt(dispatch.id,parts,isolated):undefined, tools:credential, useMcp, permission:node?.reviewTests?'workspace-write':node?.permission,
         isolation,checkout:effectiveCheckout,readOnlyRoots,outputSchema,reviewTests:node?.reviewTests,projectConfigRestricted,trustedReview:Boolean(reviewing||effectiveCheckout&&node?.permission==='read-only'),
@@ -435,7 +436,7 @@ export class TurnExecutor {
     } finally {
       releaseLease();
       credential?.close();
-      if(watchConfig)recordConfigChanges(this.ctx.store,row!.id,configBefore,this.ctx.store.projectConfigSnapshot());
+      if(configWindowOpened&&!this.ctx.crashing)reconcileConfigWrites(this.ctx.store,dispatch!.id);
       if(directory&&dispatch&&!this.ctx.crashing){
         this.ctx.runner.removeTurnDirectory(directory);
         this.ctx.store.db.prepare('UPDATE dispatches SET turn_directory=NULL WHERE id=?').run(dispatch.id);

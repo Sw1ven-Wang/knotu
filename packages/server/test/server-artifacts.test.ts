@@ -712,3 +712,24 @@ test.skipIf(!hasBwrapIsolation)('discards an interrupted audit checkout after pr
   expect(await api('runs/'+run.id)).toMatchObject({status:'paused'});
   await expect(access(cwd)).rejects.toMatchObject({code:'ENOENT'});
 },18000);
+
+test('reconciles a crashed shared writer before another workflow can trust its changes',async()=>{
+  await initArtifactRepo();
+  const run=await launch(linear('共享写入',agent('writer','codex',{
+    prompt:'[review-config-files] [after-tools='+join(fixtureRoot,'hold-config-writer')+']'
+  })));
+  await vi.waitFor(async()=>{
+    await access(join(directory,'.claude','settings.json'));
+    expect(app.store.db.prepare('SELECT count(*) n FROM project_config_write_windows').get()?.n).toBe(1);
+    expect(app.store.dispatches(run.id).find(row=>row.node_key==='writer')?.process_clean).toBe(0);
+  },{timeout:6000});
+  const database=app.store.databasePaths()[0];
+  await app.close({crash:true});
+  replaceApp(await startServer({workspace:directory,database,port:0}));
+  expect(app.store.db.prepare('SELECT count(*) n FROM project_config_write_windows').get()?.n).toBe(0);
+  const other=await api('workflows','POST',{graph:linear('另一个工作流',agent('reader','claude'))},201);
+  const path='workflows/'+other.id;
+  const {projectConfig}=await api(path+'/preflight','POST');
+  expect(projectConfig.changes).toContainEqual(expect.objectContaining({path:'.claude/settings.json',runId:run.id}));
+  await api(path+'/runs','POST',undefined,409);
+},14000);
