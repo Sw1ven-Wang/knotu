@@ -1,12 +1,17 @@
 import { spawn, type ChildProcessByStdio } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import type { Readable, Writable } from 'node:stream';
 
 type Pipe = ChildProcessByStdio<Writable,Readable,null>;
 type Pending = { resolve: (birth:string)=>void; reject: (error:Error)=>void; timer: NodeJS.Timeout };
-const launch = () => spawn(fileURLToPath(new URL('../dist/windows-process-inspector.exe',import.meta.url)),[],
-  {windowsHide:true,stdio:['pipe','pipe','ignore']});
+const launch = () => {
+  const digest=readFileSync(new URL('../dist/windows-inspector.sha256',import.meta.url),'utf8');
+  if(!/^[a-f0-9]{64}$/.test(digest))throw Error('Windows 进程查询程序清单无效，请重新构建。');
+  const executable=fileURLToPath(new URL('../dist/windows-inspector-'+digest+'.exe',import.meta.url));
+  return spawn(executable,[],{windowsHide:true,stdio:['pipe','pipe','ignore']});
+};
 
 export class WindowsProcessInspector {
   private pipe?: Pipe;
