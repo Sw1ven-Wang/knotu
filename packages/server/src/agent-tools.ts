@@ -95,12 +95,13 @@ export const shellQuote=(value:string)=>"'"+value.replaceAll("'","'\\''")+"'";
 export const encodeToolArguments=(value:unknown)=>Buffer.from(JSON.stringify(value),'utf8').toString('base64url');
 
 export function fallbackCommand(path:string, names:string[]) {
-  if(process.platform==='win32'||/[\r\n\0]/.test(path+process.execPath)||!names.length||
+  if(/[\r\n\0]/.test(path+process.execPath)||!names.length||
     names.some(name=>!/^knotu_[a-z_]+$/.test(name)))return;
   const executable=join(dirname(path),'knotu-tool.mjs');
   // This narrowly approved command runs outside agy's sandbox. It has no dependency on workspace code.
-  const payload=executable+'-payload.mjs';
-  writeFileSync(executable,`#!/bin/sh\nexec /usr/bin/env -i ${shellQuote(process.execPath)} ${shellQuote(payload)} "$@"\n`,{flag:'wx',mode:0o700});
+  const windows=process.platform==='win32';
+  const payload=windows?executable:executable+'-payload.mjs';
+  if(!windows)writeFileSync(executable,`#!/bin/sh\nexec /usr/bin/env -i ${shellQuote(process.execPath)} ${shellQuote(payload)} "$@"\n`,{flag:'wx',mode:0o700});
   writeFileSync(payload,`
 import { readFileSync } from 'node:fs';
 const callTurnTool = ${callTurnTool.toString()};
@@ -121,6 +122,10 @@ try {
   process.exitCode = 1;
 }
 `,{flag:'wx',mode:0o700});
+  if(windows){
+    const quote=(value:string)=>"'"+value.replaceAll("'","''")+"'";
+    return {executable:process.execPath,command:'& '+quote(process.execPath)+' '+quote(payload),rule:undefined};
+  }
   const command=/^[a-zA-Z0-9_./-]+$/.test(executable)?executable:shellQuote(executable);
   const escaped=command.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
   return { executable, command, rule:`command(regex:^${escaped} (${names.join('|')}) --base64 [A-Za-z0-9_-]+$)` };

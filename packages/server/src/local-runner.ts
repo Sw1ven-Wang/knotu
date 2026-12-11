@@ -15,7 +15,7 @@ import type { CliAdapter } from './runner.js';
 import { stateReadPaths } from './state-read-paths.js';
 import type { TurnFiles } from './turn-files.js';
 
-type ToolTransport = {path:string;token:string;rule?:string};
+type ToolTransport = {path:string;token:string;rule?:string;needsCredentialEnv?:boolean};
 const entry=fileURLToPath(new URL('../bin/knotu.mjs',import.meta.url));
 const installation=fileURLToPath(new URL('../../../',import.meta.url));
 
@@ -87,6 +87,7 @@ export class LocalExecutionRunner implements ExecutionRunner {
       fallbackExample(name,args){
         const fallback=fallbackCommand(credential.path,offers.map(tool=>tool.name));
         transport.rule=fallback?.rule;
+        transport.needsCredentialEnv=!fallback;
         const launcher=fallback?.command??(JSON.stringify(process.execPath)+' '+JSON.stringify(entry)+' tool');
         const example=fallback?name+' --base64 '+encodeToolArguments(args):name+" --json '"+JSON.stringify(args)+"'";
         return {example:launcher+' '+example,encoded:Boolean(fallback)};
@@ -133,7 +134,7 @@ export class LocalExecutionRunner implements ExecutionRunner {
       boundedWrite,homeConfigRoot:home?.configRoot,
       isolatedStateRoot:launcher&&stateDirectory&&home?.configRoot?join(worktreeRoot,stateDirectory):undefined,
       mcp:useMcp&&transport?{command:process.execPath,args:[entry,'mcp','--credential-file',transport.path]}:undefined,
-      env:transport&&!useMcp&&!transport.rule?{KNOTU_TURN_FILE:transport.path}:{},
+      env:transport&&!useMcp&&transport.needsCredentialEnv?{KNOTU_TURN_FILE:transport.path}:{},
       toolRule:transport?.rule,secrets:[transport?.token??'',...(request.secrets??[])],
     });
   }

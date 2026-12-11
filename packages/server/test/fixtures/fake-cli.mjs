@@ -539,6 +539,17 @@ if(meetingGate){
 if(phase==='knotu_discuss_say')Object.assign(data,{position:'立场 '+task,reasoning:'详细理由 '+task,agree:!prompt.includes('[disagree]')});
 if(phase==='knotu_moderate')Object.assign(data,{round_summary:'主持小结',decision:prompt.includes('[stop]')?'stop':'continue',...(prompt.includes('[stop]')?{conclusion:'主持结论'}:{})});
 if(phase==='knotu_conclude')Object.assign(data,{conclusion:'总结结论'});
+function advertisedTool() {
+ const windows=/可调用 & '((?:[^'\r\n]|'')+)' '((?:[^'\r\n]|'')+\\knotu-tool\.mjs)' /.exec(prompt);
+ if(windows)return windows.slice(1).map(part=>part.replaceAll("''","'"));
+ const posix=/可调用 (?:'([^'\r\n]+\/knotu-tool\.mjs)'|(\S+\/knotu-tool\.mjs)) /.exec(prompt);
+ if(posix)return [posix[1]??posix[2]];
+ throw Error('Missing advertised tool command');
+}
+function invokeTool(name,parameters) {
+ const [program,...args]=advertisedTool();
+ return execFileSync(program,[...args,name,'--base64',Buffer.from(JSON.stringify(parameters)).toString('base64url')],{encoding:'utf8'});
+}
 const deepCode=prompt.includes('Knotu 环境验证')?prompt.match(/knotu-[a-f0-9]{8}/)?.[0]:undefined;
 if(config&&deepCode&&process.env.FAKE_DEEP!=='none'){
  const client=new Client({name:'knotu-fake-deep',version:'1'});
@@ -584,9 +595,7 @@ if(shouldAsk){
  const parameters={question:'需要审查哪个目录？',options:['只看测试','全项目']};
  if(questionMode[1]==='json')finalQuestion={knotu_ask_user:parameters};
  else if(questionMode[1]==='fallback'){
-  const launcher=prompt.match(/可调用 (?:'([^'\r\n]+\/knotu-tool\.mjs)'|(\S+\/knotu-tool\.mjs))/)?.slice(1).find(Boolean);
-  if(!launcher)throw Error('Missing question launcher');
-  const result=JSON.parse(execFileSync(launcher,['knotu_ask_user','--base64',Buffer.from(JSON.stringify(parameters)).toString('base64url')],{encoding:'utf8'}));
+  const result=JSON.parse(invokeTool('knotu_ask_user',parameters));
   if(!result.requestId)throw Error('Question command did not return a request ID');
   finalQuestion=result;
  }else{
@@ -699,9 +708,7 @@ if(consultation){
    finalConsultation={};
   }finally{await client.close();}
  }else{
-  const launcher=prompt.match(/可调用 (?:'([^'\r\n]+\/knotu-tool\.mjs)'|(\S+\/knotu-tool\.mjs))/)?.slice(1).find(Boolean);
-  if(!launcher)throw Error('Missing answer launcher');
-  const response=JSON.parse(execFileSync(launcher,['knotu_answer','--base64',Buffer.from(JSON.stringify(reply)).toString('base64url')],{encoding:'utf8'}));
+  const response=JSON.parse(invokeTool('knotu_answer',reply));
   if(response.error)throw Error(response.error);
   finalConsultation={};
  }
@@ -753,9 +760,7 @@ if(poolItem){
    poolOutput={};
   }finally{await client.close();}
  }else{
-  const launcher=prompt.match(/可调用 (?:'([^'\r\n]+\/knotu-tool\.mjs)'|(\S+\/knotu-tool\.mjs))/)?.slice(1).find(Boolean);
-  if(!launcher)throw Error('Missing pool launcher');
-  const response=JSON.parse(execFileSync(launcher,['knotu_pool_result','--base64',Buffer.from(JSON.stringify(reply)).toString('base64url')],{encoding:'utf8'}));
+  const response=JSON.parse(invokeTool('knotu_pool_result',reply));
   if(response.error)throw Error(response.error);
   poolOutput={};
  }
@@ -845,15 +850,14 @@ if(config&&!phase&&!free&&!planning&&!prompt.includes('[invalid]')&&!finalQuesti
  }finally{await client.close();}
 }
 if(format==='antigravity' && prompt.includes('[fallback-submit]')){
- const advertised=prompt.match(/可调用 (?:'([^'\r\n]+\/knotu-tool\.mjs)'|(\S+\/knotu-tool\.mjs))/);
- const launcher=advertised?.[1]??advertised?.[2];
- if(!prompt.includes('knotu-tool.mjs'))throw Error('Missing temporary tool launcher');
  const settings=JSON.parse(value('--settings'));
- if(!settings.permissions.allow.some(rule=>rule.includes('knotu_submit')))throw Error('Missing scoped allow rule');
+ if(process.platform==='win32'){
+  if(settings.permissions?.allow?.length)throw Error('Unexpected Windows command preapproval');
+ }else if(!settings.permissions.allow.some(rule=>rule.includes('knotu_submit')))throw Error('Missing scoped allow rule');
  async function invoke(name,parameters){
-  const helperArgs=[name,'--base64',Buffer.from(JSON.stringify(parameters)).toString('base64url')];
-  if(!prompt.includes('[detached-helper]'))return execFileSync(launcher,helperArgs,{encoding:'utf8'});
-  const helper=spawn(launcher,helperArgs,{detached:true,stdio:['ignore','pipe','pipe']});
+  if(!prompt.includes('[detached-helper]'))return invokeTool(name,parameters);
+  const [launcher,...args]=advertisedTool();
+  const helper=spawn(launcher,[...args,name,'--base64',Buffer.from(JSON.stringify(parameters)).toString('base64url')],{detached:true,stdio:['ignore','pipe','pipe']});
   let output='';
   helper.stdout.on('data',chunk=>output+=chunk);
   helper.stderr.on('data',chunk=>output+=chunk);

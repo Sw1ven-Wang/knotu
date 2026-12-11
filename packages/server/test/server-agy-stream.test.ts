@@ -1,4 +1,4 @@
-import { hasPosixToolLauncher } from './platform-skips.js';
+import { hasPosixToolLauncher, isWindows } from './platform-skips.js';
 import { execFile } from 'node:child_process';
 import { createServer } from 'node:http';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -10,8 +10,8 @@ import { encodeToolArguments, fallbackCommand } from '../src/agent-tools.js';
 import { streamEvents } from '../src/cli-events.js';
 import { agent, app, channel, launch, linear, runStatus, tool } from './server-fixture.js';
 
-test.skipIf(!hasPosixToolLauncher)('round trips Unicode, apostrophes and newlines in all fallback tools from a spaced path',async()=>{
-  const dir=await mkdtemp(join(tmpdir(),'knotu 工具 空格 '));
+test.skipIf(!isWindows&&!hasPosixToolLauncher)('round trips Unicode, apostrophes and newlines in all fallback tools from a spaced path',async()=>{
+  const dir=await mkdtemp(join(tmpdir(),"knotu 工具 ' 空格 "));
   const messages:unknown[]=[];
   const receiver=createServer(async(request,response)=>{
     const chunks=[];
@@ -27,14 +27,20 @@ test.skipIf(!hasPosixToolLauncher)('round trips Unicode, apostrophes and newline
     await writeFile(credential,JSON.stringify({origin,token:'a'.repeat(43)}),{mode:0o600});
     const names=['knotu_submit','knotu_delegate','knotu_send'];
     const launcher=fallbackCommand(credential,names)!;
-    const matcher=new RegExp(launcher.rule.slice('command(regex:'.length,-1));
     const text="don't\n中文";
     const payloads=[{fields:{result:text}},{to:'worker',task:text},{to:'worker',body:text}];
     for(const [index,name] of names.entries()){
       const encoded=encodeToolArguments(payloads[index]);
-      expect(matcher.test(launcher.command+' '+name+' --base64 '+encoded)).toBe(true);
-      expect(await promisify(execFile)(launcher.executable,[name,'--base64',encoded]))
-        .toMatchObject({stdout:'{"message":"ok"}\n'});
+      const command=launcher.command+' '+name+' --base64 '+encoded;
+      if(isWindows){
+        expect(launcher.rule).toBeUndefined();
+        const result=await promisify(execFile)('powershell.exe',['-NoProfile','-NonInteractive','-Command',command]);
+        expect(JSON.parse(result.stdout)).toEqual({message:'ok'});
+      }else{
+        expect(new RegExp(launcher.rule!.slice('command(regex:'.length,-1)).test(command)).toBe(true);
+        expect(await promisify(execFile)(launcher.executable,[name,'--base64',encoded]))
+          .toMatchObject({stdout:'{"message":"ok"}\n'});
+      }
     }
     expect(messages).toEqual(names.map((name,index)=>({action:'call',name,arguments:payloads[index]})));
   }finally{
@@ -65,7 +71,7 @@ test('keeps native Antigravity step indices and ignores empty lifecycle frames i
   expect(stream.flush()).toEqual([{kind:'reasoning',text:'再核对'}]);
 });
 
-test.skipIf(!hasPosixToolLauncher)('uses the fallback for real Knotu submit, delegate and message calls carrying exact Unicode data',async()=>{
+test.skipIf(!isWindows&&!hasPosixToolLauncher)('uses the fallback for real Knotu submit, delegate and message calls carrying exact Unicode data',async()=>{
   const text="don't\n中文";
   const design=linear('Antigravity tools',agent('lead','antigravity',{prompt:'[node=lead] [fallback-submit] '+
     tool('knotu_send',{to:'child',body:text})+' '+tool('knotu_delegate',{to:'child',task:text})+' '+
