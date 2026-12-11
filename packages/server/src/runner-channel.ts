@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import type { Cli, Data, WeaveEvent } from '@weave/core';
+import type { DeepResult } from './environment-deep.js';
 import type { DeepTurn, ExecutionRunner, RunnerTurn } from './execution-runner.js';
 import { redactSecrets } from './cli-environment.js';
 import type { ProviderConfig } from './providers.js';
@@ -17,14 +18,14 @@ import type { ArtifactRef, CredentialRef, RunnerCommand, RunnerEvent, RunnerProm
 export type FileAttachment={ref:ArtifactRef;name:string;content:Buffer;artifact:Data};
 const key=(ref:ArtifactRef)=>JSON.stringify([ref.runId,ref.id,ref.digest]);
 const runnerId=randomUUID();
-export const turnAddress=(attempt=1):TurnAddress=>({version:runnerVersion,runnerId,turnId:randomUUID(),attempt});
-type Paths=Pick<RunnerTurn,'cwd'|'checkout'|'readOnlyRoots'|'externalConfigTargets'|'turnDirectory'|'tools'>;
+export const turnAddress=(attempt=1,id:string=runnerId):TurnAddress=>({version:runnerVersion,runnerId:id,turnId:randomUUID(),attempt});
+export type RunnerPaths=Pick<RunnerTurn,'cwd'|'checkout'|'readOnlyRoots'|'externalConfigTargets'|'turnDirectory'|'tools'>;
 
 export class TurnResources {
-  private readonly leases=new Map<string,{owner:string;ref:WorkspaceLeaseRef;paths:Paths}>();
+  private readonly leases=new Map<string,{owner:string;ref:WorkspaceLeaseRef;paths:RunnerPaths}>();
   private readonly providers=new Map<string,{owner:string;ref:CredentialRef;profile:ProviderConfig}>();
 
-  lease(owner:TurnAddress,access:WorkspaceLeaseRef['access'],paths:Paths){
+  lease(owner:TurnAddress,access:WorkspaceLeaseRef['access'],paths:RunnerPaths){
     if(![paths.cwd,paths.checkout,paths.turnDirectory,...paths.readOnlyRoots,...paths.externalConfigTargets??[]]
       .every(path=>path===undefined||isAbsolute(path)))throw Error('Runner 租约需要受信任的绝对路径。');
     const ref={runnerId:owner.runnerId,id:randomUUID(),generation:1,access};
@@ -80,7 +81,7 @@ async function localFiles(runId:string|undefined,refs:ArtifactRef[],attachments:
   return files;
 }
 
-function render(sections:RunnerPrompt[],paths:Paths,files:Map<string,Data>){
+function render(sections:RunnerPrompt[],paths:RunnerPaths,files:Map<string,Data>){
   const materialize=(item:unknown,depth=0):unknown=>{
     if(!item||typeof item!=='object'||depth>24)return item;
     if(Array.isArray(item))return item.map(child=>materialize(child,depth+1));
@@ -104,8 +105,35 @@ function render(sections:RunnerPrompt[],paths:Paths,files:Map<string,Data>){
   });
 }
 
-type Observers=Pick<RunnerTurn,'onProcess'|'onCleanup'|'onPrompt'|'onPlanningAnswer'> &
+export type RunnerObservers=Pick<RunnerTurn,'onProcess'|'onCleanup'|'onPrompt'|'onPlanningAnswer'> &
   {observe?:(event:WeaveEvent)=>void; update?:DeepTurn['update']};
+export type RemoteTurnGrant={
+  paths:RunnerPaths;runId?:string;attachments:FileAttachment[];
+  redeem:(ref:CredentialRef)=>ProviderConfig;
+};
+export interface RemoteRunner {
+  readonly id:string;
+  execute(envelope:Extract<TurnEnvelope,{type:'turn'}>,grant:RemoteTurnGrant,observers:RunnerObservers,signal:AbortSignal):AsyncIterable<WeaveEvent>;
+  diagnose(envelope:Extract<TurnEnvelope,{type:'diagnostic'}>,observers:RunnerObservers,signal:AbortSignal):Promise<void>;
+}
+export function runnerTermination(error:unknown,signal:AbortSignal):TerminationReason{
+  const message=error instanceof Error?error.message:String(error);
+  return signal.aborted?{kind:'cancelled',message}:
+    error instanceof PlanningAnswerError?{kind:'planning_answer',message}:
+    error instanceof HttpError?{kind:'http',message,status:error.status}:
+    error instanceof TurnFailure?{kind:'cli_failure',failure:error.kind,message,resetAt:error.resetAt}:{kind:'other',message};
+}
+export function terminationError(reason:TerminationReason,signal:AbortSignal):Error{
+  if(reason.kind==='cancelled')return signal.reason instanceof Error?signal.reason:new DOMException(reason.message,'AbortError');
+  if(reason.kind==='planning_answer')return new PlanningAnswerError(reason.message);
+  if(reason.kind==='http')return new HttpError(reason.status,reason.message);
+  if(reason.kind==='cli_failure'){
+    const failure=new TurnFailure(reason.message,reason.failure,reason.resetAt);
+    failure.message=reason.message;
+    return failure;
+  }
+  return Error(reason.message);
+}
 type EventPayload=RunnerEvent extends infer T ? T extends RunnerEvent ? Omit<T,keyof TurnAddress|'seq'>:never:never;
 
 class Control {
@@ -123,7 +151,7 @@ class Control {
       timeout:reason instanceof Error&&reason.name==='TimeoutError'}));
   };
   constructor(private readonly address:TurnAddress,private readonly upstream:AbortSignal,
-    private readonly observers:Observers,private readonly redactions:string[],private readonly link:InProcessWire){
+    private readonly observers:RunnerObservers,private readonly redactions:string[],private readonly link:InProcessWire){
     this.signal=this.controller.signal;
     this.sequence=new RunnerSequence(address);
     upstream.addEventListener('abort',this.abort,{once:true});
@@ -177,23 +205,9 @@ class Control {
     this.command(this.link.send({...this.address,type:'cleanupAck',cleanupSeq:this.cleanup.seq}));
   }
   failure(error:unknown):never{
-    const message=error instanceof Error?error.message:String(error);
-    const reason:TerminationReason=this.signal.aborted?{kind:'cancelled',message}:
-      error instanceof PlanningAnswerError?{kind:'planning_answer',message}:
-      error instanceof HttpError?{kind:'http',message,status:error.status}:
-      error instanceof TurnFailure?{kind:'cli_failure',failure:error.kind,message,resetAt:error.resetAt}:{kind:'other',message};
-    const frame=this.event({type:'terminated',reason});
-    if(frame?.type!=='terminated')throw Error('Runner 终止帧无效。');
-    const clean=frame.reason;
-    if(clean.kind==='cancelled')throw this.signal.reason;
-    if(clean.kind==='planning_answer')throw new PlanningAnswerError(clean.message);
-    if(clean.kind==='http')throw new HttpError(clean.status,clean.message);
-    if(clean.kind==='cli_failure'){
-      const rebuilt=new TurnFailure(clean.message,clean.failure,clean.resetAt);
-      rebuilt.message=clean.message;
-      throw rebuilt;
-    }
-    throw Error(clean.message);
+    const event=this.event({type:'terminated',reason:runnerTermination(error,this.signal)});
+    if(event?.type!=='terminated')throw Error('Runner 终止帧无效。');
+    throw terminationError(event.reason,this.signal);
   }
   close(){
     this.upstream.removeEventListener('abort',this.abort);
@@ -205,7 +219,7 @@ type Request=Omit<RunnerTurn,'prompt'|'promptSections'|'secrets'> & {
   sections:RunnerPrompt[];redactions:string[];runId?:string;attachments:FileAttachment[];
 };
 export async function* runProtocolTurn(
-  runner:Pick<ExecutionRunner,'runTurn'>,address:TurnAddress,cli:Cli,request:Request,registered=new TurnResources(),link=new InProcessWire(),
+  runner:Pick<ExecutionRunner,'runTurn'|'remote'>,address:TurnAddress,cli:Cli,request:Request,registered=new TurnResources(),link=new InProcessWire(),
 ):AsyncGenerator<WeaveEvent>{
   const {cwd,checkout,turnDirectory,tools,readOnlyRoots,externalConfigTargets,sections,redactions,runId,attachments,signal,
     onPrompt,onProcess,onCleanup,onPlanningAnswer,profile,permission,planning,...options}=request;
@@ -217,17 +231,14 @@ export async function* runProtocolTurn(
       sections:redactSecrets(sections,redactions),artifacts:attachments.map(file=>file.ref),...options});
     const paths=registered.resolve(envelope,envelope.lease);
     if(envelope.toolSet!==paths.tools?.id)throw Error('Runner 工具引用归属不匹配。');
-    const nativeProfile=envelope.credential&&registered.redeem(envelope,envelope.credential);
-    const files=await localFiles(runId,envelope.artifacts,attachments,paths.turnDirectory);
-    const rendered=render(envelope.sections,paths,files);
-    control.signal.throwIfAborted();
-    const {useMcp,isolation,model,sessionId,structured,trustedReview,reviewTests,projectConfigRestricted,timeoutMs,idleTimeoutMs,outputSchema}=envelope;
-    const turn=runner.runTurn(envelope.cli,{...paths,useMcp,isolation,model,sessionId,structured,trustedReview,reviewTests,projectConfigRestricted,
-      timeoutMs,idleTimeoutMs,outputSchema,permission:envelope.lease.access,planning:envelope.mode==='planning',
-      profile:nativeProfile,prompt:promptText(rendered),promptSections:rendered,signal:control.signal,
+    const observers:RunnerObservers={
       onPrompt:(parts,isolated)=>{control.event({type:'prompt',sections:parts,isolated});},
       onPlanningAnswer:text=>{control.event({type:'planningAnswer',text});},
-      onProcess:control.processReady,onCleanup:control.cleaned});
+      onProcess:control.processReady,onCleanup:control.cleaned,
+    };
+    const grant:RemoteTurnGrant={paths,runId,attachments,redeem:ref=>registered.redeem(envelope,ref)};
+    const turn=runner.remote?runner.remote.execute(envelope,grant,observers,control.signal):
+      executeNativeEnvelope(runner,envelope,grant,observers,control.signal);
     for await(const event of turn){
       const packet=control.event({type:'event',event});
       if(packet?.type==='event')yield packet.event;
@@ -238,15 +249,33 @@ export async function* runProtocolTurn(
     control.close();
   }
 }
-export async function runProtocolDiagnostic(runner:Pick<ExecutionRunner,'runDeepTurn'>,address:TurnAddress,request:DeepTurn){
+export async function* executeNativeEnvelope(
+  runner:Pick<ExecutionRunner,'runTurn'>,envelope:Extract<TurnEnvelope,{type:'turn'}>,
+  grant:Omit<RemoteTurnGrant,'redeem'>&{redeem:(ref:CredentialRef)=>ProviderConfig|Promise<ProviderConfig>},
+  observers:RunnerObservers,signal:AbortSignal,
+):AsyncGenerator<WeaveEvent>{
+  const {paths,runId,attachments}=grant;
+  const profile=envelope.credential&&await grant.redeem(envelope.credential);
+  const files=await localFiles(runId,envelope.artifacts,attachments,paths.turnDirectory);
+  const rendered=render(envelope.sections,paths,files);
+  signal.throwIfAborted();
+  const {useMcp,isolation,model,sessionId,structured,trustedReview,reviewTests,projectConfigRestricted,timeoutMs,idleTimeoutMs,outputSchema}=envelope;
+  yield* runner.runTurn(envelope.cli,{...paths,...observers,useMcp,isolation,model,sessionId,structured,trustedReview,
+    reviewTests,projectConfigRestricted,timeoutMs,idleTimeoutMs,outputSchema,permission:envelope.lease.access,
+    planning:envelope.mode==='planning',profile,prompt:promptText(rendered),promptSections:rendered,signal});
+}
+export async function runProtocolDiagnostic(runner:Pick<ExecutionRunner,'runDeepTurn'|'remote'>,address:TurnAddress,request:DeepTurn){
   const link=new InProcessWire();
-  const {cli}=link.send({...address,type:'diagnostic',cli:request.cli});
+  const envelope=link.send({...address,type:'diagnostic',cli:request.cli});
   const control=new Control(address,request.signal,request,request.secrets,link);
+  const observers={
+    update:(result:DeepResult)=>{control.event({type:'diagnosticUpdate',result});},
+    observe:(event:WeaveEvent)=>{control.event({type:'event',event});},
+    onProcess:control.processReady,onCleanup:control.cleaned,
+  };
   try{
-    await runner.runDeepTurn({cli,signal:control.signal,secrets:[],
-      update:result=>{control.event({type:'diagnosticUpdate',result});},
-      observe:event=>{control.event({type:'event',event});},
-      onProcess:control.processReady,onCleanup:control.cleaned});
+    if(runner.remote)await runner.remote.diagnose(envelope,observers,control.signal);
+    else await runner.runDeepTurn({cli:envelope.cli,signal:control.signal,secrets:[],...observers});
   }catch(error){control.failure(error);}
   finally{control.close();}
 }

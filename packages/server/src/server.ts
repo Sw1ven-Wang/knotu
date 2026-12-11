@@ -13,6 +13,8 @@ import { adapters } from './adapters/index.js';
 import type { Cli, Data, Field } from '@weave/core';
 import { Providers } from './providers.js';
 import { TurnFiles } from './turn-files.js';
+import { ProcessExecutionRunner } from './process-runner.js';
+import { runnerEnvironment } from './runner-stdio.js';
 import { Engine } from './engine.js';
 import { configSnapshotIssue, runProjectConfig } from './project-config.js';
 import { configReview, confirmConfigChanges } from './config-review.js';
@@ -23,7 +25,7 @@ import { databasePath, HttpError, lockWorkspace, prepareDatabase, removeLegacyWo
 
 const defaultWeb = fileURLToPath(new URL('../../../apps/web/', import.meta.url));
 const maxBody = 2 * 1024 * 1024;
-export type ServerOptions = { workspace: string; port?: number; maxCli?: number; database?: string; webRoot?: string; timeoutOverride?: number; environmentTimeout?: number; turnTimeoutSeconds?:number; idleTimeoutSeconds?:number; rateRetries?:number; retryDelayMs?:number; quotaProbes?:number; quotaDelayMs?:number; bootstrapTtlMs?:number; worktreeRetentionDays?:number };
+export type ServerOptions = { workspace: string; port?: number; maxCli?: number; database?: string; webRoot?: string; timeoutOverride?: number; environmentTimeout?: number; turnTimeoutSeconds?:number; idleTimeoutSeconds?:number; rateRetries?:number; retryDelayMs?:number; quotaProbes?:number; quotaDelayMs?:number; bootstrapTtlMs?:number; worktreeRetentionDays?:number; runnerProcess?:boolean };
 
 function secured(response: ServerResponse) {
   response.setHeader('Cache-Control', 'no-store');
@@ -111,11 +113,13 @@ export async function startServer(options: ServerOptions) {
     throw Error('测试服务必须设置 NODE_ENV=test 并使用 WEAVE_TEST_CLI_* 假 CLI。');
   const workspace = await realpath(options.workspace);
   if (!(await stat(workspace)).isDirectory()) throw Error('请选择存在的工作区目录。');
-  const maxCli = options.maxCli ?? 2;
+  const requestedSlots=options.maxCli??2;
+  const maxCli=options.runnerProcess?1:requestedSlots;
+  if(options.runnerProcess)runnerEnvironment(process.env);
   const {turnTimeoutSeconds=1800,idleTimeoutSeconds=300,rateRetries=2,retryDelayMs=1000,quotaProbes=4,quotaDelayMs=60_000}=options;
   for(const [value,min,max] of [[turnTimeoutSeconds,1,86400],[idleTimeoutSeconds,0,86400],[rateRetries,0,6],[retryDelayMs,1,60000],[quotaProbes,0,12],[quotaDelayMs,1,86400000]])
     if(!Number.isSafeInteger(value)||value<min||value>max)throw Error('回合超时、空闲超时或限流重试上限无效。');
-  if (!Number.isSafeInteger(maxCli) || maxCli < 1) throw Error('并发上限必须为正整数。');
+  if (!Number.isSafeInteger(requestedSlots) || requestedSlots < 1) throw Error('并发上限必须为正整数。');
   const webRoot = await realpath(resolve(options.webRoot ?? defaultWeb));
   const defaultDatabase=databasePath(workspace);
   const staticPaths = [webRoot, join(webRoot, 'vendor'), join(webRoot, 'vendor', 'weave-core.js'), webManifestPath];
@@ -165,7 +169,7 @@ export async function startServer(options: ServerOptions) {
       if (socket.bufferedAmount > 8 * 1024 * 1024) socket.terminate();
       else socket.send(payload);
     }
-  }, providers, turnFiles, options.timeoutOverride,join(stateDirectory,basename(defaultDatabase)+'.work'),protectedPaths,()=>[...sessions.values()].flatMap(({cookie,key})=>[cookie,key]),{turnTimeoutMs:turnTimeoutSeconds*1000,idleTimeoutMs:idleTimeoutSeconds*1000,rateRetries,retryDelayMs,quotaProbes,quotaDelayMs},worktreeRetentionDays);
+  }, providers, turnFiles, options.timeoutOverride,join(stateDirectory,basename(defaultDatabase)+'.work'),protectedPaths,()=>[...sessions.values()].flatMap(({cookie,key})=>[cookie,key]),{turnTimeoutMs:turnTimeoutSeconds*1000,idleTimeoutMs:idleTimeoutSeconds*1000,rateRetries,retryDelayMs,quotaProbes,quotaDelayMs},worktreeRetentionDays,undefined,options.runnerProcess);
   const environment=new Environment(workspace,dirname(database===':memory:'?defaultDatabase:resolve(database)),providers,maxCli,
     options.environmentTimeout,()=>engine.clis.enabled,()=>engine.staticIsolation);
   const remedies=new Remedies(environment,engine,database,options.database===undefined?dirname(database):undefined);
@@ -184,7 +188,7 @@ export async function startServer(options: ServerOptions) {
     const artifactContent=resource==='runs'&&id&&action==='artifacts'&&child&&extra==='content'&&pathname.split('/').length===7;
     const interactionDiff=resource==='runs'&&id&&action==='interactions'&&child&&extra==='diff'&&pathname.split('/').length===7;
     if (extra !== undefined&&!artifactContent&&!interactionDiff) throw new HttpError(404, 'API 不存在。');
-    if (resource === 'status' && !id && method === 'GET') return send(response, 200, { workspace, gitWorkspace:Boolean(await engine.worktrees.baseline()), tools: await engine.detected(), enabledClis:engine.clis.enabled, plannerVersion: 1, maxCli, turnPeerVerified:process.platform==='linux', capabilities: engine.capabilities(),
+    if (resource === 'status' && !id && method === 'GET') return send(response, 200, { workspace, gitWorkspace:Boolean(await engine.worktrees.baseline()), tools: await engine.detected(), enabledClis:engine.clis.enabled, plannerVersion: 1, maxCli, runnerMode:options.runnerProcess?'process':'in-process', turnPeerVerified:process.platform==='linux', capabilities: engine.capabilities(),
       homeIsolation:Object.fromEntries(engine.clis.enabled.map(cli=>[cli,Object.fromEntries(
         (['read-only','workspace-write','workspace-write-no-shell','full'] as const).map(permission=>{
           const status=homeIsolationStatus(cli,permission,engine.staticIsolation);
@@ -553,6 +557,7 @@ export async function startServer(options: ServerOptions) {
     });
     port = (server.address() as { port: number }).port;
     engine.tools.origin='http://127.0.0.1:'+port;
+    if(engine.runner instanceof ProcessExecutionRunner)await engine.runner.connect();
     await engine.recover();
     if(database!==':memory:'&&store.claimWriter())remedies.recoveredWriter();
     expires=Date.now()+(options.bootstrapTtlMs??5*60_000);

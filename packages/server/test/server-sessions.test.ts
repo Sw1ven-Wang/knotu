@@ -6,7 +6,7 @@ import { expect, test, vi } from 'vitest';
 import { prepare } from '@weave/core';
 import type { AgentNode } from '@weave/core';
 import { hasPosixFileModes } from './platform-skips.js';
-import { app, directory, fixtureRoot, messages, api, browserAuth, connect, event, start, end, link, agent, graph, linear, launch, runStatus } from './server-fixture.js';
+import { app, directory, fixtureRoot, messages, api, browserAuth, connect, event, start, end, link, agent, graph, linear, launch, runStatus, useProcessRunner } from './server-fixture.js';
 
 test.each([['fresh',3],['run',1],['persistent',1]] as const)('streaming uses %s session policy', async (sessionPolicy,count) => {
   await connect();
@@ -291,7 +291,8 @@ test('rechecks a legacy project snapshot on takeover without losing the native s
 },14000);
 
 
-test('keeps management, profile and tool credentials out of observed output and persistence',async()=>{
+test.each([false,true])('redacts management, profile and tool credentials (process Runner %s)',async remote=>{
+  if(remote)await useProcessRunner();
   await connect();
   const management=(await browserAuth())['X-Weave-Session'];
   const selected='selected-profile-fixture-do-not-expose',other='other-profile-fixture-do-not-expose';

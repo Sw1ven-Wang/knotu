@@ -4,9 +4,10 @@ import { request } from 'node:http';
 import { once } from 'node:events';
 import { expect, test } from 'vitest';
 import { identifyProcess } from '../src/process-tree.js';
-import { app, api, browserAuth } from './server-fixture.js';
+import { app, api, browserAuth, useProcessRunner } from './server-fixture.js';
 
-test.skipIf(!hasLinuxProcSocket)('rejects normal management requests from a registered turn process',async()=>{
+test.skipIf(!hasLinuxProcSocket).each([false,true])('rejects management requests from a registered turn (process Runner %s)',async remote=>{
+  if(remote)await useProcessRunner();
   const client=spawn(process.execPath,['-e',`
     process.once('message',async ({url,auth})=>{
       const response=await fetch(url+'api/workflows',{headers:{Origin:new URL(url).origin,...auth}});
@@ -16,7 +17,8 @@ test.skipIf(!hasLinuxProcSocket)('rejects normal management requests from a regi
   const closed=once(client,'exit');
   await once(client,'spawn');
   try{
-    const identity=await identifyProcess(client.pid!);
+    const native=await identifyProcess(client.pid!);
+    const identity=remote?{...native,runnerId:app.engine.runner.remote!.id,epoch:'test-epoch'}:native;
     app.store.db.prepare("INSERT INTO environment_deep(cli,result,process_json) VALUES('codex','{}',?)").run(JSON.stringify(identity));
     const response=once(client,'message');
     client.send({url:app.url,auth:await browserAuth()});

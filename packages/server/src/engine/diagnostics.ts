@@ -36,7 +36,7 @@ export class Diagnostics {
     save(initial);
     const usageId=randomUUID();
     let usageIndex=0, nativeSession:string|undefined;
-    this.ctx.track(key,signal=>runProtocolDiagnostic(this.ctx.runner,turnAddress(),{cli,secrets:this.ctx.managementSecrets(),signal,update:save,
+    this.ctx.track(key,signal=>runProtocolDiagnostic(this.ctx.runner,turnAddress(1,this.ctx.runner.remote?.id),{cli,secrets:this.ctx.managementSecrets(),signal,update:save,
       onProcess:identity=>{this.ctx.store.db.prepare('UPDATE environment_deep SET process_json=? WHERE cli=?').run(JSON.stringify(identity),cli);},
       onCleanup:clean=>{if(clean&&!this.ctx.crashing)this.ctx.store.db.prepare('UPDATE environment_deep SET process_json=NULL WHERE cli=?').run(cli);},
       observe:event=>{

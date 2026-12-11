@@ -149,3 +149,9 @@ export async function initArtifactRepo(autocrlf=false) {
 }
 
 export function replaceApp(server:typeof app){app=server;}
+
+export async function useProcessRunner(){
+  const database=app.store.databasePaths()[0];
+  await app.close();
+  replaceApp(await startServer({workspace:directory,database,port:0,runnerProcess:true}));
+}

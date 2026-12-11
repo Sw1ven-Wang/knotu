@@ -18,6 +18,7 @@ import { fail, getNode, reserveDispatches, prepare, resume, summarize } from '@w
 import type { AgentNode, AgentRequest, Cli, Graph, RunState, Token } from '@weave/core';
 import { cliCapabilities, cliIds } from './runner.js';
 import type { PromptInput } from './runner.js';
+import { ProcessExecutionRunner } from './process-runner.js';
 import { LocalExecutionRunner } from './local-runner.js';
 import type { ExecutionRunner, ProcessIdentity } from './execution-runner.js';
 import { Providers } from './providers.js';
@@ -90,7 +91,7 @@ export class Engine {
   readonly usage:UsageLedger;
 
   constructor(readonly store: Store, readonly workspace: string, readonly maxCli: number,
-    private readonly publish: Publish, readonly providers: Providers, readonly turnFiles: LocalExecutionRunnerOptions['turnFiles'], timeoutOverride?: number, stateRoot = turnFiles.root+'.state', protectedPaths:string[]=[], managementSecrets:()=>string[]=()=>[], retry={turnTimeoutMs:1800000,idleTimeoutMs:300000,rateRetries:2,retryDelayMs:1000,quotaProbes:4,quotaDelayMs:60_000}, worktreeRetentionDays=7, runner?:ExecutionRunner) {
+    private readonly publish: Publish, readonly providers: Providers, readonly turnFiles: LocalExecutionRunnerOptions['turnFiles'], timeoutOverride?: number, stateRoot = turnFiles.root+'.state', protectedPaths:string[]=[], managementSecrets:()=>string[]=()=>[], retry={turnTimeoutMs:1800000,idleTimeoutMs:300000,rateRetries:2,retryDelayMs:1000,quotaProbes:4,quotaDelayMs:60_000}, worktreeRetentionDays=7, runner?:ExecutionRunner, runnerProcess=false) {
     store.projectConfigWorkspace=workspace;
     store.projectConfigExcluded=[stateRoot,providers.directory,turnFiles.root,...protectedPaths,...store.databasePaths()];
     store.projectConfigSnapshot=()=>snapshotProjectConfig(workspace,store.projectConfigExcluded);
@@ -99,11 +100,16 @@ export class Engine {
     this.worktrees = new Worktrees(store,workspace,stateRoot,worktreeRetentionDays);
     this.artifacts = new Artifacts(store,this.worktrees);
     this.humanRequests = new HumanRequests(store,this.artifacts);
-    this.runner=runner??new LocalExecutionRunner({
+    const runnerOptions:LocalExecutionRunnerOptions={
       workspace,worktreeRoot:this.worktrees.root,tools:this.tools,turnFiles,
       providerDirectory:providers.directory,protectedPaths:()=>[...protectedPaths,...store.databasePaths()],
       timeoutOverride,idleTimeoutMs:retry.idleTimeoutMs,turnTimeoutMs:retry.turnTimeoutMs,
-    });
+    };
+    this.runner=runner??(runnerProcess?new ProcessExecutionRunner(runnerOptions,()=>Boolean(
+      store.db.prepare("SELECT 1 FROM dispatches WHERE process_clean=0 OR cleanup_error IS NOT NULL LIMIT 1").get()||
+      store.db.prepare("SELECT 1 FROM environment_deep WHERE process_json IS NOT NULL LIMIT 1").get()||
+      store.db.prepare("SELECT 1 FROM planning_turns WHERE process_json IS NOT NULL LIMIT 1").get()
+    )):new LocalExecutionRunner(runnerOptions));
     this.supervisors = new Supervisor(store,cli=>this.clis.enabled.includes(cli)&&this.runner.available(cli),node=>this.assertPermission(node));
     this.meetings=new TeamMeetings(store,this.supervisors);
     this.channels = new AgentChannels(store,this.supervisors,this.artifacts);
@@ -513,5 +519,6 @@ export class Engine {
     for (const active of this.active.values()) active.controller.abort();
     await Promise.allSettled([...this.active.values()].map(active => active.done));
     await Promise.allSettled([this.pumping,this.maintenance.cleanupJob,...this.controlWork.values()]);
+    await this.runner.close?.();
   }
 }

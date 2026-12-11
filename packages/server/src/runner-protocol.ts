@@ -141,7 +141,8 @@ function validate(value:unknown):RunnerFrame{
     check((result.checkedAt===undefined||text(result.checkedAt))&&(result.durationMs===undefined||integer(result.durationMs,0)));
   }else if(type==='planningAnswer')check(text(row.text));
   else if(type==='processReady'){
-    const proc=shape(row.identity,['pid','pgid','birth','platform','startedAt']);
+    const proc=shape(row.identity,['pid','pgid','birth','platform','startedAt'],['runnerId','epoch']);
+    check(proc.runnerId===undefined&&proc.epoch===undefined||identifier(proc.runnerId)&&identifier(proc.epoch));
     check(integer(proc.pid)&&(proc.pgid===null||integer(proc.pgid))&&[proc.birth,proc.platform,proc.startedAt].every(text));
   }else if(type==='cleanup')check(bool(row.clean));
   else if(type==='terminated'){

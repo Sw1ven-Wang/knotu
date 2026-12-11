@@ -110,6 +110,11 @@ if(!planning){
  else if(format==='claude')console.log(JSON.stringify({type:'system',subtype:'init',session_id:id}));
  else console.log(JSON.stringify({event:'init',conversation_id:id}));
 }
+const runnerDescendant=prompt.match(/\[runner-descendant=([a-f0-9-]+)\]/)?.[1];
+if(runnerDescendant){
+ if(process.env.NODE_ENV!=='test')throw Error('Expected the fenced fake CLI');
+ spawn(process.execPath,['-e','setInterval(()=>{},1000)','weave-inert-'+runnerDescendant],{stdio:'ignore'});
+}
 const mailCheck=prompt.match(/\[mail-check=([^\]]+)\]/)?.[1];
 if(mailCheck)appendFileSync(mailCheck,JSON.stringify(prompt.includes('来自其他 Agent 的消息')&&prompt.includes('测试邮件正文'))+'\n');
 const failOnce=prompt.match(/\[(retry-once|free-retry-once|quota-once|discussion-quota-once)=([^\]]+)\]/);

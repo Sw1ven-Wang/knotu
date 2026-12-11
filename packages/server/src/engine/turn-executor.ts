@@ -164,8 +164,13 @@ export class TurnExecutor {
       }
       sideEffects=true;
     };
+    const processClean=()=>{
+      if(!dispatch)return true;
+      const saved=this.ctx.store.dispatch(dispatch.id);
+      return Boolean(saved&&saved.process_clean===1&&!saved.cleanup_error);
+    };
     const releaseLease=()=>{
-      if(leaseOpen&&teamAttempt&&!this.ctx.crashing)this.ctx.supervisors.endAttemptLease(teamAttempt);
+      if(leaseOpen&&teamAttempt&&!this.ctx.crashing&&processClean())this.ctx.supervisors.endAttemptLease(teamAttempt);
       leaseOpen=false;
     };
     const graph=!discussion&&dispatch&&node?this.ctx.runGraph(this.ctx.store.run(dispatch.run_id)):undefined;
@@ -174,7 +179,7 @@ export class TurnExecutor {
     let discussionAnswer:Data|undefined, discussionError='';
     const share=!discussion&&dispatch?.turn_kind!=='message'&&node?.shareContext==='summary';
     const lastRow=dispatch?Number(this.ctx.store.db.prepare('SELECT coalesce(MAX(rowid),0) n FROM submissions WHERE dispatch_id=?').get(dispatch.id)?.n):0;
-    const address=turnAddress(dispatch?.attempt);
+    const address=turnAddress(dispatch?.attempt,this.ctx.runner.remote?.id);
     let directory:string|undefined;
     let credential:TurnToolAccess|undefined;
     try {
@@ -481,7 +486,7 @@ export class TurnExecutor {
       releaseLease();
       credential?.close();
       if(configWindowOpened&&!this.ctx.crashing)await reconcileConfigWrites(this.ctx.store,dispatch!.id);
-      if(directory&&dispatch&&!this.ctx.crashing){
+      if(directory&&dispatch&&!this.ctx.crashing&&processClean()){
         this.ctx.runner.removeTurnDirectory(directory);
         this.ctx.store.db.prepare('UPDATE dispatches SET turn_directory=NULL WHERE id=?').run(dispatch.id);
       }

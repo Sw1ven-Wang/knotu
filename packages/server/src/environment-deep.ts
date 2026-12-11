@@ -35,7 +35,7 @@ function errorSummary(error:unknown) {
 export async function deepTurn(options:{
   cli:Cli;adapter:CliAdapter;tools:AgentTools;turns:TurnFiles;denyRead:string[];secrets:string[];signal:AbortSignal;
   update:(result:DeepResult)=>void;onProcess:NonNullable<TurnOptions['onProcess']>;onCleanup:NonNullable<TurnOptions['onCleanup']>;
-  observe?:(event:WeaveEvent)=>void;
+  observe?:(event:WeaveEvent)=>void|Promise<void>;
 }){
   const {cli,adapter,tools,turns}=options, result=pendingDeep(cli), started=performance.now();
   const challenge='weave-'+randomUUID().slice(0,8);
@@ -80,7 +80,7 @@ export async function deepTurn(options:{
       },
       onCleanup:options.onCleanup,
     })){
-      options.observe?.(event);
+      await options.observe?.(event);
       if(event.kind==='session'&&!launch){launch=true;set('start','ok','CLI 已报告会话。');}
       if(event.kind==='message'||event.kind==='tool_call'||event.kind==='usage'||(event.kind==='result'&&event.output.message)){
         if(!model){model=true;set('model','ok','模型已响应。');}

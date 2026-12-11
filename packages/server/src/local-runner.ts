@@ -43,7 +43,9 @@ export class LocalExecutionRunner implements ExecutionRunner {
 
   available(cli:Cli){return Boolean(resolveCommand(cli,this.options.workspace));}
   needsPrivateProviderKey(cli:Cli){return Boolean(adapters[cli].privateProviderKey);}
-  stopOrphanProcess(identity:ProcessIdentity){return stopRecordedProcess(identity);}
+  stopOrphanProcess(identity:ProcessIdentity){
+    return identity.runnerId!==undefined||identity.epoch!==undefined?Promise.resolve(false):stopRecordedProcess(identity);
+  }
   connectionOwner(entries:{identity:ProcessIdentity;owner:string}[],client:number,server:number){
     return connectionOwner(entries,client,server);
   }

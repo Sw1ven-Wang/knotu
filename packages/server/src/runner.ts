@@ -268,15 +268,16 @@ export function makeAdapter<Id extends string = Cli>(id:Id, workspace:string, ti
         let forceSettle = () => {};
         let rejectRegistration:((error:Error)=>void)|undefined;
         let cleanupNotice:Promise<void>|undefined;
+        const canVerifyTree=process.platform==='linux'||process.platform==='win32';
         const reportCleanup=()=>cleanupNotice??=(async()=>{
-          if(identity)options.onCleanup?.(Boolean(await cleanTree()));
+          if(identity)options.onCleanup?.(canVerifyTree||!failure?Boolean(await cleanTree()):false);
         })();
         const notify = () => { wake?.(); wake = undefined; };
         const stop = (reason: Error) => {
           if (failure || closed) return;
           failure = reason;
           rejectRegistration?.(reason);
-          if (identity) void cleanTree()?.then(clean => {
+          if (identity&&canVerifyTree) void cleanTree()?.then(clean => {
             if (!clean) {
               // The server keeps this dispatch blocked across restarts.
               stdin.destroy();outputStream.destroy();errorStream.destroy();

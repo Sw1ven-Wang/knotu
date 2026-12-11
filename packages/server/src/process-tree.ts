@@ -74,6 +74,21 @@ export async function stopRecordedProcess(identity: ProcessIdentity, rootExited 
   } catch { return false; }
 }
 
+// A durable Runner handle must still match its recorded native birth if a leader is present.
+export async function stopRemoteProcess(identity:ProcessIdentity){
+  if(process.platform==='linux'){
+    if(!Number.isSafeInteger(identity.pid)||identity.pid<=0||identity.pgid!==identity.pid||
+      !/^[0-9a-f-]{36}:[0-9]+$/.test(identity.birth))return false;
+    try{
+      const [boot,start]=identity.birth.split(':');
+      if(boot!==linuxBoot())return false;
+      const leader=proc(identity.pid);
+      if(leader&&leader.start!==start)return false;
+    }catch{return false;}
+  }
+  return stopRecordedProcess(identity);
+}
+
 function belongsToDispatch(pid:number, identity:ProcessIdentity, start:string): string|undefined {
   const target=proc(pid);
   if(!target?.start)return;
