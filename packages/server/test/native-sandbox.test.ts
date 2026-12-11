@@ -46,3 +46,39 @@ test.skipIf(!outer||!codex)('native Codex creates a file through its inner sandb
     await rm(root,{recursive:true,force:true});
   }
 },15000);
+
+const claude=nativeExecutable('claude');
+
+test.skipIf(!outer||!claude||!adapters.claude.sandbox?.().available)('native Claude accepts the generated settings on a control-only startup',async()=>{
+  const root=await mkdtemp(join(tmpdir(),'weave-native-claude-'));
+  try{
+    const home=join(root,'home'),workspace=join(root,'workspace'),temp=join(root,'turn'),state=join(root,'state');
+    await Promise.all([home,workspace,temp].map(path=>mkdir(path,{mode:0o700})));
+    vi.stubEnv('HOME',home);
+    vi.stubEnv('CLAUDE_CONFIG_DIR',undefined);
+    const mounts=homeMounts('claude',[workspace,state],true);
+    const {launch}=await adapters.claude.prepareLaunch!({
+      cwd:workspace,prompt:'',env:{},signal:new AbortController().signal,permission:'workspace-write',
+      denyRead:[join(state,'private.sqlite')],
+    },temp,false,()=>({args:[],env:{}}));
+    const command=isolateTurn(outer!,{
+      state,workspace,cwd:workspace,blocked:[],privateDirs:[],readOnlyRoots:[],readOnly:false,
+      home:mounts,boundedWrite:true,
+    });
+    // Send only the SDK initialization handshake. There is no user message or provider credential.
+    const initialize={type:'control_request',request_id:'weave-settings',request:{subtype:'initialize'}};
+    const stdout=execFileSync(command[0],[
+      ...command.slice(1,-1),'--bind',temp,temp,'--',claude!,'-p','--tools','',
+      '--setting-sources','user','--no-session-persistence','--strict-mcp-config','--mcp-config','{"mcpServers":{}}',
+      '--input-format','stream-json','--output-format','stream-json','--verbose',...launch.args,
+    ],{input:JSON.stringify(initialize)+'\n',env:{PATH:process.env.PATH,HOME:home,TMPDIR:temp},
+      timeout:12000,encoding:'utf8',maxBuffer:2*1024*1024});
+    const messages=stdout.trim().split('\n').map(line=>JSON.parse(line));
+    expect(messages).toContainEqual(expect.objectContaining({type:'control_response',response:expect.objectContaining({
+      subtype:'success',request_id:'weave-settings',
+    })}));
+  }finally{
+    vi.unstubAllEnvs();
+    await rm(root,{recursive:true,force:true});
+  }
+},17000);

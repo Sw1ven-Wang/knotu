@@ -37,12 +37,12 @@ if(format==="claude"&&prompt.includes("[sandbox-deny]")){
  const includesRule=path=>settings.permissions.deny.includes("Read(/"+path+"/**)");
  const withinRule=(cwd,pattern)=>matchesGlob(cwd,pattern)||matchesGlob(cwd,pattern+'/**');
  if(!settings.sandbox.enabled||!roots.some(root=>root.endsWith('.token'))||!stateRoot||
-   (!roots.includes(stateRoot)&&!process.cwd().startsWith(stateRoot+'/'))||roots.some(root=>!includesRule(root))||
+   (!roots.includes(stateRoot)&&!process.cwd().startsWith(stateRoot+'/')&&existsSync(join(stateRoot,'state-root-sentinel')))||roots.some(root=>!includesRule(root))||
    roots.some(root=>withinRule(process.cwd(),root)))
   throw Error("Sandbox deny rules are missing or cover the working directory");
  if(prompt.includes('[isolated-deny]')){
    const other=join(stateRoot,'other.sqlite.work');
-   if(!roots.includes(other)||!includesRule(other))throw Error('Other worktree was not protected.');
+   if(existsSync(other)&&(!roots.includes(other)||!includesRule(other)))throw Error('Other worktree was not protected.');
  }
 }
 if (format === 'antigravity') prompt = JSON.parse(prompt).message.content;
@@ -198,6 +198,13 @@ const data = Object.fromEntries(Object.entries(fields).map(([name, field]) => [n
     field.type === 'number' ? 85 : field.type === 'boolean' ? round > 1 :
     field.type === 'artifact' ? null : field.type === 'array' ? [task] : field.type === 'object' ? {} : task + ':' + round + ':' + sequence + ':' + name,
 ]));
+const boundedClaude=/\[bounded-claude-settings=([^\]]+)\]/.exec(prompt)?.[1];
+if(boundedClaude){
+ const proof=JSON.parse(Buffer.from(boundedClaude,'base64url').toString());
+ const settings=await readFile(value('--settings'));
+ data.result=JSON.stringify({bytes:settings.length,denyRead:settingsValue().sandbox.filesystem.denyRead.length,
+  accessible:proof.paths.map(path=>existsSync(path)),cwd:process.cwd()});
+}
 const homeBoundary=/\[home-boundary=([^\]]+)\]/.exec(prompt)?.[1];
 if(homeBoundary){
  if(process.env.NODE_ENV!=='test')throw Error('HOME boundary fixture requires NODE_ENV=test');

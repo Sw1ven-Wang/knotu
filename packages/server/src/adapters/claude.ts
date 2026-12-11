@@ -120,7 +120,10 @@ export const claude: CliAdapterSpec = {
       if(deny.length)settings.permissions={deny:[...new Set(deny)]};
     }
     const settingsArg=join(temp,'claude-settings.json');
-    await writeFile(settingsArg,JSON.stringify(settings),{mode:0o600,flag:'wx'});
+    const settingsJson=JSON.stringify(settings);
+    if(Buffer.byteLength(settingsJson)>2*1024*1024)
+      throw new HttpError(422,'Claude Code 的回合设置超过 2 MiB，已阻止启动。请检查工作区路径及隔离设置。');
+    await writeFile(settingsArg,settingsJson,{mode:0o600,flag:'wx'});
     if(index<0)launch.args.push('--settings',settingsArg);
     else launch.args[index+1]=settingsArg;
     if((options.projectConfigRestricted||options.reviewTests)&&!planning&&options.permission!=='read-only'){

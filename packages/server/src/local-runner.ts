@@ -99,13 +99,17 @@ export class LocalExecutionRunner implements ExecutionRunner {
     const {cwd,permission,turnDirectory,planning,trustedReview,projectConfigRestricted}=request;
     const {workspace,worktreeRoot,turnFiles,providerDirectory,protectedPaths}=this.options;
     const adapter=adapters[cli], state=dirname(worktreeRoot);
-    const denyRead=adapter.readDeny?this.readDeny(checkout??cwd,turnDirectory):[];
+
     const restricted=projectConfigRestricted&&adapter.restrictedProject!=='settings';
     const launchCwd=planning||restricted||trustedReview&&!adapter.reviewInCheckout?undefined:cwd;
     const outer=this.launchers.get(isolation);
     const boundedWrite=Boolean(outer&&isolation.mountState&&!planning&&permission!=='read-only'&&permission!=='full');
     const homeCli=boundedWrite||planning||trustedReview||permission==='read-only'?cli:undefined;
     const blocked=protectedPaths(), privateDirs=[turnFiles.root,providerDirectory];
+    // The outer turn already masks the global state directory and rebinds the current checkout.
+    const stateMasked=Boolean(outer&&isolation.mountState);
+    const denyRead=adapter.readDeny?
+      stateMasked?[...new Set([...blocked,providerDirectory])]:this.readDeny(checkout??cwd,turnDirectory):[];
     const repositoryOnly=Boolean(outer&&!isolation.mountState&&!isolation.nestedUnavailable&&readOnlyRoots.length);
     const repositoryRoots=checkout&&permission==='read-only'?[...readOnlyRoots,checkout]:readOnlyRoots;
     const home=outer&&(isolation.mountState||repositoryOnly)?homeMounts(homeCli,
