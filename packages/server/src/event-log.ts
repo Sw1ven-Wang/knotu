@@ -65,9 +65,11 @@ export class EventLogStore {
     }
     if(earlier)rows.reverse();
     const first=rows[0]?.seq;
+    const gap=after!==undefined&&first!==undefined&&first>after+1;
     return {events:rows,before:first!==undefined&&(earlier?more:Boolean(this.store.db.prepare(
       'SELECT 1 FROM events WHERE dispatch_id=? AND seq<? LIMIT 1').get(id,first)))?first:null,
       after:!earlier&&more?rows.at(-1)!.seq:null,
+      ...(gap?{gap:{after,retainedFrom:first}}:{}),
       discarded:Number(this.store.db.prepare('SELECT event_discarded FROM dispatches WHERE id=?').get(id)?.event_discarded??0)};
   }
 

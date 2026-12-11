@@ -57,8 +57,9 @@ async function boot(){
  if(selected){
   const [workflow,runs]=await Promise.all([cliApi('workflows/'+selected.id),cliApi('workflows/'+selected.id+'/runs')]);
   webState.workflow=workflow;
-  const run=runs.find(item=>item.status==='running')||runs[0];
-  if(run){
+  const pinned=sessionStorage.getItem('weave.pendingRun.'+selected.id);
+  const run=runs.find(item=>item.id===pinned)||runs.find(item=>item.status==='running')||runs[0];
+  if(run&&!(webState.status.runStreamVersion===1&&document.hidden)){
    webState.run=await cliApi('runs/'+run.id);
    if(run.status==='running'&&webState.run.versionId!==workflow.versionId){
     webState.frozenRun=await cliApi('runs/'+run.id+'/graph');
@@ -74,7 +75,7 @@ async function boot(){
  sessionStorage.setItem(selectedWorkflowKey,graph.uid);
  for(const src of ['run.js','field-search.js','field-map.js','expressions.js','handoff.js','workspace.js','guided-editor.js',
   'field-map-canvas.js','field-map-editor.js','agent-editor.js','providers.js','sessions.js','cli-workspace.js','agent-connections.js','planner-cards.js','planner-chat.js',
-  'onboarding.js','scheduler.js','history.js'])await loadScript(src);
+  'onboarding.js','run-stream.js','scheduler.js','history.js'])await loadScript(src);
  openQuestionExample();
 }
 boot().catch(error=>{

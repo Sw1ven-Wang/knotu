@@ -20,6 +20,7 @@ import { configSnapshotIssue, runProjectConfig } from './project-config.js';
 import { configReview, confirmConfigChanges } from './config-review.js';
 import { asObject, fields, graphFrom } from './graph.js';
 import { cliIds } from './runner.js';
+import { RunStream } from './run-stream.js';
 import { cliDirectory } from './cli-directory.js';
 import { loadWebAssets, webManifestPath } from './web-assets.js';
 import { databasePath, HttpError, lockWorkspace, prepareDatabase, removeLegacyWorkspaceToken, Store } from './store.js';
@@ -162,15 +163,8 @@ export async function startServer(options: ServerOptions) {
   const protectedPaths:string[]=[];
   if(database!==':memory:'&&resolve(database)!==defaultDatabase)
     protectedPaths.push(...['','.token','.owner*','-journal','-wal','-shm'].map(suffix=>resolve(database+suffix)));
-  const engine = new Engine(store, workspace, maxCli, event => {
-    if (!sockets.clients.size) return;
-    const payload = JSON.stringify(event);
-    for (const socket of sockets.clients) {
-      if (socket.readyState !== WebSocket.OPEN) continue;
-      if (socket.bufferedAmount > 8 * 1024 * 1024) socket.terminate();
-      else socket.send(payload);
-    }
-  }, providers, turnFiles, options.timeoutOverride,join(stateDirectory,basename(defaultDatabase)+'.work'),protectedPaths,()=>[...sessions.values()].flatMap(({cookie,key})=>[cookie,key]),{turnTimeoutMs:turnTimeoutSeconds*1000,idleTimeoutMs:idleTimeoutSeconds*1000,rateRetries,retryDelayMs,quotaProbes,quotaDelayMs},worktreeRetentionDays,undefined,options.runnerProcess);
+  const engine = new Engine(store, workspace, maxCli, event => stream.publish(event), providers, turnFiles, options.timeoutOverride,join(stateDirectory,basename(defaultDatabase)+'.work'),protectedPaths,()=>[...sessions.values()].flatMap(({cookie,key})=>[cookie,key]),{turnTimeoutMs:turnTimeoutSeconds*1000,idleTimeoutMs:idleTimeoutSeconds*1000,rateRetries,retryDelayMs,quotaProbes,quotaDelayMs},worktreeRetentionDays,undefined,options.runnerProcess,id=>stream.changed(id));
+  const stream:RunStream=new RunStream(store,()=>engine.streamView());
   const environment=new Environment(workspace,dirname(database===':memory:'?defaultDatabase:resolve(database)),providers,maxCli,
     options.environmentTimeout,()=>engine.clis.enabled,()=>engine.staticIsolation);
   const remedies=new Remedies(environment,engine,database,options.database===undefined?dirname(database):undefined);
@@ -191,7 +185,7 @@ export async function startServer(options: ServerOptions) {
     if (extra !== undefined&&!artifactContent&&!interactionDiff) throw new HttpError(404, 'API 不存在。');
     if (resource === 'status' && !id && method === 'GET') {
       const capabilities=engine.capabilities();
-      return send(response, 200, { workspace, gitWorkspace:Boolean(await engine.worktrees.baseline()), tools: await engine.detected(), enabledClis:engine.clis.enabled, cliDirectory:cliDirectory(engine.clis.enabled,cli=>engine.runner.available(cli),capabilities), plannerVersion: 1, maxCli, runnerMode:options.runnerProcess?'process':'in-process', turnPeerVerified:process.platform==='linux', capabilities,
+      return send(response, 200, { workspace, gitWorkspace:Boolean(await engine.worktrees.baseline()), tools: await engine.detected(), enabledClis:engine.clis.enabled, cliDirectory:cliDirectory(engine.clis.enabled,cli=>engine.runner.available(cli),capabilities), plannerVersion: 1, runStreamVersion:1, maxCli, runnerMode:options.runnerProcess?'process':'in-process', turnPeerVerified:process.platform==='linux', capabilities,
       homeIsolation:Object.fromEntries(engine.clis.enabled.map(cli=>[cli,Object.fromEntries(
         (['read-only','workspace-write','workspace-write-no-shell','full'] as const).map(permission=>{
           const status=homeIsolationStatus(cli,permission,engine.staticIsolation);
@@ -199,6 +193,7 @@ export async function startServer(options: ServerOptions) {
         }))])) });
     }
     const query=new URL(request.url??'/', 'http://127.0.0.1').searchParams;
+    if(resource==='run-stream'&&id&&action===undefined&&method==='GET')return send(response,200,stream.snapshot(id));
     if(artifactContent){
       if(method!=='GET')throw new HttpError(404,'API 不存在。');
       const {content,name}=await engine.artifacts.content(id,child);
@@ -539,13 +534,15 @@ export async function startServer(options: ServerOptions) {
 
   server.on('upgrade', (request, socket, head) => {
     try {
-      if (closing || !ready || request.url !== '/api/events') throw new HttpError(404, 'WebSocket 不存在。');
+      const path=request.url;
+      if (closing || !ready || path!=='/api/events'&&path!=='/api/events?stream=1') throw new HttpError(404, 'WebSocket 不存在。');
       const origin=checkHost(request,port);
       checkBrowser(request,origin,true);
       authorize(request,port,sessions.get(origin),true);
       rejectAgentPeer(request);
       sockets.handleUpgrade(request, socket, head, connection => {
         connection.on('error', () => {});
+        stream.attach(connection,path==='/api/events',()=>authorize(request,port,sessions.get(origin),true));
         sockets.emit('connection', connection, request);
       });
     } catch (error) {

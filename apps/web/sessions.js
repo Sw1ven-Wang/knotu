@@ -88,9 +88,67 @@ function paintEvents(row){
  row.container.innerHTML=groups.map(({seq,lastSeq,event})=>
   '<div class="sessionEventRow" data-seq="'+seq+'" data-last-seq="'+lastSeq+'">'+eventMarkup(event)+'</div>').join('');
 }
+function sessionLiveCurrent(panel,row,session){
+ return panel===sessionPanel&&panel.showing===session&&(!panel.selected||panel.selected===session)&&
+  panel.workflowId===graph.uid&&row.card.isConnected&&row.card.open;
+}
+function mergeSessionLive(row,items){
+ for(const {seq,event} of items)if(seq>row.head)row.pending.set(seq,event);
+ while(row.pending.has(row.head+1)){
+  row.head++;
+  row.live.set(row.head,row.pending.get(row.head));
+  row.pending.delete(row.head);
+ }
+ while(row.live.size>200){row.live.delete(row.live.keys().next().value);row.liveOlder=true;}
+}
+function showSessionLive(row){
+ if(row.cursor!==null)return;
+ row.events=new Map(row.live);
+ row.before=row.liveOlder?row.live.keys().next().value??null:null;
+ row.older.hidden=row.before===null;
+ row.latest.hidden=true;row.newer.hidden=true;
+ row.note.textContent=row.gap?'有些断线期间的事件已超出保留范围，以下为仍可读取的事件。':
+  row.discarded?'较早的 '+row.discarded+' 条事件已超出单回合容量。':'';
+ paintEvents(row);
+}
+async function catchUpSession(panel,id,row){
+ if(row.catching||row.head===null)return;
+ const session=panel.showing,serial=row.liveSerial;
+ const current=()=>serial===row.liveSerial&&sessionLiveCurrent(panel,row,session);
+ if(!current())return;
+ row.catching=true;
+ try{
+  let after=row.head;
+  for(;;){
+   const page=await cliApi('dispatches/'+encodeURIComponent(id)+'/events?tail=200&after='+after);
+   if(!current())return;
+   if(page.gap){
+    row.gap=true;row.live.clear();row.liveOlder=false;
+    row.head=page.gap.retainedFrom-1;
+    for(const seq of row.pending.keys())if(seq<=row.head)row.pending.delete(seq);
+   }
+   row.discarded=Math.max(row.discarded,page.discarded??0);
+   mergeSessionLive(row,page.events);
+   if(page.after==null||page.after<=after)break;
+   after=page.after;
+  }
+  if(current())showSessionLive(row);
+ }catch(error){if(current()&&row.cursor===null)row.note.textContent=error.message;}
+ finally{if(serial===row.liveSerial)row.catching=false;}
+}
 function appendSessionEvent(panel,id,seq,event){
  const row=panel.rows.get(id);
- if(!row?.card.open||row.cursor!==null||row.events.has(seq))return;
+ if(!row?.card.open)return;
+ if(webState.status?.runStreamVersion===1){
+  if(row.head===null){if(row.pending.size<256)row.pending.set(seq,event);return;}
+  if(seq<=row.head)return;
+  if(row.pending.size>=256)row.pending.clear();
+  mergeSessionLive(row,[{seq,event}]);
+  if(row.pending.size)void catchUpSession(panel,id,row);
+  else showSessionLive(row);
+  return;
+ }
+ if(row.cursor!==null||row.events.has(seq))return;
  row.events.set(seq,event);
  if(row.events.size>200){
   const first=Math.min(...row.events.keys());
@@ -103,10 +161,25 @@ function appendSessionEvent(panel,id,seq,event){
 async function loadSessionEvents(panel,id,row,cursor=null){
  const request=++row.request;
  row.cursor=cursor;
- const current=()=>panel===sessionPanel&&row.card.isConnected&&row.card.open&&request===row.request;
+ const session=panel.showing;
+ const current=()=>sessionLiveCurrent(panel,row,session)&&request===row.request;
  try{
   const page=await cliApi('dispatches/'+id+'/events?tail=200'+(cursor===null?'':'&before='+cursor));
   if(!current())return;
+  if(cursor===null&&webState.status?.runStreamVersion===1){
+   const last=page.events.at(-1)?.seq??0;
+   if(row.head===null||last>=row.head){
+    row.head=last;
+    row.live=new Map(page.events.map(({seq,event})=>[seq,event]));
+    row.liveOlder=page.before!==null;
+    row.discarded=Math.max(row.discarded,page.discarded??0);
+   }
+   for(const seq of row.pending.keys())if(seq<=row.head)row.pending.delete(seq);
+   mergeSessionLive(row,[]);
+   showSessionLive(row);
+   void catchUpSession(panel,id,row);
+   return;
+  }
   const live=cursor===null?[...row.events].filter(([seq])=>seq>(page.events.at(-1)?.seq??0)):[];
   const events=[...page.events.map(item=>[item.seq,item.event]),...live].slice(-200);
   row.events=new Map(events);
@@ -127,7 +200,8 @@ function sessionRound(panel,id){
  const prompt=card.querySelector('.sessionPrompt'),body=prompt.querySelector('div');
  const row={card,container:card.querySelector('.sessionEvents'),older:card.querySelector('[data-earlier]'),
   latest:card.querySelector('[data-latest]'),newer:card.querySelector('[data-newer]'),
-  note:card.querySelector('.sessionPageNote'),events:new Map(),history:[],cursor:null,request:0};
+  note:card.querySelector('.sessionPageNote'),events:new Map(),history:[],cursor:null,request:0,
+  live:new Map(),pending:new Map(),head:null,liveSerial:0,catching:false,discarded:0};
  row.older.onclick=()=>{
   if(row.before==null||row.before===row.cursor)return;
   row.history.push(row.cursor);void loadSessionEvents(panel,id,row,row.before);
@@ -150,9 +224,11 @@ function sessionRound(panel,id){
    row.history=[];
    void loadSessionEvents(panel,id,row);
   }else{
-   row.request++;row.events.clear();row.container.replaceChildren();
+   row.request++;row.liveSerial++;row.catching=false;row.head=null;row.live.clear();row.pending.clear();
+   row.events.clear();row.container.replaceChildren();
    prompt.open=false;body.replaceChildren();
   }
+  window.dispatchEvent(new Event('weave:stream-scope'));
  };
  return row;
 }
@@ -171,6 +247,7 @@ async function refreshSessionPanel(){
   const menu=panel.root.querySelector('.sessionMenu');
   const session=sessions.find(item=>item.id===panel.selected)||sessions.find(item=>item.busy)||sessions[0];
   const selected=session?.id;
+  if(panel.selected&&selected)panel.selected=selected;
   menu.replaceChildren(...sessions.map(item=>new Option(
    (item.purpose==='consultation'?'独立只读咨询':item.pool_worker?'独立只读工人':policyLabels[item.policy]||item.policy)+' · '+(item.cli_session_id?.slice(0,8)||'等待 ID')+(item.busy?' · 执行中':''),item.id)));
   menu.hidden=sessions.length<2;
@@ -230,6 +307,7 @@ async function refreshSessionPanel(){
      turn.status==='waiting'&&turn.wait_reason==='ask'?'等待咨询答复':({running:'执行中',waiting:'等待委托结果',done:'已完成',failed:'失败',cancelled:'已取消',interrupted:'已中断',retrying:'待重试',retried:'已重试'})[turn.status]);
 
   }
+  window.dispatchEvent(new Event('weave:stream-scope'));
  }catch(error){if(current())errorLine.textContent=error.message}
 }
 
@@ -240,10 +318,16 @@ function openNodeSession(node,selected){
  const root=dlg.querySelector('.sessionPanel');
  const panel={root,node,selected,workflowId:graph.uid,rows:new Map(),drafts:new Map(),request:0,olderSessions:[],olderTurns:[]};
  sessionPanel=panel;
+ window.dispatchEvent(new Event('weave:stream-scope'));
  root.querySelector('.sessionMenu').onchange=event=>{panel.selected=event.target.value;void refreshSessionPanel()};
  void refreshSessionPanel();
 }
 window.addEventListener('weave:session-refresh',()=>void refreshSessionPanel());
+window.addEventListener('weave:session-catchup',()=>{
+ const panel=sessionPanel;
+ if(!panel?.root.isConnected||!dlg.open)return;
+ for(const [id,row] of panel.rows)if(row.card.open)void catchUpSession(panel,id,row);
+});
 window.addEventListener('weave:turn-event',event=>{
  const panel=sessionPanel,update=event.detail;
  if(!panel?.root.isConnected||!dlg.open)return;

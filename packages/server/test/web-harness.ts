@@ -26,8 +26,8 @@ export function webGraph(uid='a'){
 export const webRun=(id='run-b',workflowId='b')=>({id,workflowId,revision:1,versionNumber:3,status:'done',
   active:[],waiting:[],records:[],outputs:[],interrupted:[],count:0,nodeProgress:[]});
 
-export async function loadWeb({workflow='a',handle,claudeSandbox=true,storedOnboarding}:{workflow?:string;handle?:Handler;
-  claudeSandbox?:boolean;storedOnboarding?:string}={}){
+export async function loadWeb({workflow='a',handle,claudeSandbox=true,storedOnboarding,stream=false}:{workflow?:string;handle?:Handler;
+  claudeSandbox?:boolean;storedOnboarding?:string;stream?:boolean}={}){
   const errors:Error[]=[];
   const virtualConsole=new VirtualConsole();
   virtualConsole.on('jsdomError',error=>{ if(!error.message.includes('navigation'))errors.push(error); });
@@ -43,12 +43,18 @@ export async function loadWeb({workflow='a',handle,claudeSandbox=true,storedOnbo
   class MockWebSocket {
     onmessage?:(event:{data:string})=>void;
     onopen?:()=>void|Promise<void>;
-    open(){return this.onopen?.();}
+    onclose?:()=>void;
+    readyState=0;
+    sent:Record<string,unknown>[]=[];
+    open(){this.readyState=1;return this.onopen?.();}
+    close(){this.readyState=3;this.onclose?.();}
+    send(data:string){this.sent.push(JSON.parse(data));}
     constructor(){connections.push(this);}
     receive(message:unknown){this.onmessage?.({data:JSON.stringify(message)});}
   }
   const flow=webGraph(workflow);
   const status={workspace:'/fixture/project',gitWorkspace:true,enabledClis:['codex','claude'],
+    ...(stream?{runStreamVersion:1}:{}),
     tools:{codex:true,claude:true,antigravity:false},
     capabilities:{codex:{resume:true},claude:{resume:true,sandbox:{available:claudeSandbox}}}};
   const base:Record<string,unknown>={
@@ -120,5 +126,5 @@ export async function loadWeb({workflow='a',handle,claudeSandbox=true,storedOnbo
     element.value=value;
     element.dispatchEvent(new window.Event(event,{bubbles:true}));
   }
-  return {window,document,evaluate,select,input,requests,socket:connections[0]};
+  return {window,document,evaluate,select,input,requests,socket:connections[0],connections};
 }

@@ -9,7 +9,7 @@ const assets = [
   'cli-workspace.js', 'contracts.js', 'editor.js', 'expressions.js', 'field-map-canvas.js',
   'field-map-editor.js', 'field-map.js', 'field-search.js', 'guided-editor.js', 'handoff.js',
   'history.js', 'icons.js', 'onboarding.js', 'planner-cards.js', 'planner-chat.js', 'protocol.js',
-  'providers.js', 'run.js', 'scheduler.js', 'sessions.js', 'workspace.js',
+  'providers.js', 'run-stream.js', 'run.js', 'scheduler.js', 'sessions.js', 'workspace.js',
   'cli-workspace.css', 'environment.css', 'field-map.css', 'history.css', 'planner.css',
   'protocol.css', 'sessions.css', 'studio.css', 'theme.css',
   'brands/antigravity-color.svg', 'brands/claude-color.svg', 'brands/codex-color.svg',

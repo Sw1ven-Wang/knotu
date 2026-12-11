@@ -68,11 +68,11 @@ function updatePendingTitle(){
  const count=readDesigns().reduce((sum,entry)=>sum+(entry.waitingApprovals??0)+(entry.waitingAnswers??0),0);
  document.title=count?'('+count+') '+workspaceTitle:workspaceTitle;
 }
-function updateWorkflowActivity(id,status,waiting={}){
+function updateWorkflowActivity(id,status,waiting={},hasRuns=true){
  const entry=readDesigns().find(item=>item.id===id);
- activityUpdates.set(id,{clock:++activityClock,status,waiting});
+ activityUpdates.set(id,{clock:++activityClock,status,waiting,hasRuns});
  if(!entry)return;
- entry.hasRuns=true;
+ entry.hasRuns=hasRuns;
  if(entry.activeRunStatus===status&&humanWaitingLabel(entry)===humanWaitingLabel(waiting))return;
  entry.activeRunStatus=status;
  Object.assign(entry,{waitingApprovals:0,waitingAnswers:0},waiting);
@@ -83,7 +83,7 @@ async function refreshDesigns(){
  const clock=activityClock;
  webState.designs=(await cliApi('workflows')).map(entry=>{
   const update=activityUpdates.get(entry.id);
-  return update?.clock>clock?{...entry,activeRunStatus:update.status,...update.waiting,hasRuns:true}:entry;
+  return update?.clock>clock?{...entry,activeRunStatus:update.status,...update.waiting,hasRuns:update.hasRuns}:entry;
  });
  updatePendingTitle();
  window.dispatchEvent(new CustomEvent('weave:history-change',{detail:{indexChanged:true}}));

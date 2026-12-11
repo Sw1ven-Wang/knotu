@@ -24,6 +24,24 @@ test('paginates 1750 events through the actual CLI stream without dropping the t
   }while(before!==null);
   expect(collected.length).toBeGreaterThan(1750);
   expect(collected).toEqual(collected.map((_,index)=>index+1));
+  const forward:number[]=[];
+  let after:number|null=0;
+  while(after!==null){
+    const page:{events:{seq:number}[];after:number|null;gap?:unknown}=await api(
+      'dispatches/'+dispatch.id+'/events?tail=167&after='+after);
+    expect(page.gap).toBeUndefined();
+    expect(page.events.length).toBeLessThanOrEqual(167);
+    forward.push(...page.events.map(row=>row.seq));
+    after=page.after;
+  }
+  expect(forward).toEqual(collected);
+  // Represent the retained prefix boundary without emitting thousands of extra CLI records.
+  app.store.db.prepare('DELETE FROM events WHERE dispatch_id=? AND seq<14').run(dispatch.id);
+  app.store.db.prepare('UPDATE dispatches SET event_discarded=13 WHERE id=?').run(dispatch.id);
+  const retained=await api('dispatches/'+dispatch.id+'/events?tail=5&after=2');
+  expect(retained).toMatchObject({gap:{after:2,retainedFrom:14},discarded:13,after:18});
+  expect(retained.events.map((row:{seq:number})=>row.seq)).toEqual([14,15,16,17,18]);
+  expect((await api('dispatches/'+dispatch.id+'/events?tail=5&after=18')).gap).toBeUndefined();
 },18000);
 
 test('keeps committed legacy rows after an interrupted transaction and stores only redacted diagnostics',async()=>{

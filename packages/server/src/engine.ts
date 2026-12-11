@@ -91,7 +91,7 @@ export class Engine {
   readonly usage:UsageLedger;
 
   constructor(readonly store: Store, readonly workspace: string, readonly maxCli: number,
-    private readonly publish: Publish, readonly providers: Providers, readonly turnFiles: LocalExecutionRunnerOptions['turnFiles'], timeoutOverride?: number, stateRoot = turnFiles.root+'.state', protectedPaths:string[]=[], managementSecrets:()=>string[]=()=>[], retry={turnTimeoutMs:1800000,idleTimeoutMs:300000,rateRetries:2,retryDelayMs:1000,quotaProbes:4,quotaDelayMs:60_000}, worktreeRetentionDays=7, runner?:ExecutionRunner, runnerProcess=false) {
+    private readonly publish: Publish, readonly providers: Providers, readonly turnFiles: LocalExecutionRunnerOptions['turnFiles'], timeoutOverride?: number, stateRoot = turnFiles.root+'.state', protectedPaths:string[]=[], managementSecrets:()=>string[]=()=>[], retry={turnTimeoutMs:1800000,idleTimeoutMs:300000,rateRetries:2,retryDelayMs:1000,quotaProbes:4,quotaDelayMs:60_000}, worktreeRetentionDays=7, runner?:ExecutionRunner, runnerProcess=false,private readonly publishRunChange?:(id:string)=>void) {
     store.projectConfigWorkspace=workspace;
     store.projectConfigExcluded=[stateRoot,providers.directory,turnFiles.root,...protectedPaths,...store.databasePaths()];
     store.projectConfigSnapshot=()=>snapshotProjectConfig(workspace,store.projectConfigExcluded);
@@ -224,6 +224,7 @@ export class Engine {
   latestPlanningRun(workflowId:string){return this.runView.latestPlanningRun(workflowId);}
   reviewLaunchConfig(){return configLaunchReview(this.store,this.active);}
   view(id:string){return this.runView.view(id);}
+  streamView(){return this.runView;}
   confirmCleanup(id:string){return this.recovery.confirmCleanup(id);}
 
   private assertPermission(node:AgentNode){
@@ -269,6 +270,7 @@ export class Engine {
   }
 
   private changed(id: string) {
+    if(this.publishRunChange){this.publishRunChange(id);return;}
     const run=this.runView.view(id);
     this.publish({type:'run',run,workflowActiveRunStatus:this.store.workflowActiveRunStatus(run.workflowId),
       workflowHumanWaiting:this.store.workflowHumanWaiting(run.workflowId)});

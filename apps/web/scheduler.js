@@ -87,9 +87,13 @@ function applyRun(run,show=false){
   currentRun?.teamMerge!==run.teamMerge||currentRun?.rejectedReview!==run.rejectedReview||
   currentRun?.autoResumeAt!==run.autoResumeAt||currentRun?.projectConfigWarning!==run.projectConfigWarning||
   currentRun?.id!==run.id||currentRun?.status!==run.status||currentRun?.cleanup?.length!==run.cleanup?.length;
- if(currentRun?.id!==run.id)runProgress.clear();
+ if(currentRun?.id!==run.id){
+  runProgress.clear();
+  if(detailLoad?.id!==run.id){detailLoad=null;desiredStreamRun=run.id;}
+ }
  const rosterChanged=(currentRun?.members?.length??0)!==(run.members?.length??0);
  currentRun=run;running=run.status==='running';
+ syncRunSubscription();
  const previousCanvasVersion=canvasRunVersion, aligned=alignRunCanvas(run);
  active=new Set(aligned?run.active:[]);waiting=new Set(aligned?run.waiting:[]);
  records=run.records.map(displayRecord);
@@ -286,19 +290,76 @@ function renderFiles(body,run){
  }
  body.append(box);
 }
+let desiredStreamRun=null,detailLoad=null;
+function queueStreamDetail(id,workflowId){
+ if(document.hidden||graph.uid!==workflowId||pinnedRun()&&pinnedRun()!==id)return;
+ desiredStreamRun=id;
+ if(detailLoad?.id===id&&detailLoad.workflowId===workflowId){detailLoad.pending=true;return}
+ const request={id,workflowId,pending:false};
+ detailLoad=request;
+ cliApi('runs/'+encodeURIComponent(id)).then(run=>{
+  if(!document.hidden&&detailLoad===request&&graph.uid===workflowId&&desiredStreamRun===id&&(!pinnedRun()||pinnedRun()===id))applyRun(run);
+ }).catch(error=>{if(!document.hidden&&detailLoad===request&&graph.uid===workflowId)report(error.message);})
+  .finally(()=>{
+   if(detailLoad!==request)return;
+   detailLoad=null;
+   if(request.pending&&desiredStreamRun===id)queueStreamDetail(id,workflowId);
+  });
+}
+const runFeed=createRunFeed(id=>cliApi('run-stream/'+encodeURIComponent(id)),{
+ activity:entry=>updateWorkflowActivity(entry.id,entry.activeRunStatus,{
+  waitingApprovals:entry.waitingApprovals,waitingAnswers:entry.waitingAnswers
+ },entry.hasRuns??true),
+ summary:run=>{
+  if(!document.hidden&&run.workflowId===graph.uid&&!pinnedRun()&&run.status==='running'&&currentRun?.status!=='running')
+   queueStreamDetail(run.id,run.workflowId);
+ },
+ snapshot:(runs,scope)=>{
+  if(graph.uid!==scope.workflowId)return;
+  const pinned=runs.find(item=>item.id===pinnedRun());
+  if(!pinned)sessionStorage.removeItem(pinnedRunKey());
+  const selected=pinned||runs.find(item=>item.status==='running')||runs[0];
+  if(!document.hidden){
+   if(selected)queueStreamDetail(selected.id,scope.workflowId);
+   window.dispatchEvent(new Event('weave:session-refresh'));
+   window.dispatchEvent(new Event('weave:session-catchup'));
+  }
+ },
+ invalidate:queueStreamDetail,
+ error:error=>report(error.message),
+});
+function syncRunSubscription(){
+ if(webState.status?.runStreamVersion!==1)return;
+ const panel=sessionPanel?.root.isConnected&&dlg.open&&sessionPanel.workflowId===graph.uid?sessionPanel:null;
+ const scope={
+  workflowId:graph.uid,
+  runId:!document.hidden&&currentRun?.workflowId===graph.uid?currentRun.id:undefined,
+  dispatchIds:!document.hidden&&panel?[...panel.rows].filter(([,row])=>row.card.open).map(([id])=>id).slice(0,8):[],
+  sessions:!document.hidden&&Boolean(panel),planning:!document.hidden,
+ };
+ runFeed.subscribe({scope,key:JSON.stringify(scope)});
+}
+window.addEventListener('weave:workspace-render',syncRunSubscription);
+window.addEventListener('weave:stream-scope',syncRunSubscription);
+document.addEventListener('visibilitychange',syncRunSubscription);
+dlg.addEventListener('close',syncRunSubscription);
+new MutationObserver(syncRunSubscription).observe(dlg,{childList:true});
 function listenRuns(){
  if(runSocket)return;
- const socket=new WebSocket(location.origin.replace(/^http/,'ws')+'/api/events',['weave','session.'+managementKey()]);
+ const streaming=webState.status?.runStreamVersion===1;
+ const socket=new WebSocket(location.origin.replace(/^http/,'ws')+'/api/events'+(streaming?'?stream=1':''),['weave','session.'+managementKey()]);
  runSocket=socket;
  socket.onmessage=event=>{
+  if(runSocket!==socket)return;
   const update=JSON.parse(event.data);
+  if(streaming&&runFeed.receive(update))return;
   if(update.type==='run'){
    updateWorkflowActivity(update.run.workflowId,Object.hasOwn(update,'workflowActiveRunStatus')?update.workflowActiveRunStatus:
     ['paused','running'].includes(update.run.status)?update.run.status:null,update.workflowHumanWaiting);
    applyRun(update.run);
   }
   if(update.type==='planning'&&update.workflowId===graph.uid)syncPlanning();
-  if(update.type==='output')receivePlanningOutput(update);
+  if(update.type==='output'||update.type==='runProgress')receivePlanningOutput(update);
   if(update.type==='dispatch'||update.type==='output'){
    const runId=update.runId??update.dispatch?.run_id;
    if(update.workflowId?update.workflowId===graph.uid:!runId||runId===currentRun?.id)
@@ -308,6 +369,12 @@ function listenRuns(){
  };
  socket.onopen=async()=>{
   try{
+   if(streaming){
+    runFeed.open(socket);
+    syncRunSubscription();
+    await Promise.all([syncPlanning(),refreshDesigns()]);
+    return;
+   }
    await Promise.all([syncPlanning(),refreshDesigns()]);
    const runs=await cliApi('workflows/'+graph.uid+'/runs');
    const pinned=runs.find(item=>item.id===pinnedRun());
@@ -318,7 +385,9 @@ function listenRuns(){
   }catch(error){report(error.message)}
  };
  socket.onclose=()=>{
-  if(runSocket===socket)runSocket=null;
+  if(runSocket!==socket)return;
+  if(streaming){runFeed.close(socket);detailLoad=null;}
+  runSocket=null;
   setTimeout(listenRuns,1500);
  };
 }

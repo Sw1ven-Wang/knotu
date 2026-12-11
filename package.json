@@ -18,7 +18,7 @@
     "prestart": "npm run build",
     "smoke:cli": "npm run build && node packages/server/test/fixtures/provider-header-smoke.mjs",
     "lint": "eslint apps/web",
-    "format:check": "prettier --check eslint.config.mjs scripts/web-lint-globals.json apps/web/cli-catalog.js"
+    "format:check": "prettier --check eslint.config.mjs scripts/web-lint-globals.json apps/web/cli-catalog.js apps/web/run-stream.js"
   },
   "devDependencies": {
     "@types/jsdom": "^28.0.3",

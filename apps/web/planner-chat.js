@@ -362,9 +362,9 @@ function paintPlannerRun(){
  if(close)list.scrollTop=list.scrollHeight;
 }
 function receivePlanningOutput(update){
- if(update.runId!==currentRun?.id||update.type!=='output')return;
+ if(update.runId!==currentRun?.id)return;
  const event=update.event,nodeId=update.nodeId;
- const summary=event.kind==='tool_call'?'调用 '+event.name:event.kind==='command'?'执行命令':
+ const summary=update.type==='runProgress'?update.summary:event.kind==='tool_call'?'调用 '+event.name:event.kind==='command'?'执行命令':
   ['message','error'].includes(event.kind)?event.text:'';
  if(!nodeId||!summary)return;
  const last=runProgress.get(nodeId);

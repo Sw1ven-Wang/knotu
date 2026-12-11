@@ -6,6 +6,10 @@ import type { WeaveEvent } from '@weave/core';
 import type { DispatchRow, RunRow } from '../store.js';
 import type { EngineRuntime } from './runtime.js';
 
+export type RunSummary={id:string;workflowId:string;status:string;started_at:string;waitingApprovals:number;waitingAnswers:number};
+export type RunSummaryDelta={type:'runSummary';epoch:string;revision:number;run:RunSummary;
+  workflow:{id:string;activeRunStatus:unknown;waitingApprovals?:unknown;waitingAnswers?:unknown}};
+
 export class RunView {
   constructor(private readonly ctx: Pick<EngineRuntime,
     | 'artifactFlow' | 'artifacts' | 'meetings' | 'quota' | 'recovery' | 'runGraph' | 'runner'
@@ -55,6 +59,14 @@ export class RunView {
     return { runId:row.id,status:row.status,reason:row.reason?.slice(0,300),failedNode:state.failedNode,
       steps:state.count,reviewApproved:Boolean(released),artifactSha:released?.sha?.slice(0,12),
       nodes:this.runNodeProgress(row).slice(0,20).map(({id,name,status,summary})=>({id,name,status,summary})) };
+  }
+
+  summary(id:string){
+    return this.ctx.store.db.prepare(`SELECT r.id,r.workflow_id AS workflowId,r.status,r.started_at,
+      count(h.id) FILTER (WHERE h.kind='approval') AS waitingApprovals,
+      count(h.id) FILTER (WHERE h.kind='question') AS waitingAnswers
+      FROM runs r LEFT JOIN human_requests h ON h.run_id=r.id AND h.status='open' AND r.status<>'done'
+      WHERE r.id=? GROUP BY r.id`).get(id) as RunSummary|undefined;
   }
 
   view(id: string) {
