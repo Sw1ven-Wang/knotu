@@ -100,6 +100,8 @@ async function existingPath(path: string): Promise<string | undefined> {
 const unsafeWebRoot = 'Weave 界面目录和构建产物必须位于工作区与隔离 worktree 之外。请从另一个可信安装目录启动 Weave。';
 
 export async function startServer(options: ServerOptions) {
+  if(process.env.NODE_ENV!=='test'&&(process.env.VITEST||Object.keys(process.env).some(key=>key.startsWith('WEAVE_TEST_CLI_'))))
+    throw Error('测试服务必须设置 NODE_ENV=test 并使用 WEAVE_TEST_CLI_* 假 CLI。');
   const workspace = await realpath(options.workspace);
   if (!(await stat(workspace)).isDirectory()) throw Error('请选择存在的工作区目录。');
   const maxCli = options.maxCli ?? 2;

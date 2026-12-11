@@ -18,6 +18,7 @@ export let socket: WebSocket | undefined;
 export let messages: Record<string, any>[];
 
 beforeEach(async () => {
+  if(process.env.NODE_ENV!=='test')throw Error('服务测试要求 NODE_ENV=test。');
   directory = await mkdtemp(join(tmpdir(), 'weave-test-'));
   fixtureRoot=await mkdtemp(join(tmpdir(),'weave-fake-cli-'));
   vi.stubEnv('FAKE_CLI_SESSION_ROOT',fixtureRoot);

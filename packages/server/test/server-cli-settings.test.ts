@@ -13,9 +13,12 @@ test('resolves a CLI from an absolute external bin directory',async()=>{
   const bin=join(fixtureRoot,'fake bin');
   const binary=await writeFakeCliBinary(bin,'codex','console.log("99.1.0");');
   vi.stubEnv('PATH',bin);
-  const command=resolveCommand('codex',directory);
+  expect(resolveCommand('codex',directory)).toBeUndefined();
+  const command=resolveCommand('codex',directory,{...process.env,NODE_ENV:'production',VITEST:undefined});
   expect(command).toEqual(process.platform==='win32'?[process.execPath,join(bin,'node_modules','@openai','codex','bin','codex.js')]:[binary]);
-  expect((await api('settings/clis')).enabledClis).toContain('codex');
+  expect((await api('settings/clis')).enabledClis).not.toContain('codex');
+  vi.stubEnv('NODE_ENV','production');
+  await expect(startServer({workspace:directory,port:0})).rejects.toThrow('NODE_ENV=test');
 });
 
 test('defaults by installation until the workspace saves an explicit choice',async()=>{

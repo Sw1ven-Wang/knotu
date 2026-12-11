@@ -37,6 +37,7 @@ test('the engine drives a workflow through an injected runner without a CLI proc
   };
   const engine=new Engine(store,cwd,1,()=>{},new Providers(store,join(cwd,'secrets')),
     new TurnFiles(join(cwd,'turns')),undefined,join(cwd,'state'),[],undefined,undefined,7,runner);
+  engine.clis.set('antigravity',true);
   try{
     const graph:Graph={
       name:'Injected runner',goal:'Finish',material:'',limit:10,dispatch:'pipeline',

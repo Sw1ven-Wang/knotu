@@ -5,6 +5,11 @@ import { lstat,opendir } from 'node:fs/promises';
 import { join } from 'node:path';
 
 type Ref = {name:string;sha:string};
+const lastRunActivity=`max(r.started_at,coalesce(r.finished_at,r.started_at),coalesce(r.terminated_at,r.started_at),
+  coalesce((SELECT max(max(started_at,coalesce(ended_at,started_at))) FROM dispatches WHERE run_id=r.id),r.started_at),
+  coalesce((SELECT max(max(created_at,coalesce(decided_at,created_at),coalesce(consumed_at,created_at))) FROM human_requests WHERE run_id=r.id),r.started_at),
+  coalesce((SELECT max(ts) FROM orchestration_log WHERE run_id=r.id),r.started_at),
+  coalesce((SELECT max(created_at) FROM artifacts WHERE run_id=r.id),r.started_at))`;
 async function refs(workspace:string,pattern:string):Promise<Ref[]>{
   return (await git(workspace,['for-each-ref','--format=%(refname)%00%(objectname)',pattern])).trimEnd().split('\n').filter(Boolean)
     .map(line=>{const [name,sha]=line.split('\0');return {name,sha};});
@@ -13,7 +18,7 @@ async function refs(workspace:string,pattern:string):Promise<Ref[]>{
 export async function collectHistory(store:Store,workspace:string,workflowId?:string,includeResults=false,options:{deleting?:boolean;blobsRoot?:string;runId?:string}={}){
   if(workflowId)store.workflow(workflowId);
   const runs=store.db.prepare(
-    "SELECT r.id,r.base_sha,coalesce(r.terminated_at,(SELECT max(d.ended_at) FROM dispatches d WHERE d.run_id=r.id), r.started_at) AS finished FROM runs r WHERE (?=1 OR r.status='done') AND (? IS NULL OR r.workflow_id=?) "+
+    "SELECT r.id,r.base_sha FROM runs r WHERE (?=1 OR r.status='done') AND (? IS NULL OR r.workflow_id=?) "+
     "AND (? IS NULL OR r.id=?) AND NOT EXISTS (SELECT 1 FROM dispatches d WHERE d.run_id=r.id "+
     "AND (d.process_clean=0 OR d.cleanup_error IS NOT NULL OR d.status IN ('running','waiting')))"
   ).all(Number(Boolean(options.deleting)),workflowId??null,workflowId??null,options.runId??null,options.runId??null);
@@ -60,7 +65,7 @@ function pruneExpiredFiles(store:Store,workflowId?:string,runId?:string,minimumD
   store.db.prepare(`DELETE FROM artifacts WHERE kind='file' AND run_id IN (
     SELECT r.id FROM runs r WHERE r.status='done' AND (? IS NULL OR r.workflow_id=?)
     AND (? IS NULL OR r.id=?)
-    AND coalesce(r.terminated_at,(SELECT max(d.ended_at) FROM dispatches d WHERE d.run_id=r.id),r.started_at)<=?
+    AND ${lastRunActivity}<=?
     AND NOT EXISTS (SELECT 1 FROM dispatches d WHERE d.run_id=r.id
       AND (d.process_clean=0 OR d.cleanup_error IS NOT NULL OR d.status IN ('running','waiting')))
   )`).run(workflowId??null,workflowId??null,runId??null,runId??null,cutoff);
@@ -123,7 +128,7 @@ export async function deleteStoredRun(store:Store,workspace:string,id:string){
 export async function pruneStoredRuns(store:Store,remove:(id:string)=>Promise<void>,workflowId?:string){
   const {runDays,maxRuns,eventMiB}=storagePolicy(store);
   const cutoff=new Date(Date.now()-runDays*86400000).toISOString();
-  const candidates=store.db.prepare(`SELECT r.id,coalesce(r.terminated_at,(SELECT max(d.ended_at) FROM dispatches d WHERE d.run_id=r.id),r.started_at) AS finished,
+  const candidates=store.db.prepare(`SELECT r.id,${lastRunActivity} AS finished,
     (SELECT coalesce(sum(event_bytes),0) FROM dispatches WHERE run_id=r.id)+
     (SELECT coalesce(sum(payload_bytes),0) FROM turn_prompts p JOIN dispatches d ON d.id=p.dispatch_id WHERE d.run_id=r.id)+
     (SELECT coalesce(sum(payload_bytes),0) FROM orchestration_log WHERE run_id=r.id) AS bytes
@@ -131,7 +136,7 @@ export async function pruneStoredRuns(store:Store,remove:(id:string)=>Promise<vo
     NOT EXISTS(SELECT 1 FROM releases WHERE run_id=r.id AND merged_sha IS NULL)
     AND NOT EXISTS(SELECT 1 FROM dispatches WHERE run_id=r.id AND
       (process_clean=0 OR cleanup_error IS NOT NULL OR status IN ('running','waiting')))
-    ORDER BY r.rowid ASC`).all(workflowId??null,workflowId??null);
+    ORDER BY finished,r.rowid ASC`).all(workflowId??null,workflowId??null);
   let bytes=eventBytes(store),count=candidates.length;
   const removedRuns:string[]=[],skippedRuns:string[]=[];
   for(const candidate of candidates){

@@ -68,8 +68,13 @@ test('uses a hot-updated file retention window for workflow cleanup',async()=>{
     prompt:'[write=note.txt:retained] [file-artifact]',
   })));
   const done=await runStatus(run.id,'done');
-  const age=(days:number)=>app.store.db.prepare('UPDATE dispatches SET ended_at=? WHERE run_id=?')
-    .run(new Date(Date.now()-days*86400000).toISOString(),run.id);
+  const age=(days:number)=>{
+    const at=new Date(Date.now()-days*86400000).toISOString();
+    app.store.db.prepare('UPDATE runs SET started_at=?,finished_at=? WHERE id=?').run(at,at,run.id);
+    app.store.db.prepare('UPDATE dispatches SET started_at=?,ended_at=? WHERE run_id=?').run(at,at,run.id);
+    app.store.db.prepare('UPDATE orchestration_log SET ts=? WHERE run_id=?').run(at,run.id);
+    app.store.db.prepare('UPDATE artifacts SET created_at=? WHERE run_id=?').run(at,run.id);
+  };
   const cleanup=()=>api('workflows/'+run.workflowId+'/collect-history','POST',{includeResults:false});
   await api('settings/retention','PUT',{worktreeDays:30});
   age(8);
@@ -78,6 +83,35 @@ test('uses a hot-updated file retention window for workflow cleanup',async()=>{
   age(31);
   expect((await cleanup()).removedBlobs).toContain(done.files[0].sha);
   expect((await api('runs/'+run.id)).files).toEqual([]);
+});
+
+test('starts retention at delivery after a long human approval wait',async()=>{
+  const flow=linear('保留人工审批',agent('file','codex',{prompt:'[write=note.txt:retained] [file-artifact]',
+    fields:[{name:'artifact',type:'artifact',artifactKind:'file'}]}));
+  flow.nodes.splice(2,0,{id:'verify',name:'审批',type:'approval'});
+  flow.edges.splice(1,1,{id:'approve',from:'file',to:'verify',op:'always'},{id:'deliver',from:'verify',to:'end',op:'always'});
+  Object.assign(flow.nodes.at(-1)!,{deliver:'file.artifact'});
+  const run=await launch(flow);
+  const pending=await vi.waitFor(()=>{
+    const view=app.engine.view(run.id);
+    const request=view.interactions.find(item=>item.kind==='approval'&&item.status==='open');
+    expect(request).toBeDefined();
+    return request!;
+  });
+  const at=new Date(Date.now()-10*86400000).toISOString();
+  app.store.db.prepare('UPDATE runs SET started_at=? WHERE id=?').run(at,run.id);
+  app.store.db.prepare('UPDATE dispatches SET started_at=?,ended_at=? WHERE run_id=?').run(at,at,run.id);
+  app.store.db.prepare('UPDATE artifacts SET created_at=? WHERE run_id=?').run(at,run.id);
+  app.store.db.prepare('UPDATE human_requests SET created_at=? WHERE run_id=?').run(at,run.id);
+  app.store.db.prepare('UPDATE orchestration_log SET ts=? WHERE run_id=?').run(at,run.id);
+  await api('settings/retention','PUT',{worktreeDays:7,runDays:7});
+  const collect=()=>api('environment/gc','POST',{});
+  expect((await collect()).removedRuns).toEqual([]);
+  await api('runs/'+run.id+'/interactions/'+pending.id,'POST',{expectedRevision:pending.revision,decision:'approve',comment:'通过'});
+  const done=await runStatus(run.id,'done');
+  expect((await collect()).removedRuns).toEqual([]);
+  await expect(access(join(app.engine.artifacts.blobsRoot,done.files[0].sha))).resolves.toBeUndefined();
+  expect((await api('runs/'+run.id)).interactions[0]).toMatchObject({status:'resolved'});
 });
 
 test.each([false,true])('switching databases preserves other database contents (legacy=%s)',async legacy=>{

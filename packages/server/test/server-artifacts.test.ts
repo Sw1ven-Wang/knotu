@@ -436,7 +436,10 @@ test('materializes a file read-only, serves authenticated content and collects o
   expect(await attachment.text()).toBe('<script>fixture</script>\n');
   expect((await fetch(content.replace(ref.id,shared.id),{headers:auth})).status).toBe(404);
   const blob=join(app.engine.artifacts.blobsRoot,ref.sha);
-  app.store.db.prepare("UPDATE dispatches SET ended_at='2000-01-01' WHERE run_id=?").run(first.id);
+  app.store.db.prepare("UPDATE runs SET started_at='2000-01-01',finished_at='2000-01-01' WHERE id=?").run(first.id);
+  app.store.db.prepare("UPDATE dispatches SET started_at='2000-01-01',ended_at='2000-01-01' WHERE run_id=?").run(first.id);
+  app.store.db.prepare("UPDATE orchestration_log SET ts='2000-01-01' WHERE run_id=?").run(first.id);
+  app.store.db.prepare("UPDATE artifacts SET created_at='2000-01-01' WHERE run_id=?").run(first.id);
   expect((await api('workflows/'+first.workflowId+'/collect-history','POST',{includeResults:false})).removedBlobs).toEqual([]);
   expect((await fetch(content,{headers:auth})).status).toBe(404);
   await access(blob);
@@ -491,7 +494,10 @@ test('offline GC honors the persisted retention window over a shorter CLI overri
   const done=await runStatus(run.id,'done');
   expect(done.files).toHaveLength(1);
   const when=new Date(Date.now()-8*86400000).toISOString();
-  app.store.db.prepare('UPDATE dispatches SET ended_at=? WHERE run_id=?').run(when,run.id);
+  app.store.db.prepare('UPDATE runs SET started_at=?,finished_at=? WHERE id=?').run(when,when,run.id);
+  app.store.db.prepare('UPDATE dispatches SET started_at=?,ended_at=? WHERE run_id=?').run(when,when,run.id);
+  app.store.db.prepare('UPDATE orchestration_log SET ts=? WHERE run_id=?').run(when,run.id);
+  app.store.db.prepare('UPDATE artifacts SET created_at=? WHERE run_id=?').run(when,run.id);
   const blob=join(app.engine.artifacts.blobsRoot,done.files[0].sha);
   await app.close();
   const cli=fileURLToPath(new URL('../bin/weave.mjs',import.meta.url));

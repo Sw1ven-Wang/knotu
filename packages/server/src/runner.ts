@@ -53,8 +53,9 @@ export function resolveCommand(id: Cli, workspace: string, env: NodeJS.ProcessEn
 }
 
 function commandFor(id:string,adapter:CliAdapterSpec,workspace:string,env:NodeJS.ProcessEnv=process.env):string[]|undefined {
-  const mock = env.NODE_ENV === 'test' && env['WEAVE_TEST_CLI_' + id.toUpperCase()];
-  if (mock && isAbsolute(mock) && file(mock)) return [process.execPath, mock];
+  const mock = env['WEAVE_TEST_CLI_' + id.toUpperCase()];
+  if (env.NODE_ENV==='test'||env.VITEST||mock!==undefined)
+    return env.NODE_ENV==='test'&&mock&&isAbsolute(mock)&&file(mock)?[process.execPath,mock]:undefined;
   const name = adapter.command, windows = process.platform === 'win32';
   const directories = (env.PATH ?? env.Path ?? '').split(delimiter).map(path => path.replace(/^"|"$/g, ''))
     .filter(path => isAbsolute(path) && (windows ? resolve(path).toLowerCase() !== workspace.toLowerCase() : true));
