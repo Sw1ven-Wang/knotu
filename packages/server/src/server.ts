@@ -8,6 +8,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocket, WebSocketServer } from 'ws';
+import { adapters } from './adapters/index.js';
 import type { Cli, Data, Field } from '@weave/core';
 import { Providers } from './providers.js';
 import { TurnFiles } from './turn-files.js';
@@ -353,7 +354,10 @@ export async function startServer(options: ServerOptions) {
       }
       if(id&&action==='preflight'&&!child&&method==='POST'){
         const result = await remedies.preflight(id,query.get('refresh')==='1');
-        return send(response,200,{...result,projectConfig:engine.reviewLaunchConfig().review,versionNumber:store.versionNumber(id,result.versionId),
+        const restrictedNodes=store.version(result.versionId).nodes.flatMap(node=>
+          node.type==='agent'&&adapters[node.cli]?.restrictedProject==='read-only'&&
+          (node.permission!=='read-only'||node.reviewTests)?[{id:node.id,name:node.name,cli:node.cli}]:[]);
+        return send(response,200,{...result,projectConfig:{...engine.reviewLaunchConfig().review,restrictedNodes},versionNumber:store.versionNumber(id,result.versionId),
           pendingDraft:engine.planning.hasPendingDraft(id)});
       }
       if (id && action === 'runs' && !child) {

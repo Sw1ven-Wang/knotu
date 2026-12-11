@@ -805,3 +805,12 @@ test('keeps live shared writes out of launch review until their original window 
   expect(after).toMatchObject({inFlight:false,requiresDecision:true});
   expect(after.changes).toContainEqual(expect.objectContaining({path:'.mcp.json',change:'added',runId:writer.id}));
 },16000);
+
+test('preflight names writable steps whose CLI cannot launch in restricted mode',async()=>{
+  const saved=await api('workflows','POST',{graph:linear('受限步骤',
+    agent('safe','antigravity',{permission:'read-only'}),
+    agent('blocked','antigravity',{permission:'workspace-write'}),
+    agent('other','codex',{permission:'workspace-write'}))},201);
+  const {projectConfig}=await api('workflows/'+saved.id+'/preflight','POST');
+  expect(projectConfig.restrictedNodes).toEqual([{id:'blocked',name:'blocked',cli:'antigravity'}]);
+});

@@ -310,6 +310,9 @@ function poolCards(run){
 function projectConfigDetails(snapshot){
  const actions={added:'新增',modified:'修改',removed:'删除'};
  return (snapshot.issue?'<p>'+esc(snapshot.issue)+'</p>':'')+
+  (snapshot.inFlight?'<p>有回合正在写入共享工作区。写入结束后才能信任当前配置。</p>':'')+
+  (snapshot.restrictedNodes?.length?'<p>受限模式会阻止以下可写或运行测试的步骤</p><ul>'+
+    snapshot.restrictedNodes.map(node=>'<li>'+esc(node.name+' · '+node.cli)+'</li>').join('')+'</ul>':'')+
   (snapshot.changes?.length?'<ul>'+snapshot.changes.map(item=>{
    const before=item.from?.[3]?.text,after=item.to?.[3]?.text;
    const text=(label,value)=>typeof value==='string'?'<h4>'+label+'</h4><pre>'+esc(value)+'</pre>':'';
@@ -330,7 +333,9 @@ async function chooseRunProjectConfig(config){
    dlg.close();
    resolve({projectConfigRevision:config.revision,projectConfigMode:mode});
   };
-  dlg.append(planButton('使用受限模式运行',()=>choose('restricted'),true),planButton('信任当前状态并运行',()=>choose('trust')));
+  const trust=planButton('信任当前状态并运行',()=>choose('trust'));
+  trust.disabled=Boolean(config.inFlight);
+  dlg.append(planButton('使用受限模式运行',()=>choose('restricted'),true),trust);
  });
 }
 function projectConfigCard(run){
