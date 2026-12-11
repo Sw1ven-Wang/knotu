@@ -1,6 +1,6 @@
 import { git, head } from './git-fixture.js';
 import { once } from 'node:events';
-import { writeFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { writeFile, mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -20,7 +20,7 @@ export let messages: Record<string, any>[];
 
 beforeEach(async () => {
   if(process.env.NODE_ENV!=='test')throw Error('服务测试要求 NODE_ENV=test。');
-  directory = await mkdtemp(join(tmpdir(), 'knotu-test-'));
+  directory = await realpath(await mkdtemp(join(tmpdir(), 'knotu-test-')));
   fixtureRoot=await mkdtemp(join(tmpdir(),'knotu-fake-cli-'));
   vi.stubEnv('FAKE_CLI_SESSION_ROOT',fixtureRoot);
   if(process.platform==='linux'){

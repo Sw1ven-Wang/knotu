@@ -7,7 +7,7 @@ import { Agent as HttpsAgent, get as httpsGet } from 'node:https';
 import { gitArgs, gitEnvironment } from './worktrees.js';
 import { execFile } from 'node:child_process';
 import { access, readFile, stat, statfs } from 'node:fs/promises';
-import { constants } from 'node:fs';
+import { constants, realpathSync } from 'node:fs';
 import { availableParallelism, freemem, platform, release, tmpdir } from 'node:os';
 import { dirname, isAbsolute, relative, sep } from 'node:path';
 import type { Cli, Graph, Permission } from '@knotu/core';
@@ -36,7 +36,12 @@ const within=(root:string,path:string)=>{
   const tail=relative(root,path);
   return !isAbsolute(tail)&&tail!=='..'&&!tail.startsWith('..'+sep);
 };
-export const isTemporaryWorkspace=(path:string)=>within(tmpdir(),path)||(process.platform!=='win32'&&within('/tmp',path));
+export function isTemporaryWorkspace(path:string){
+  if(within(tmpdir(),path))return true;
+  if(process.platform!=='win32')return within('/tmp',path);
+  // TEMP may use a short (8.3) path while the workspace has been canonicalized.
+  try{return within(realpathSync.native(tmpdir()),path);}catch{return false;}
+}
 
 export function checkPermission(cli:Cli,permission:Permission):Answer {
   if(permission==='workspace-write-no-shell'&&!CLI_CATALOG[cli].noShell)return na('仅 Claude Code 支持此权限档。');

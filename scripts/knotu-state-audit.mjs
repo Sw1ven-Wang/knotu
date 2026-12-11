@@ -9,7 +9,7 @@ import { parseArgs } from 'node:util';
 const {values}=parseArgs({options:{'state-dir':{type:'string'},'dry-run':{type:'boolean'}}});
 const state=resolve(values['state-dir']??(process.platform==='win32'?
   join(process.env.LOCALAPPDATA??join(homedir(),'AppData','Local'),'Knotu'):join(homedir(),'.local','state','knotu')));
-const temp=realpathSync(tmpdir());
+const temp=realpathSync.native(tmpdir());
 const reader=mkdtempSync(join(temp,'knotu-state-audit-'));
 const companions=['.token','.owner','.turns','.secrets','.work','-wal','-shm','-journal'];
 const candidates=[], emptyUnattributed=[];
