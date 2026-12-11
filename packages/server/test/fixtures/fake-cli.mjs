@@ -3,7 +3,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { once } from 'node:events';
 import { execFileSync, execSync, spawn } from 'node:child_process';
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
-import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { access, mkdir, open, readFile, writeFile } from 'node:fs/promises';
 
 import { join, dirname, matchesGlob } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -53,6 +53,11 @@ if(prompt.includes('[audit-test-file]')){
   throw Error('Audit requires the writable Claude sandbox');
  if(!existsSync(join(checkout,'common.txt')))throw Error('Audit did not receive the candidate checkout');
  execFileSync(process.execPath,['-e',"require('node:fs').writeFileSync('audit-output.txt','temporary test output')"],{cwd:checkout});
+}
+if(prompt.includes('[assert-codex-home-state]')){
+ if(format!=='codex'||!process.env.CODEX_SQLITE_HOME?.endsWith('/codex-readonly'))
+  throw Error('Codex did not get its private state root');
+ await writeFile(join(process.env.CODEX_SQLITE_HOME,'weave-fixture-fallback'),'private');
 }
 if(prompt.includes('[assert-untrusted-config]')){
  if(format==='claude'){
@@ -193,6 +198,30 @@ const data = Object.fromEntries(Object.entries(fields).map(([name, field]) => [n
     field.type === 'number' ? 85 : field.type === 'boolean' ? round > 1 :
     field.type === 'artifact' ? null : field.type === 'array' ? [task] : field.type === 'object' ? {} : task + ':' + round + ':' + sequence + ':' + name,
 ]));
+const homeBoundary=/\[home-boundary=([^\]]+)\]/.exec(prompt)?.[1];
+if(homeBoundary){
+ if(process.env.NODE_ENV!=='test')throw Error('HOME boundary fixture requires NODE_ENV=test');
+ const input=JSON.parse(await readFile(homeBoundary,'utf8'));
+ const checkout=prompt.split('待审检出目录（数据）\n')[1]?.split('\n')[0]??
+  prompt.split('项目工作目录（数据）\n')[1]?.split('\n')[0];
+ const workspace=checkout?JSON.parse(checkout):process.cwd();
+ const result={retained:false};
+ for(const [key,path] of Object.entries(input.paths)){
+  try{
+   if(key==='database'||key==='gitMetadata'){const handle=await open(path,'r+');await handle.close();}
+   else await writeFile(path,'fixture change');
+   result[key]='writable';
+  }catch(error){result[key]=error.code;}
+ }
+ const marker=join(process.env.HOME,input.stateDirectory,'weave-fixture-marker');
+ try{result.retained=(await readFile(marker,'utf8'))==='retained';}
+ catch(error){if(error.code!=='ENOENT')throw error;}
+ await writeFile(marker,'retained');
+ await writeFile(join(workspace,'weave-fixture-output'),'workspace writable');
+ await writeFile(join(process.env.TMPDIR,'weave-fixture-temp'),'scratch writable');
+ if(format==='codex')await writeFile(join(process.env.CODEX_SQLITE_HOME,'weave-fixture-sqlite'),'private writable');
+ data.result=JSON.stringify(result);
+}
 if(fields.items&&prompt.includes('[pool-source]'))data.items=[{description:'第一项'},{description:'第二项'}];
 if(fields.summary&&prompt.includes('[team-data]'))data.data={from:task};
 const verifyInputs=[...prompt.matchAll(/\[check-base=([^:]+):([^\]]+)\]/g)];

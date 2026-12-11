@@ -32,10 +32,11 @@ export interface CliAdapterSpec {
   reviewInCheckout?: boolean;
   restrictedProject?:'neutral'|'settings'|'read-only';
   writableHome: readonly string[];
+  homeConfigVariable?:string;
   channelWarning?: string;
   isolatedState?: {
     directory:string;
-    prepare: (root:string,temp:string)=>Promise<{mounts:string[]; env:NodeJS.ProcessEnv}>;
+    prepare: (root:string,temp:string,configRoot:string)=>Promise<{mounts:string[]; env:NodeJS.ProcessEnv}>;
   };
   schema?: { flag:string; helpArgs:readonly string[]; inline:boolean };
   invocation: (prompt:string,output:string,planning:boolean,sessionId:string|undefined,modelArgs:string[],

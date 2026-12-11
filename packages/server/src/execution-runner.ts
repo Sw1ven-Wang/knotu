@@ -2,6 +2,7 @@ import type { Cli, Data, Permission, WeaveEvent } from '@weave/core';
 import type { Tool } from './agent-tools.js';
 import type { DeepResult } from './environment-deep.js';
 import type { ProviderConfig } from './providers.js';
+import type { HomeIsolationStatus } from './member-isolation.js';
 import type { PromptSection } from './turn-prompt.js';
 
 // Persisted by the orchestrator and interpreted by the runner that owns the process.
@@ -11,6 +12,7 @@ export type TurnIsolation = {
   outerAvailable: boolean;
   nestedUnavailable: boolean;
   mountState: boolean;
+  homeStatus?:HomeIsolationStatus;
 };
 export type TurnToolAccess = {
   fallbackExample(name:string,args:unknown):{example:string; encoded:boolean};
@@ -45,6 +47,7 @@ export type TurnRequest = {
 export type RunnerTurn = TurnRequest & {
   checkout?: string;
   readOnlyRoots: string[];
+  externalConfigTargets?:readonly string[];
   isolation: TurnIsolation;
   tools?: TurnToolAccess;
   useMcp: boolean;

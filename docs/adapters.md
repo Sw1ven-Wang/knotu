@@ -61,3 +61,5 @@ M6.1 在 Linux 真实验证了 Antigravity 获准的提交命令，最终结果�
 ### 只读任务池回合
 
 池工人使用独立 fresh 只读会话。池项通过提示的数据区提供，交付用 `weave_pool_result({itemId, fields})`。无法处理时可用 `{itemId, refused: true, reason}`。MCP、命令兜底与最终 JSON 使用同样的参数及服务端验证。一次尝试只接收一个当前池项的有效提交，字段以工人声明为准，拒绝原因最多 1000 字。输出数据最多 4 KiB。
+
+M15 的 Linux 外层隔离以适配器的 `writableHome` 声明确定可写状态目录。登录文件保持只读。Codex 的私有 SQLite 和临时安装标识由 Weave 挂载。自定义 Codex 与 Claude 配置根在该模式下需改回默认目录。

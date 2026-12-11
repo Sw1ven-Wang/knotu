@@ -13,7 +13,7 @@ const locations = [
 ];
 const maxFiles=1024, largeFile=16*1024*1024, textLimit=1024*1024, snapshotTextLimit=4*textLimit;
 type Format='sha1'|'sha256';
-type Entry=[name:string,mode:boolean|'link',hash:string,info?:{size?:number;target?:string;kind?:'internal'|'external'|'broken'; external?:string;text?:string}];
+type Entry=[name:string,mode:boolean|'link',hash:string,info?:{size?:number;target?:string;kind?:'internal'|'external'|'broken'; external?:string;externalTarget?:string;text?:string}];
 type Scan={entries:Entry[];issue?:string;incomplete?:boolean;targets:string[]};
 const maxScanBytes=64*1024*1024, maxScanMs=2500, maxCacheEntries=1024, maxCacheText=8*textLimit;
 class ScanLimit extends Error {}
@@ -117,13 +117,13 @@ async function externalFingerprint(path:string,format:Format,budget:ReturnType<t
     const info=await lstat(resolved,{bigint:true});
     if(info.isFile()&&info.size<=textLimit){
       const {hash,text}=await fileDigest(resolved,info,format,budget,info.size<=remainingText);
-      return {external:'file:'+hash,text};
+      return {external:'file:'+hash,externalTarget:resolved,text};
     }
-    return {external:JSON.stringify([info.isDirectory()?'directory':info.isFile()?'large file':'special',signature(info)])};
+    return {external:JSON.stringify([info.isDirectory()?'directory':info.isFile()?'large file':'special',signature(info)]),externalTarget:resolved};
   }catch(error){
     const code=(error as NodeJS.ErrnoException).code;
     if(code!=='ENOENT'&&code!=='ENOTDIR')throw error;
-    return {external:'unavailable:'+code};
+    return {external:'unavailable:'+code,externalTarget:path};
   }
 }
 
@@ -262,10 +262,14 @@ export function configEntries(snapshot:string|null|undefined){
   const parsed=JSON.parse(value);
   return new Map<string,Entry>((Array.isArray(parsed)?parsed:parsed?.entries??[]).map((entry:Entry)=>[entry[0],entry]));
 }
+function externalTargets(entries:Iterable<Entry>){
+  return [...new Set(Array.from(entries).flatMap(([, , , info])=>info?.externalTarget?[info.externalTarget]:[]))];
+}
+
 export function configEntryIdentity(entry:Entry|null){
   if(!entry)return 'null';
   const [path,mode,hash,info]=entry;
-  return JSON.stringify([path,mode,hash,info?.kind,info?.external]);
+  return JSON.stringify([path,mode,hash,info?.kind,info?.external,...(info?.externalTarget?[info.externalTarget]:[])]);
 }
 
 export function configChanges(previous:string|null|undefined,current:string|null|undefined){
@@ -292,7 +296,7 @@ export async function projectConfigStatus(cwd:string,base:string|null|undefined,
       const current=sharedSnapshot??(cwd===workspace?await snapshotProjectConfig(workspace):
         encode(await sharedScan(await sharedConfigRoot(workspace),cwd,'sha256')));
       return {matches:sharedProjectConfigMatches(current,initial,allowIssue),paths:configChanges(initial,current).map(item=>item.path),
-        issue:configSnapshotIssue(current)};
+        issue:configSnapshotIssue(current),externalTargets:externalTargets(configEntries(current).values())};
     }
     if(!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(base))throw Error('Invalid config baseline');
     const root=await realpath((await git(cwd,['rev-parse','--show-toplevel'])).trim());
@@ -308,7 +312,7 @@ export async function projectConfigStatus(cwd:string,base:string|null|undefined,
     const before=new Map(expected.map(entry=>[String(entry[0]),JSON.stringify(entry)]));
     const after=new Map(scan.entries.map(entry=>[entry[0],JSON.stringify(entry.slice(0,3))]));
     const changed=[...new Set([...before.keys(),...after.keys()])].filter(name=>before.get(name)!==after.get(name)).sort();
-    return {matches:!scan.issue&&!changed.length,paths:changed,issue:scan.issue};
+    return {matches:!scan.issue&&!changed.length,paths:changed,issue:scan.issue,externalTargets:externalTargets(scan.entries)};
   }catch{return {matches:false,paths:[],issue:'无法检查执行目录的项目配置。'};}
 }
 

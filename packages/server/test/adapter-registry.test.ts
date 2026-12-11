@@ -54,3 +54,13 @@ test('a test-only adapter runs through the existing process and event pipeline',
     await rm(cwd,{recursive:true,force:true});
   }
 });
+
+test('declares writable HOME state without granting the adapter configuration roots',()=>{
+  expect(Object.fromEntries(CLI_IDS.map(id=>[id,adapters[id].writableHome]))).toEqual({
+    codex:['.codex/sessions','.codex/tmp','.codex/log','.codex/cache','.codex/thread-writer-locks'],
+    claude:['.claude/projects','.claude/sessions','.claude/session-env','.claude/cache','.claude/paste-cache','.claude/transcripts'],
+    antigravity:['.gemini/antigravity-cli/conversations','.gemini/antigravity-cli/cache','.gemini/antigravity-cli/log'],
+  });
+  expect(adapters.codex.homeConfigVariable).toBe('CODEX_HOME');
+  expect(adapters.claude.homeConfigVariable).toBe('CLAUDE_CONFIG_DIR');
+});

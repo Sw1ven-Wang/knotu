@@ -57,3 +57,16 @@ test('Claude passes large settings as a private temporary file and removes it af
     await expect(access(proof.path)).rejects.toMatchObject({code:'ENOENT'});
   }finally{vi.unstubAllEnvs();await rm(workspace,{recursive:true,force:true});}
 });
+
+test('labels the effective outer HOME policy without changing native permission fallback',async()=>{
+  const {homeIsolationStatus,homeIsolationMessage,probeBwrap}=await import('../src/member-isolation.js');
+  const nonLinux=probeBwrap({},'darwin');
+  expect(homeIsolationStatus('claude','read-only',true,nonLinux)).toBe('no-outer');
+  expect(homeIsolationMessage('no-outer')).toContain('CLI 自身沙箱');
+  const outerOnly={outer:'/fixture/bwrap',nested:false};
+  expect(homeIsolationStatus('claude','workspace-write',true,outerOnly)).toBe('no-nested');
+  expect(homeIsolationStatus('claude','workspace-write-no-shell',true,outerOnly)).toBe('isolated');
+  expect(homeIsolationStatus('claude','read-only',true,outerOnly)).toBe('read-only');
+  expect(homeIsolationStatus('codex','workspace-write',false,outerOnly)).toBe('disabled');
+  expect(homeIsolationStatus('codex','full',true,outerOnly)).toBe('full');
+});

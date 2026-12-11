@@ -53,6 +53,7 @@ export const claude: CliAdapterSpec = {
   environment:claudeEnvironment, sandbox:claudeSandbox, readDeny:true, privateProviderKey:true, reviewInCheckout:true,
   nestedWriteIssue:{static:'外层隔离不可用：Claude 工作区写入需要嵌套命名空间。',member:'Claude 可写成员需要支持嵌套挂载命名空间。'},
   extraHomeBins:['.antigravity/bin'],
+  homeConfigVariable:'CLAUDE_CONFIG_DIR',
   writableHome:['.claude/projects','.claude/sessions','.claude/session-env','.claude/cache','.claude/paste-cache','.claude/transcripts'],
   schema:{flag:'--json-schema',helpArgs:['--help'],inline:true},
   planningEnvelope:()=>true,

@@ -7,7 +7,7 @@ import type { AgentTools, Tool } from './agent-tools.js';
 import type { Artifacts } from './artifacts.js';
 import { deepTurn } from './environment-deep.js';
 import type { DeepTurn, ExecutionRunner, ProcessIdentity, RunnerTurn, TurnIsolation, TurnToolAccess } from './execution-runner.js';
-import { isolateRepository, isolateTurn, probeBwrap, staticIsolationWarning } from './member-isolation.js';
+import { homeIsolationStatus, homeMounts, isolateRepository, isolateTurn, probeBwrap, staticIsolationWarning } from './member-isolation.js';
 import { connectionOwner, ownsTurnConnection, stopRecordedProcess } from './process-tree.js';
 import { makeAdapter, resolveCommand } from './runner.js';
 import type { CliAdapter } from './runner.js';
@@ -58,6 +58,7 @@ export class LocalExecutionRunner implements ExecutionRunner {
     const nestedUnavailable=Boolean(outer&&nestedShell&&bubblewrap&&!bubblewrap.nested);
     const isolation={
       outerAvailable:Boolean(outer),nestedUnavailable,
+      homeStatus:homeIsolationStatus(cli,permission,Boolean(planning||member||staticIsolation()),bubblewrap||{nested:false}),
       mountState:Boolean(outer&&permission!=='full'&&(planning||member||staticIsolation())&&!nestedUnavailable),
     };
     if(outer)this.launchers.set(isolation,outer);
@@ -93,26 +94,34 @@ export class LocalExecutionRunner implements ExecutionRunner {
   }
 
   runTurn(cli:Cli,turn:RunnerTurn){
-    const {isolation,tools,useMcp,checkout,readOnlyRoots,...request}=turn;
+    const {isolation,tools,useMcp,checkout,readOnlyRoots,externalConfigTargets,...request}=turn;
     const {cwd,permission,turnDirectory,planning,trustedReview,projectConfigRestricted}=request;
     const {workspace,worktreeRoot,turnFiles,providerDirectory,protectedPaths}=this.options;
     const adapter=adapters[cli], state=dirname(worktreeRoot);
     const denyRead=adapter.readDeny?this.readDeny(checkout??cwd,turnDirectory):[];
     const restricted=projectConfigRestricted&&adapter.restrictedProject!=='settings';
     const launchCwd=planning||restricted||trustedReview&&!adapter.reviewInCheckout?undefined:cwd;
-    const homeCli=planning||trustedReview||permission==='read-only'?cli:undefined;
-    const stateDirectory=homeCli&&adapters[homeCli].isolatedState?.directory;
     const outer=this.launchers.get(isolation);
+    const boundedWrite=Boolean(outer&&isolation.mountState&&!planning&&permission!=='read-only'&&permission!=='full');
+    const homeCli=boundedWrite||planning||trustedReview||permission==='read-only'?cli:undefined;
+    const blocked=protectedPaths(), privateDirs=[turnFiles.root,providerDirectory];
+    const repositoryOnly=Boolean(outer&&!isolation.mountState&&!isolation.nestedUnavailable&&readOnlyRoots.length);
+    const repositoryRoots=checkout&&permission==='read-only'?[...readOnlyRoots,checkout]:readOnlyRoots;
+    const home=outer&&(isolation.mountState||repositoryOnly)?homeMounts(homeCli,
+      isolation.mountState?[state,...blocked,...privateDirs,...readOnlyRoots,...(boundedWrite?[checkout??workspace]:[])]:repositoryRoots,
+      boundedWrite):undefined;
     const launcher=outer&&isolation.mountState?isolateTurn(outer,{
-      state,workspace,cwd:launchCwd,checkout,ownTurn:turnDirectory,readOnlyRoots,homeCli,
-      readOnly:permission==='read-only',protectCheckoutMetadata:request.reviewTests,blocked:protectedPaths(),privateDirs:[turnFiles.root,providerDirectory],
-    }):outer&&!isolation.nestedUnavailable&&readOnlyRoots.length?isolateRepository(outer,launchCwd,
-      checkout&&permission==='read-only'?[...readOnlyRoots,checkout]:readOnlyRoots,homeCli):undefined;
+      state,workspace,cwd:launchCwd,checkout,ownTurn:turnDirectory,readOnlyRoots,home,boundedWrite,
+      externalTargets:externalConfigTargets,readOnly:permission==='read-only',
+      protectCheckoutMetadata:request.reviewTests||boundedWrite,blocked,privateDirs,
+    }):outer&&repositoryOnly?isolateRepository(outer,launchCwd,repositoryRoots,home?.mounts):undefined;
+    const stateDirectory=homeCli&&adapters[homeCli].isolatedState?.directory;
     const transport=tools&&this.transports.get(tools);
     return this.native.get(cli)!.startTurn({
       ...request,denyRead,launcher,
       denyWrite:isolation.nestedUnavailable?readOnlyRoots:undefined,
-      isolatedStateRoot:launcher&&stateDirectory?join(worktreeRoot,stateDirectory):undefined,
+      boundedWrite,homeConfigRoot:home?.configRoot,
+      isolatedStateRoot:launcher&&stateDirectory&&home?.configRoot?join(worktreeRoot,stateDirectory):undefined,
       mcp:useMcp&&transport?{command:process.execPath,args:[entry,'mcp','--credential-file',transport.path]}:undefined,
       env:transport&&!useMcp&&!transport.rule?{WEAVE_TURN_FILE:transport.path}:{},
       toolRule:transport?.rule,secrets:[transport?.token??'',...(request.secrets??[])],

@@ -1,3 +1,4 @@
+import { homeIsolationMessage } from '../member-isolation.js';
 import { poolTool } from './pool.js';
 import { consultationNotice } from '../consultation.js';
 import { adapters } from '../adapters/index.js';
@@ -128,14 +129,16 @@ export class TurnExecutor {
     let configWindowOpened=false;
     const gitProducer=Boolean(node&&row?.base_sha&&node.permission!=='read-only'&&gitDeliveryProducers(this.ctx.runGraph(row)).has(node.id));
     if(gitProducer&&!effectiveCheckout)throw new HttpError(422,'Git 交付链路中的可写节点必须使用独立 worktree。');
-    const readOnlyRoots=node&&(effectiveCheckout||node.permission==='read-only')?await this.ctx.worktrees.repositoryWriteRoots():[];
-    if(row?.base_sha&&(effectiveCheckout||node?.permission==='read-only')&&!readOnlyRoots.length)
-      throw Error('无法确认宿主 Git 仓库的只读挂载边界。');
-    if(node?.permission==='read-only'&&!readOnlyRoots.length)readOnlyRoots.push(this.ctx.workspace);
     const isolation=this.ctx.runner.probeIsolation(cli,{
       node:Boolean(node),planning:Boolean(body.planning),member:Boolean(member||node?.reviewTests),
       staticIsolation:()=>this.ctx.staticIsolation,permission:node?.reviewTests?'workspace-write':node?.permission,
     });
+    const protectRepository=Boolean(node&&(effectiveCheckout||node.permission==='read-only'));
+    const protectSharedMetadata=Boolean(row?.base_sha&&isolation.homeStatus==='isolated');
+    const readOnlyRoots=protectRepository||protectSharedMetadata?await this.ctx.worktrees.repositoryWriteRoots(protectRepository):[];
+    if(row?.base_sha&&(protectRepository||protectSharedMetadata)&&!readOnlyRoots.length)
+      throw Error('无法确认宿主 Git 仓库的只读挂载边界。');
+    if(node?.permission==='read-only'&&!readOnlyRoots.length)readOnlyRoots.push(this.ctx.workspace);
     if(node?.reviewTests&&!isolation.mountState)throw new HttpError(422,'可运行测试的审核需要可用的外层工作区隔离。');
     if(member&&!isolation.mountState&&(writableMember||this.ctx.supervisors.requiresIsolation(dispatch?.team_id)))throw Error(memberIsolationIssue);
     const fallbackCheck=node&&!member&&(!isolation.outerAvailable||isolation.nestedUnavailable)&&(gitProducer||overrideCwd)&&node.permission!=='read-only';
@@ -281,10 +284,12 @@ export class TurnExecutor {
         throw Error('原会话无法在当前工作区权限下恢复。请检查工作区后显式重试。');
       if(dispatch&&durableEffects&&!resumedSession&&session?.cli_session_id)
         throw Error('原会话无法在当前工作区权限下恢复。'+manualReplayNotice);
+      if(dispatch&&isolation.homeStatus&&isolation.homeStatus!=='read-only')
+        this.ctx.store.log(dispatch.run_id,[{title:'HOME 隔离',nodeId:dispatch.node_key,output:homeIsolationMessage(isolation.homeStatus)}]);
       if(watchConfig){openConfigWrite(this.ctx.store,dispatch!.id,observed??null);configWindowOpened=true;}
       const turn = this.ctx.runner.runTurn(cli,{ prompt:promptText(sections),promptSections:sections,
         onPrompt:dispatch?(parts,isolated)=>this.ctx.eventLog.prompt(dispatch.id,parts,isolated):undefined, tools:credential, useMcp, permission:node?.reviewTests?'workspace-write':node?.permission,
-        isolation,checkout:effectiveCheckout,readOnlyRoots,outputSchema,reviewTests:node?.reviewTests,projectConfigRestricted,trustedReview:Boolean(reviewing||effectiveCheckout&&node?.permission==='read-only'),
+        isolation,checkout:effectiveCheckout,readOnlyRoots,externalConfigTargets:configured?.externalTargets,outputSchema,reviewTests:node?.reviewTests,projectConfigRestricted,trustedReview:Boolean(reviewing||effectiveCheckout&&node?.permission==='read-only'),
         timeoutMs:node?.timeoutSeconds===undefined?undefined:node.timeoutSeconds*1000,
         idleTimeoutMs:node?.idleTimeoutSeconds===undefined?undefined:node.idleTimeoutSeconds*1000,
         cwd, secrets:[...this.ctx.managementSecrets(),...this.ctx.providers.allSecrets()], signal:turnSignal, turnDirectory:directory, planning: body.planning, model: node?.model, profile,

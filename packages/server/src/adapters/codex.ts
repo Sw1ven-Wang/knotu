@@ -1,18 +1,16 @@
 import type { Json } from '@weave/core';
 import { randomUUID } from 'node:crypto';
-import { homedir } from 'node:os';
 import { lstat, mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { packet, raw, text, message, usage, resultLimit } from './protocol.js';
 import { loginOk, loginFail } from './login.js';
 import type { CliAdapterSpec } from './types.js';
 
-async function prepareReadOnlyState(sqliteRoot:string,temp:string){
+async function prepareReadOnlyState(sqliteRoot:string,temp:string,root:string){
   await mkdir(sqliteRoot,{recursive:true,mode:0o700});
   if(await realpath(sqliteRoot)!==sqliteRoot)throw Error('Codex 私有运行状态目录不可重定向。');
-  const root=resolve(process.env.CODEX_HOME??join(homedir(),'.codex'));
-  await mkdir(root,{recursive:true,mode:0o700});
-  const installation=join(await realpath(root),'installation_id');
+  if(await realpath(root)!==root)throw Error('Codex 配置目录不可重定向。');
+  const installation=join(root,'installation_id');
   const scopedId=join(sqliteRoot,'installation-id');
   const prepare=async(path:string)=>{
     try{await writeFile(path,randomUUID(),{flag:'wx',mode:0o600});}
@@ -35,6 +33,7 @@ export const codex: CliAdapterSpec = {
   resumeCommand:'codex resume ', mcp:true, streamJson:true, providerKind:'openai',
   providerSummary:'支持 OpenAI Responses 兼容配置。',
   extraHomeBins:['.antigravity/bin'],
+  homeConfigVariable:'CODEX_HOME',
   writableHome:['.codex/sessions','.codex/tmp','.codex/log','.codex/cache','.codex/thread-writer-locks'],
   schema:{flag:'--output-schema',helpArgs:['exec','--help'],inline:false},
   isolatedState:{directory:'codex-readonly',prepare:prepareReadOnlyState},

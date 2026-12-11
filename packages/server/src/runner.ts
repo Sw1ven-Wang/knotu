@@ -6,7 +6,7 @@ import { json, object, resultLimit } from './adapters/protocol.js';
 import { spawn, execFile } from 'node:child_process';
 import { accessSync, constants, statSync } from 'node:fs';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
-import { delimiter, isAbsolute, join, resolve } from 'node:path';
+import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { identifyProcess, stopRecordedProcess } from './process-tree.js';
@@ -39,6 +39,8 @@ export type TurnOptions = TurnRequest & {
   toolRule?:string;
   launcher?:string[];
   isolatedStateRoot?:string;
+  boundedWrite?:boolean;
+  homeConfigRoot?:string;
 };
 export interface CliAdapter<Id extends string = Cli> {
   id: Id;
@@ -191,10 +193,18 @@ export function makeAdapter<Id extends string = Cli>(id:Id, workspace:string, ti
         const secret = options.profile?.secret;
         const provider = (secretPath?:string)=>providerLaunch(spec, options.profile, options.model, secretPath);
         const {launch,mcpArgs}=spec.prepareLaunch?await spec.prepareLaunch(options,temp,planning,provider):{launch:provider(),mcpArgs:[]};
-        const state=options.isolatedStateRoot&&options.launcher?
-          await spec.isolatedState?.prepare(options.isolatedStateRoot,temp):undefined;
-        const launcher=state?.mounts.length?[...options.launcher!.slice(0,-1),...state.mounts,'--']:options.launcher??[];
-        const environment=cliEnvironment(spec.environment?.(process.env)??process.env,{...options.env,...launch.env,...state?.env});
+        const state=options.isolatedStateRoot&&options.launcher&&options.homeConfigRoot?
+          await spec.isolatedState?.prepare(options.isolatedStateRoot,temp,options.homeConfigRoot):undefined;
+        const writable: string[]=[];
+        if(options.boundedWrite){
+          writable.push('--bind',temp,temp);
+          const fixture=process.env.NODE_ENV==='test'&&process.env.FAKE_CLI_SESSION_ROOT;
+          if(fixture&&isAbsolute(fixture)&&dirname(fixture)===tmpdir()&&basename(fixture).startsWith('weave-fake-cli-'))
+            writable.push('--bind',fixture,fixture);
+        }
+        const launcher=options.launcher?[...options.launcher.slice(0,-1),...writable,...(state?.mounts??[]),'--']:[];
+        const environment=cliEnvironment(spec.environment?.(process.env)??process.env,{...options.env,...launch.env,...state?.env,
+          ...(options.boundedWrite?{TMPDIR:temp}:{})});
         const secrets = Object.entries(environment).flatMap(([key, value]) =>
           value && /(?:API_KEY|AUTH_TOKEN|OAUTH_TOKEN)$/i.test(key) ? [value] : []);
         if (secret) secrets.push(secret);
@@ -393,7 +403,10 @@ export function makeAdapter<Id extends string = Cli>(id:Id, workspace:string, ti
             if(failure instanceof TurnFailure)throw failure;
             const detail=redact(last&&!reason.includes(last)?reason+' '+last:reason);
             if(native&&rejectedSchema(detail))throw new SchemaRejected(detail);
-            throw new TurnFailure(detail);
+            const failed=new TurnFailure(detail);
+            if(options.boundedWrite&&(failed.kind==='authentication'||/credential|auth|login|token/i.test(detail)&&/read.only|EROFS|EACCES/i.test(detail)))
+              throw new TurnFailure(detail+' HOME 中的认证材料只读。请在 Weave 回合外重新登录。',failed.kind);
+            throw failed;
           }
           try {
             const result = planning ? await readAnswer(spec, planningResult||lastStdoutLine, output, answer=>{

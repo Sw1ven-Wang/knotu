@@ -1,3 +1,4 @@
+import { homeIsolationStatus, homeIsolationMessage } from './member-isolation.js';
 import { Environment } from './environment.js';
 import { Remedies } from './remedies.js';
 import { collectHistory,previewStoredRuns,saveStoragePolicy,storagePolicy,storageUsage } from './git-history.js';
@@ -183,7 +184,12 @@ export async function startServer(options: ServerOptions) {
     const artifactContent=resource==='runs'&&id&&action==='artifacts'&&child&&extra==='content'&&pathname.split('/').length===7;
     const interactionDiff=resource==='runs'&&id&&action==='interactions'&&child&&extra==='diff'&&pathname.split('/').length===7;
     if (extra !== undefined&&!artifactContent&&!interactionDiff) throw new HttpError(404, 'API 不存在。');
-    if (resource === 'status' && !id && method === 'GET') return send(response, 200, { workspace, gitWorkspace:Boolean(await engine.worktrees.baseline()), tools: await engine.detected(), enabledClis:engine.clis.enabled, plannerVersion: 1, maxCli, turnPeerVerified:process.platform==='linux', capabilities: engine.capabilities() });
+    if (resource === 'status' && !id && method === 'GET') return send(response, 200, { workspace, gitWorkspace:Boolean(await engine.worktrees.baseline()), tools: await engine.detected(), enabledClis:engine.clis.enabled, plannerVersion: 1, maxCli, turnPeerVerified:process.platform==='linux', capabilities: engine.capabilities(),
+      homeIsolation:Object.fromEntries(engine.clis.enabled.map(cli=>[cli,Object.fromEntries(
+        (['read-only','workspace-write','workspace-write-no-shell','full'] as const).map(permission=>{
+          const status=homeIsolationStatus(cli,permission,engine.staticIsolation);
+          return [permission,{status,summary:homeIsolationMessage(status)}];
+        }))])) });
     const query=new URL(request.url??'/', 'http://127.0.0.1').searchParams;
     if(artifactContent){
       if(method!=='GET')throw new HttpError(404,'API 不存在。');

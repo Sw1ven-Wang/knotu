@@ -14,6 +14,7 @@ import { hasClaudeSandbox } from './platform-skips.js';
 export let app: Awaited<ReturnType<typeof startServer>>;
 export let directory: string;
 export let fixtureRoot: string;
+export let fixtureHome: string;
 export let socket: WebSocket | undefined;
 export let messages: Record<string, any>[];
 
@@ -22,6 +23,12 @@ beforeEach(async () => {
   directory = await mkdtemp(join(tmpdir(), 'weave-test-'));
   fixtureRoot=await mkdtemp(join(tmpdir(),'weave-fake-cli-'));
   vi.stubEnv('FAKE_CLI_SESSION_ROOT',fixtureRoot);
+  if(process.platform==='linux'){
+    fixtureHome=await mkdtemp(join(tmpdir(),'weave-test-home-'));
+    vi.stubEnv('HOME',fixtureHome);
+    vi.stubEnv('CODEX_HOME',undefined);
+    vi.stubEnv('CLAUDE_CONFIG_DIR',undefined);
+  }
   const fake = fileURLToPath(new URL('./fixtures/fake-cli.mjs', import.meta.url));
   if(process.platform==='linux'){
     vi.stubEnv('PATH', directory+':'+process.env.PATH);
@@ -40,6 +47,7 @@ afterEach(async () => {
   const remove={recursive:true,force:true,maxRetries:5,retryDelay:100} as const;
   if(worktreeRoot)await rm(worktreeRoot,remove);
   await rm(fixtureRoot,remove);
+  if(fixtureHome)await rm(fixtureHome,remove);
   vi.unstubAllEnvs();
   await rm(directory,remove);
 });

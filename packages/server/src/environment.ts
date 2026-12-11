@@ -1,6 +1,6 @@
 import { preflightAgent } from './consultation.js';
 import { adapters } from './adapters/index.js';
-import { staticIsolationWarning, probeBwrap } from './member-isolation.js';
+import { homeIsolationMessage, staticIsolationWarning, probeBwrap } from './member-isolation.js';
 import { invalidateSchemaSupport } from './runner.js';
 import { Agent as HttpAgent, get as httpGet } from 'node:http';
 import { Agent as HttpsAgent, get as httpsGet } from 'node:https';
@@ -153,7 +153,7 @@ export class Environment {
       {id:'host.platform',label:'平台',run:()=>ok(platform()+' '+process.arch+' · '+release())},
       {id:'host.outer-isolation',label:'外层隔离',run:()=>{
         const warning=staticIsolationWarning(undefined,undefined,this.staticIsolation());
-        return warning?warn(warning):ok(probeBwrap().nested?'Bubblewrap 外层和嵌套命名空间可用。':'Bubblewrap 外层命名空间可用，嵌套不可用。');
+        return warning?warn(warning):ok((probeBwrap().nested?'Bubblewrap 外层和嵌套命名空间可用。':'Bubblewrap 外层命名空间可用，嵌套不可用。')+' '+homeIsolationMessage('isolated'));
       }},
       {id:'host.workspace',label:'项目目录',run:async()=>{try{return (await stat(this.workspace)).isDirectory()?ok(redact(this.workspace)):fail('项目路径不是目录。');}catch{return fail('项目目录无法访问。',{text:'确认目录存在，再以正确路径启动 Weave。'});}}},
       {id:'host.tmp',label:'隔离路径',run:()=>isTemporaryWorkspace(this.workspace)?warn('项目位于临时目录，隔离项目的 Git 元数据可能在沙箱可写范围内。',{text:'将项目移到非临时目录后再使用隔离。'}):ok('项目位于非临时目录。')},

@@ -148,11 +148,14 @@ export class Worktrees {
   private async repoRoot() {
     return (await git(this.workspace,['rev-parse','--show-toplevel'])).trim();
   }
-  async repositoryWriteRoots(){
+  async repositoryWriteRoots(includeProject=true){
     try{
       const root=await this.repoRoot();
-      const common=(await git(this.workspace,['rev-parse','--path-format=absolute','--git-common-dir'])).trim();
-      return [...new Set([root,common].map(path=>realpathSync(path)))];
+      const [common,administration]=(await git(this.workspace,
+        ['rev-parse','--path-format=absolute','--git-common-dir','--absolute-git-dir'])).trimEnd().split(/\r?\n/);
+      const marker=join(root,'.git');
+      const paths=includeProject?[root,common,administration]:[common,administration,...(existsSync(marker)?[marker]:[])];
+      return [...new Set(paths.map(path=>realpathSync(path)))];
     }catch{return [];}
   }
   async cwd(path:string, create=false) {
