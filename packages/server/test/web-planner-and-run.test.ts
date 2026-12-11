@@ -29,6 +29,7 @@ test('restatement invalidates write authorization when scope or role CLI changes
     roles:[{id:'writer',name:'实现',cli:'codex',permission:'workspace-write',responsibility:'改代码'}]
   },true,1))`);
   const card=web.select('.restateCard'),submit=button(card,'确认需求，生成草稿');
+  expect(card.querySelector('details')?.open).toBe(true);
   const grant=web.select<HTMLInputElement>('.planGrant input');
   expect(submit.disabled).toBe(true);
   grant.click();
@@ -43,6 +44,41 @@ test('restatement invalidates write authorization when scope or role CLI changes
   web.input('[data-plan-scope]','read-only');
   expect(web.select('.planGrant').hidden).toBe(true);
   expect(submit.disabled).toBe(false);
+});
+
+test('shows server-provided completion choices and replays the same intent when selections match',async()=>{
+  const restatement={goal:'修正单元测试',deliverable:'改动',acceptance:'测试通过',scope:'current-branch',
+    assumptions:[],bounds:{limit:12},
+    roles:[{id:'writer',name:'实现',cli:'codex',permission:'workspace-write',responsibility:'改代码'}]};
+  const session={id:'plan',stage:'awaiting_intent',revision:2,restatement,
+    turns:[{id:'restate',status:'done',input:{text:''},output:{stage:'restate',restatement}}]};
+  let calls=0;
+  const web=await loadWeb({handle:request=>{
+    if(!request.path.endsWith('/confirm-intent'))return;
+    if(++calls===2)return {...session,revision:3,stage:'drafting'};
+    return Response.json({error:'请确认写入',code:'incomplete-intent',scope:{current:'current-branch',options:['read-only','current-branch']},
+      missing:[{roleId:'writer',options:{nodeType:['agent'],cli:[
+        {id:'codex',permissions:['read-only','workspace-write']},{id:'claude',permissions:['read-only','workspace-write-no-shell']} ]},
+      recommended:{nodeType:'agent',cli:'codex',permission:'workspace-write'}}]},{status:422});
+  }});
+  web.evaluate('updatePlanningSession('+JSON.stringify(session)+')');
+  web.select<HTMLInputElement>('.restateCard .planGrant input').click();
+  button(web.select('.restateCard'),'确认需求，生成草稿').click();
+  await vi.waitFor(()=>expect(web.select('.intentCompletionCard details').hasAttribute('open')).toBe(true));
+  expect(web.select<HTMLSelectElement>('[data-role-type]').value).toBe('agent');
+  expect(web.select<HTMLSelectElement>('[data-role-cli]').value).toBe('codex');
+  web.input('.intentCompletionCard [data-role-cli]','claude');
+  expect([...web.select<HTMLSelectElement>('[data-role-permission]').options].map(option=>option.value))
+    .toEqual(['read-only','workspace-write-no-shell']);
+  web.input('.intentCompletionCard [data-role-cli]','codex');
+  web.input('.intentCompletionCard [data-role-permission]','workspace-write');
+  web.select<HTMLInputElement>('.intentCompletionCard .planGrant input').click();
+  button(web.select('.intentCompletionCard'),'确认补全并生成草稿').click();
+  await vi.waitFor(()=>expect(calls).toBe(2));
+  const payloads=web.requests.filter(request=>request.path.endsWith('/confirm-intent')).map(request=>
+    request.body as {overrides:unknown;approval:unknown});
+  expect(payloads[0].overrides).toEqual(payloads[1].overrides);
+  expect(payloads[0].approval).toEqual(payloads[1].approval);
 });
 
 test('outline opens a canvas highlighting additions, changes and removals',async()=>{

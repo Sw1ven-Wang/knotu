@@ -1,6 +1,7 @@
 let panelView=sessionStorage.getItem('knotu.panel.'+graph.uid)||'chat';
 let planningSession=null,canvasDraft=null,plannerDriverChoice='auto',plannerText=cliStarters[graph.starterId]?.request||'';
 let plannerBusy=false,plannerError='',planningSync=0,planningDeferred=false,olderTurns=[];
+let intentCompletion=null;
 let runProgress=new Map(),runProgressTimer;
 const planPath=()=> 'workflows/'+graph.uid+'/planning';
 const planRevision=(session=planningSession)=>({sessionId:session.id,expectedRevision:session.revision});
@@ -24,6 +25,7 @@ function updatePlanningSession(session,{fromSave=false}={}){
  const last=planningSession;
  if(last?.id===session?.id&&last?.revision>session?.revision)return;
  planningSession=session;
+ if(last?.id!==session?.id||last?.revision!==session?.revision)intentCompletion=null;
  if(last?.id!==session?.id){olderTurns=[];if(session?.driverCli)plannerDriverChoice=session.driverCli}
  if(fromSave){paintPlanningBanner();paintPlannerMessages();return}
  if(running||drag||(dlg.open&&dlg.querySelector('form'))){planningDeferred=true;paintPlannerMessages();return}
@@ -121,8 +123,22 @@ function planningAction(action,payload={},method='POST'){
   if(!planningSession)return;
   if(action!=='active-turn')await flushWorkflow();
   const session=planningSession;
-  const result=await cliApi(planPath()+'/'+action,method,{...planRevision(session),...(method==='POST'?{requestKey:key()}:{}),...payload});
-  updatePlanningSession(result.session||result);
+  try{
+   const result=await cliApi(planPath()+'/'+action,method,{...planRevision(session),...(method==='POST'?{requestKey:key()}:{}),...payload});
+   intentCompletion=null;
+   updatePlanningSession(result.session||result);
+  }catch(error){
+   if(action!=='confirm-intent'||error.status!==422||error.data?.code!=='incomplete-intent'||
+    planningSession.id!==session.id||planningSession.revision!==session.revision)throw error;
+   const {missing,scope}=error.data;
+   const roles=new Map(missing.map(role=>[role.roleId,role]));
+   const values={...session.restatement,...payload.overrides,scope:scope.current,approved:false,open:true};
+   values.roles=values.roles.map(role=>{
+    const {cli,permission}=roles.get(role.id).recommended;
+    return {...role,cli,permission};
+   });
+   intentCompletion={roles,scope,values,error:error.message};
+  }
  });
 }
 function extractTeamTemplate(run){
@@ -326,7 +342,7 @@ function paintPlannerMessages(){
   else if(output?.stage==='clarify')card=clarifyCard(turn,idle&&turn===last&&planningSession.stage==='collecting');
   else if(output?.stage==='restate'){
    const current=turn===currentRestate&&planningSession.stage==='awaiting_intent';
-   card=restateCard(current?planningSession.restatement:output.restatement,idle&&current,planningSession.revision);
+   card=restateCard(current?planningSession.restatement:output.restatement,idle&&current&&!intentCompletion,planningSession.revision);
   }else if(output?.stage==='plan')card=outlineCard(turn,idle&&turn===currentOutline&&planningSession.stage==='awaiting_structure');
   if(card){card.dataset.revision=planningSession.revision;list.append(card)}
   if(!output&&turn===last&&!['queued','running','done'].includes(turn.status)){
@@ -339,6 +355,8 @@ function paintPlannerMessages(){
    list.append(state);
   }
  }
+ if(idle&&intentCompletion&&planningSession?.stage==='awaiting_intent')
+  list.append(restateCard(planningSession.restatement,true,planningSession.revision,intentCompletion));
  if(idle&&last?.status==='conflict'&&planningSession.stage==='drafting')list.append(planButton('基于正式版本重试',()=>planningAction('turns',{})));
  if(planningSession?.stage==='confirmed')list.append(planCard('结构已确认','circle-check','<p>已保存正式工作流。</p>','confirmedPlan'));
  if(plannerBusy||planningSession?.activeTurnId){

@@ -25,6 +25,7 @@ import { asObject, fields, graphFrom } from './graph.js';
 import { cliIds } from './runner.js';
 import { RunStream } from './run-stream.js';
 import { cliDirectory } from './cli-directory.js';
+import { PlanningInputError } from './planning-protocol.js';
 import { loadWebAssets, webManifestPath } from './web-assets.js';
 import { databasePath, HttpError, lockWorkspace, prepareDatabase, removeLegacyWorkspaceToken, Store } from './store.js';
 
@@ -556,7 +557,8 @@ export async function startServer(options: ServerOptions) {
       response.end(request.method === 'HEAD' ? undefined : asset.contents);
     } catch (error) {
       if (response.headersSent) { response.destroy(); return; }
-      if (error instanceof HttpError) send(response, error.status, { error: error.message });
+      if (error instanceof HttpError) send(response, error.status, { error: error.message,
+        ...(error instanceof PlanningInputError?error.completion:{}) });
       else send(response, 500, { error: 'Knotu 无法完成此请求。' });
     }
   });

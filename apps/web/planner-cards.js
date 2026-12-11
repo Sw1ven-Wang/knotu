@@ -38,17 +38,25 @@ function clarifyCard(turn,interactive){
  planActions(card,send,planButton('按推荐默认直接给出方案',()=>sendPlannerMessage('',true)));
  update();return card;
 }
-function restateCard(restatement,interactive,revision){
+function restateCard(restatement,interactive,revision,completion){
  const source=restatement;
- if(interactive&&intentForm?.revision!==revision)intentForm={revision,scope:source.scope,roles:structuredClone(source.roles),approved:false,open:false,execution:'fixed'};
- const values=interactive?intentForm:{scope:source.scope,roles:source.roles,open:false};
- const clis=Object.fromEntries(readyTemplateClis().map(id=>[id,cliTools[id].title]));
- const scopes=Object.fromEntries(Object.entries(planScopes).filter(([id])=>cliHost?.gitWorkspace||!['worktree','result-branch'].includes(id)));
- const policy=(role)=>Object.fromEntries(Object.entries(planPermissions).filter(([id])=>
-  id==='read-only'||values.scope!=='read-only'&&cliDescriptor(role.cli)?.permissions.some(option=>option.id===id&&option.available)));
+ if(interactive&&(intentForm?.revision!==revision||intentForm.sessionId!==planningSession?.id))
+  intentForm={revision,sessionId:planningSession?.id,scope:source.scope,roles:structuredClone(source.roles),
+   approved:false,open:source.roles.some(role=>role.permission!=='read-only')||source.scope!=='read-only',execution:'fixed'};
+ const values=completion?.values||(interactive?intentForm:{scope:source.scope,roles:source.roles,open:false});
+ const choices=role=>completion?.roles.get(role.id);
+ const clis=role=>Object.fromEntries((choices(role)?.options.cli.map(option=>option.id)??readyTemplateClis())
+  .map(id=>[id,cliTools[id]?.title??id]));
+ const scopes=Object.fromEntries(Object.entries(planScopes).filter(([id])=>completion?
+  completion.scope.options.includes(id):cliHost?.gitWorkspace||!['worktree','result-branch'].includes(id)));
+ const policy=role=>Object.fromEntries(Object.entries(planPermissions).filter(([id])=>{
+  const offered=choices(role)?.options.cli.find(option=>option.id===role.cli)?.permissions;
+  return id==='read-only'||values.scope!=='read-only'&&(completion?offered?.includes(id):
+   cliDescriptor(role.cli)?.permissions.some(option=>option.id===id&&option.available));
+ }));
  const short=source.summary&&source.changes?.length;
- const card=planCard('确认需求','clipboard-list',
-  (short?'<p class="planGoal">'+esc(source.summary)+'</p><ul>'+source.changes.map(item=>'<li>'+esc(item)+'</li>').join('')+'</ul>':
+ const card=planCard(completion?'补全信息':'确认需求','clipboard-list',
+  (completion?'<p role="status">'+esc(completion.error)+'</p>':short?'<p class="planGoal">'+esc(source.summary)+'</p><ul>'+source.changes.map(item=>'<li>'+esc(item)+'</li>').join('')+'</ul>':
   '<p class="planGoal">'+esc(source.goal)+'</p><dl><dt>交付物</dt><dd>'+esc(source.deliverable)+'</dd><dt>验收</dt><dd>'+esc(source.acceptance)+'</dd></dl>')+
   '<label class="planScope">读写与发布范围'+(interactive?'<select data-plan-scope>'+planOptions(scopes,values.scope)+'</select>':'<strong>'+esc(planScopes[values.scope])+'</strong>')+'</label>'+
   (source.teamSuggestion?'<div class="planAssumptions"><b>建议：动态团队</b><p>'+esc(source.teamSuggestion.reason)+'</p>'+
@@ -56,14 +64,16 @@ function restateCard(restatement,interactive,revision){
   (source.assumptions.length?'<div class="planAssumptions"><b>待确认的假设</b><ul>'+source.assumptions.map(p=>'<li>'+esc(p)+'</li>').join('')+'</ul></div>':'')+
   '<details '+(values.open?'open':'')+'><summary>分工与执行上限 <span>'+source.roles.length+' 个角色</span></summary>'+
   values.roles.map((role,i)=>'<div class="planRole"><b>'+esc(role.name)+'</b><p>'+esc(role.responsibility)+'</p>'+
-   (interactive?'<div class="planRoleSettings"><label>CLI<select data-role-cli="'+i+'">'+planOptions(clis,role.cli)+'</select></label>'+
+   (interactive?'<div class="planRoleSettings">'+(completion?'<label>节点类型<select data-role-type="'+i+'">'+
+    planOptions(Object.fromEntries(choices(role).options.nodeType.map(id=>[id,'Agent 节点'])), 'agent')+'</select></label>':'')+
+   '<label>CLI<select data-role-cli="'+i+'">'+planOptions(clis(role),role.cli)+'</select></label>'+
    '<label>权限<select data-role-permission="'+i+'">'+planOptions(policy(role),role.permission)+'</select></label></div>':
    '<small>'+esc(cliTools[role.cli]?.title)+' · '+esc(planPermissions[role.permission])+'</small>')+'</div>').join('')+
   '<small>最多 '+source.bounds.limit+' 个工作流步骤'+(source.bounds.maxReworks?' · 返工最多 '+source.bounds.maxReworks+' 轮':'')+'</small></details>'+
   '<div class="planGrant" '+(!interactive||values.scope==='read-only'?'hidden':'')+'><label><input type="checkbox" '+(values.approved?'checked':'')+'> <span></span></label></div>',
-  'restateCard');
+  completion?'intentCompletionCard':'restateCard');
  if(!interactive)return card;
- const grant=card.querySelector('.planGrant'),submit=planButton('确认需求，生成草稿',()=>{
+ const grant=card.querySelector('.planGrant'),submit=planButton(completion?'确认补全并生成草稿':'确认需求，生成草稿',()=>{
   const roles=values.roles.filter(role=>role.permission!=='read-only').map(({id,cli,permission})=>({id,cli,permission}));
   const teamWriter=values.execution==='dynamic'&&values.scope==='result-branch'?'supervisor':undefined;
   planningAction('confirm-intent',{overrides:{scope:values.scope,roles:values.roles,execution:values.execution},
@@ -76,7 +86,7 @@ function restateCard(restatement,interactive,revision){
   grant.querySelector('span').textContent=validScope?'我授权'+planScopes[values.scope]+
     (dynamic&&!grant.hidden?' · 允许主管招募可写成员':writing.length?' · '+writing.map(role=>role.name).join('、'):''):
     '可写动态团队请选择“发布结果分支”。';
-  submit.disabled=!validScope||(!grant.hidden&&!values.approved)||values.roles.some(role=>!clis[role.cli]);
+  submit.disabled=!validScope||(!grant.hidden&&!values.approved)||values.roles.some(role=>!clis(role)[role.cli]);
  };
  const resetGrant=()=>{values.approved=false;grant.querySelector('input').checked=false;update()};
  const updatePermissions=(i)=>{
@@ -95,7 +105,8 @@ function restateCard(restatement,interactive,revision){
   values.roles[Number(select.dataset.rolePermission)].permission=select.value;resetGrant();
  };
  grant.querySelector('input').onchange=e=>{values.approved=e.target.checked;update()};
- planActions(card,submit);update();return card;
+ planActions(card,submit,...(completion?[planButton('取消补全',()=>{intentCompletion=null;paintPlannerMessages()})]:[]));
+ update();return card;
 }
 function outlineCard(turn,interactive){
  const { notes,walkthrough,merged }=turn.output;

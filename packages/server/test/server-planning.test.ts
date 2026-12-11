@@ -170,7 +170,12 @@ test('requires a separate explicit grant for write permissions', async () => {
   const { url, session } = await begin();
   const stated = await say(url,session,'write-intent','修改文件');
   expect(stated.restatement?.scope).toBe('current-branch');
-  await api(url+'/confirm-intent','POST',{...revision(stated),requestKey:'no-approval'},422);
+  const error=await api(url+'/confirm-intent','POST',{...revision(stated),requestKey:'no-approval'},422);
+  expect(error).toMatchObject({code:'incomplete-intent',scope:{current:'current-branch'},
+    missing:[{roleId:'worker',fields:['nodeType','cli','permission'],options:{nodeType:['agent']},
+      recommended:{nodeType:'agent',cli:'codex',permission:'workspace-write'}}]});
+  expect(error.missing[0].options.cli).toContainEqual({id:'codex',permissions:['read-only','workspace-write']});
+  expect((await api(url)).revision).toBe(stated.revision);
   await accept(url,stated,'authorized-write',{
     approval:{scope:'current-branch',roles:[{id:'worker',cli:'codex',permission:'workspace-write'}]},
   });

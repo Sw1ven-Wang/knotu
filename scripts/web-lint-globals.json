@@ -171,6 +171,7 @@
   "inspectCliHost": "readonly",
   "installConditionSearch": "readonly",
   "installMappingSearch": "readonly",
+  "intentCompletion": "writable",
   "intentForm": "writable",
   "isOpenPlan": "readonly",
   "isTaskNode": "readonly",

@@ -18,6 +18,33 @@ export type PlanningOutput =
   | { stage: 'plan'; change: Data; notes?: string; walkthrough?: string };
 export type OutputStage = PlanningOutput['stage'];
 export type Intent = { restatement: Restatement; authorization: PlanAuthorization };
+const scopes=['read-only','worktree','result-branch','current-branch'] as const;
+const permissions=['read-only','workspace-write','workspace-write-no-shell'] as const;
+
+export class PlanningInputError extends HttpError {
+  constructor(message:string, readonly completion:{code:string;[key:string]:unknown}) {
+    super(422,message);
+  }
+}
+
+function incompleteIntent(message:string, values:Restatement, env:CompilePlanEnv) {
+  const dynamic=values.execution==='dynamic';
+  const scopeOptions=scopes.filter(scope=>(env.gitWorkspace||scope!=='worktree'&&scope!=='result-branch')&&
+    (!dynamic||scope==='read-only'||scope==='result-branch'));
+  const scope=scopeOptions.includes(values.scope)?values.scope:scopeOptions[0];
+  const cli=env.enabledClis.map(id=>({id,permissions:permissions.filter(permission=>{
+    try { assertPlanRole({id:'role',cli:id,permission},env);return true; }
+    catch { return false; }
+  })}));
+  const missing=values.roles.map(role=>{
+    const choice=cli.find(entry=>entry.id===role.cli)??cli[0];
+    const permission=scope==='read-only'?'read-only':choice?.permissions.includes(role.permission)?role.permission:
+      choice?.permissions.find(permission=>permission!=='read-only')??'read-only';
+    return {roleId:role.id,name:role.name,fields:['nodeType','cli','permission'],
+      options:{nodeType:['agent'],cli},recommended:{nodeType:'agent',cli:choice?.id,permission}};
+  });
+  return new PlanningInputError(message,{code:'incomplete-intent',missing,scope:{current:scope,options:scopeOptions}});
+}
 
 export function planningObject(value: unknown, label: string): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new HttpError(400,label+'需要 JSON 对象。');
@@ -49,11 +76,10 @@ export function driver(value: unknown): Cli | 'auto' {
   return select(value,['auto', ...cliIds],'规划 CLI');
 }
 
-function restatement(value: unknown, env: CompilePlanEnv): Restatement {
+function restatement(value: unknown, env?: CompilePlanEnv): Restatement {
   const raw = planningObject(value,'复述');
   planningKeys(raw,[...modelRestatementKeys,'execution'],'复述');
-  const scope = select(raw.scope,['read-only','worktree','result-branch','current-branch'],'写入与发布范围');
-  if ((scope === 'worktree' || scope === 'result-branch') && !env.gitWorkspace) throw new HttpError(422,'此范围需要有提交的 Git 仓库。');
+  const scope = select(raw.scope,scopes,'写入与发布范围');
   const roles = bounded(raw.roles,1,180,value => {
     const role = planningObject(value,'Agent 职责');
     planningKeys(role,['id','name','responsibility','cli','permission'],'Agent 职责');
@@ -61,12 +87,9 @@ function restatement(value: unknown, env: CompilePlanEnv): Restatement {
     if (!/^[a-zA-Z0-9_-]+$/.test(id) || ['var','__proto__','constructor','prototype'].includes(id)) throw new HttpError(400,'节点 ID 无效。');
     const normalized: Role = {
       id, cli: select(role.cli,cliIds,'执行 CLI'),
-      permission: select(role.permission,['read-only','workspace-write','workspace-write-no-shell'],'Agent 权限'),
+      permission: select(role.permission,permissions,'Agent 权限'),
       name: planningText(role.name,'Agent 名称',100), responsibility: planningText(role.responsibility,'Agent 职责',1000),
     };
-    if (scope === 'read-only' && normalized.permission !== 'read-only') throw new HttpError(422,'只读范围不允许写入。');
-    try { assertPlanRole(normalized,env); }
-    catch (error) { throw new HttpError(422,(error as Error).message); }
     return normalized;
   });
   if (new Set(roles.map(role => role.id)).size !== roles.length) throw new HttpError(400,'复述中有重复节点 ID。');
@@ -79,7 +102,7 @@ function restatement(value: unknown, env: CompilePlanEnv): Restatement {
   const maxReworks = bounds.maxReworks ?? bounds.maxRework;
   const suggestion=raw.teamSuggestion===undefined?undefined:planningObject(raw.teamSuggestion,'动态团队建议');
   if(suggestion)planningKeys(suggestion,['reason'],'动态团队建议');
-  return {
+  const result:Restatement={
     goal: planningText(raw.goal,'目标',3000), deliverable: planningText(raw.deliverable,'交付物',1000),
     acceptance: planningText(raw.acceptance,'验收',1000), scope, roles, assumptions: stringList(raw.assumptions,12),
     bounds: { limit, ...(maxReworks === undefined ? {} : { maxReworks:integer(maxReworks,1,1000,'返工上限') }) },
@@ -88,6 +111,17 @@ function restatement(value: unknown, env: CompilePlanEnv): Restatement {
     ...(suggestion?{teamSuggestion:{reason:planningText(suggestion.reason,'动态团队建议理由',500)}}:{}),
     ...(raw.execution===undefined?{}:{execution:select(raw.execution,['fixed','dynamic'],'编排方式')}),
   };
+  if(env)assertRestatementChoices(result,env);
+  return result;
+}
+
+function assertRestatementChoices({scope,roles}:Restatement,env:CompilePlanEnv){
+  if ((scope === 'worktree' || scope === 'result-branch') && !env.gitWorkspace) throw new HttpError(422,'此范围需要有提交的 Git 仓库。');
+  for(const role of roles){
+    if(scope==='read-only'&&role.permission!=='read-only')throw new HttpError(422,'只读范围不允许写入。');
+    try { assertPlanRole(role,env); }
+    catch (error) { throw new HttpError(422,(error as Error).message); }
+  }
 }
 
 export function parsePlanningOutput(raw: Data, allowed: OutputStage[], env: CompilePlanEnv): PlanningOutput {
@@ -125,15 +159,22 @@ export function parsePlanningOutput(raw: Data, allowed: OutputStage[], env: Comp
 export function acceptIntent(current: Restatement, overrides: unknown, approval: unknown, env: CompilePlanEnv): Intent {
   const changes = overrides === undefined ? {} : planningObject(overrides,'复述调整');
   planningKeys(changes,['scope','roles','bounds','execution'],'复述调整');
-  const updated = restatement({ ...current, ...changes },env);
+  // Validate the submitted form's shape before using it to offer alternatives.
+  const updated = restatement({ ...current, ...changes });
+  try { assertRestatementChoices(updated,env); }
+  catch (error) {
+    if(error instanceof HttpError&&error.status===422)throw incompleteIntent(error.message,updated,env);
+    throw error;
+  }
   const roles = updated.roles.filter(role => role.permission !== 'read-only').map(({ id, cli, permission }) => ({ id, cli, permission }));
   const dynamic=updated.execution==='dynamic';
-  if(dynamic&&(!updated.teamSuggestion||updated.scope!=='read-only'&&updated.scope!=='result-branch'))
-    throw new HttpError(422,'动态团队写入需要选择发布结果分支并通过独立审核。');
+  if(dynamic&&!updated.teamSuggestion)throw new HttpError(422,'复述未建议动态团队。');
+  if(dynamic&&updated.scope!=='read-only'&&updated.scope!=='result-branch')
+    throw incompleteIntent('动态团队写入需要选择发布结果分支并通过独立审核。',updated,env);
   const authorization = { scope: updated.scope, roles,
     ...(dynamic&&updated.scope==='result-branch'?{teamWriter:'supervisor'}:{}) };
   if (updated.scope !== 'read-only' && !samePlanValue(approval,authorization))
-    throw new HttpError(422,'请明确确认写入范围及获准写入的节点、CLI 和权限。');
+    throw incompleteIntent('请明确确认写入范围及获准写入的节点、CLI 和权限。',updated,env);
   return { restatement: updated, authorization };
 }
 
