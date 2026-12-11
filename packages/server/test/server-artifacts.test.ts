@@ -779,3 +779,25 @@ test.skipIf(process.platform==='win32')('requires external link confirmation for
   }));
   await api(fromPreflight,'POST',undefined,409);
 },14000);
+
+test('keeps live shared writes out of launch review until their original window closes',async()=>{
+  await initArtifactRepo();
+  const gate=join(fixtureRoot,'release-config-writer');
+  const writer=await launch(linear('共享写入',agent('writer','codex',{
+    prompt:'[review-config-files] [after-tools='+gate+']'
+  })));
+  await vi.waitFor(()=>access(join(directory,'.mcp.json')),{timeout:6500});
+  const other=await api('workflows','POST',{graph:linear('同时启动',agent('reader','codex',{permission:'read-only'}))},201);
+  const path='workflows/'+other.id;
+  const before=(await api(path+'/preflight','POST')).projectConfig;
+  expect(before).toMatchObject({pending:0,inFlight:true,requiresDecision:false});
+  await api(path+'/runs','POST',{projectConfigRevision:before.revision,projectConfigMode:'trust'},409);
+  const concurrent=await api(path+'/runs','POST',undefined,201);
+  expect((await api(path+'/preflight','POST')).projectConfig.pending).toBe(0);
+  await writeFile(gate,'release');
+  await runStatus(writer.id,'done');
+  await runStatus(concurrent.id,'done');
+  const after=(await api(path+'/preflight','POST')).projectConfig;
+  expect(after).toMatchObject({inFlight:false,requiresDecision:true});
+  expect(after.changes).toContainEqual(expect.objectContaining({path:'.mcp.json',change:'added',runId:writer.id}));
+},16000);

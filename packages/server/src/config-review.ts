@@ -51,6 +51,12 @@ export function assertConfigRecovery(store:Store,active:ReadonlyMap<string,unkno
     throw new HttpError(409,'共享工作区存在尚未对账的配置写入。请先确认残留进程已结束。');
 }
 
+export function configLaunchReview(store:Store,active:ReadonlyMap<string,unknown>){
+  assertConfigRecovery(store,active);
+  const window=configWriteWindows(store)[0],snapshot=window?window.before_snapshot:store.projectConfigSnapshot();
+  return {snapshot,review:{...configReview(store,undefined,snapshot),inFlight:Boolean(window)}};
+}
+
 export function pendingConfigChanges(store:Store,snapshot:string|null){
   const entries=configEntries(snapshot);
   return store.db.prepare('SELECT * FROM project_config_changes ORDER BY path').all().flatMap(row=>{

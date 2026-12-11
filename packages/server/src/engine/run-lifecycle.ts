@@ -4,7 +4,7 @@ import { createRun, resume, validateGraph, worktreeDefaults } from '@weave/core'
 import { cliIds } from '../runner.js';
 import { HttpError } from '../store.js';
 import { teamReleaseIssues } from '../team-release.js';
-import { assertConfigRecovery, configReview, confirmConfigChanges, recordConfigChanges } from '../config-review.js';
+import { configLaunchReview, confirmConfigChanges } from '../config-review.js';
 import { configRevision, configSnapshotIssue } from '../project-config.js';
 import { manualReplayNotice, manualReplayRequired } from '../turn-failure.js';
 import type { EngineRuntime } from './runtime.js';
@@ -13,7 +13,7 @@ export class RunLifecycle {
   constructor(private readonly ctx: Pick<EngineRuntime,
     | 'active' | 'artifactFlow' | 'assertPermission' | 'changed' | 'channelFlow' | 'clis' | 'closed'
     | 'controlWork' | 'dispatchEvent' | 'pool' | 'humanRequests' | 'maintenance' | 'planning' | 'providers' | 'quota' | 'recovery'
-    | 'runGraph' | 'runView' | 'runner' | 'schedule' | 'sessions' | 'sharedBusy' | 'sharedWriter' | 'store'
+    | 'runGraph' | 'runView' | 'runner' | 'schedule' | 'sessions' | 'sharedBusy' | 'store'
     | 'supervisors' | 'waitingShared' | 'worktrees' | 'writesShared'
   >) {}
 
@@ -60,14 +60,11 @@ export class RunLifecycle {
       if(node.workspace==='worktree')this.ctx.worktrees.assertPersistentAvailable({id,workflow_id:workflowId},node);
     }
     const state = createRun(graph);
-    assertConfigRecovery(this.ctx.store,this.ctx.active);
-    const store=this.ctx.store, snapshot=store.projectConfigSnapshot()??'null';
-    const writer=this.ctx.sharedWriter&&store.dispatch(this.ctx.sharedWriter);
-    if(writer){
-      const previous=store.run(writer.run_id).project_config;
-      if(previous)recordConfigChanges(store,writer.run_id,previous,snapshot);
-    }
-    const review=configReview(store,undefined,snapshot);
+    const store=this.ctx.store;
+    const {snapshot:current,review}=configLaunchReview(store,this.ctx.active);
+    const snapshot=current??'null';
+    if(review.inFlight&&projectConfig?.mode==='trust')
+      throw new HttpError(409,'共享工作区仍有写入回合。请等它结束后确认配置，或使用受限模式。');
     if(projectConfig&&projectConfig.revision!==configRevision(snapshot))
       throw new HttpError(409,'项目配置已变化，请重新查看差异。');
     if(review.requiresDecision&&!projectConfig)
@@ -77,7 +74,7 @@ export class RunLifecycle {
     store.transaction(()=>{
       store.db.prepare("INSERT INTO runs (id,workflow_id,workflow_version_id,status,state_json,started_at,base_sha,workspace_defaults,project_config,project_config_mode) VALUES (?,?,?,'running',?,?,?,2,?,?)")
         .run(id,workflowId,version.version_id,JSON.stringify(state),store.timestamp(),base,snapshot,mode);
-      if(projectConfig?.mode==='trust'||!projectConfig&&(review.confirmed||!review.issue))confirmConfigChanges(store,snapshot,projectConfig?.mode==='trust');
+      if(!review.inFlight&&(projectConfig?.mode==='trust'||!projectConfig&&(review.confirmed||!review.issue)))confirmConfigChanges(store,snapshot,projectConfig?.mode==='trust');
       if(projectConfig)store.log(id,[{title:projectConfig.mode==='restricted'?'用户选择受限项目配置':'用户确认项目配置',
         output:['快照版本 '+review.revision,configSnapshotIssue(snapshot),...review.changes.map(item=>item.path)].filter(Boolean).join('\n')}]);
     });

@@ -353,7 +353,7 @@ export async function startServer(options: ServerOptions) {
       }
       if(id&&action==='preflight'&&!child&&method==='POST'){
         const result = await remedies.preflight(id,query.get('refresh')==='1');
-        return send(response,200,{...result,projectConfig:configReview(store),versionNumber:store.versionNumber(id,result.versionId),
+        return send(response,200,{...result,projectConfig:engine.reviewLaunchConfig().review,versionNumber:store.versionNumber(id,result.versionId),
           pendingDraft:engine.planning.hasPendingDraft(id)});
       }
       if (id && action === 'runs' && !child) {
@@ -406,12 +406,14 @@ export async function startServer(options: ServerOptions) {
         return send(response,200,engine.setAutoResume(id,data.at));
       }
       if(action==='trust-project-config'&&!child&&method==='GET')
-        return send(response,200,configReview(store,store.run(id).project_config));
+        return send(response,200,configReview(store,store.run(id).project_config,engine.reviewLaunchConfig().snapshot));
       if(action==='trust-project-config'&&!child&&method==='POST'){
         const row=store.run(id);
         if(row.status==='done')throw new HttpError(409,'只能更新尚未结束的运行。');
         const {mode,revision}=await optionalBody(request);
-        const snapshot=store.projectConfigSnapshot();
+        const {snapshot,review}=engine.reviewLaunchConfig();
+        if(review.inFlight&&mode!=='restricted')
+          throw new HttpError(409,'共享工作区仍有写入回合。请等它结束后确认配置，或使用受限模式。');
         if(revision!==undefined&&revision!==configRevision(snapshot))throw new HttpError(409,'项目配置已变化，请重新查看差异。');
         if(mode!==undefined&&mode!=='trust'&&mode!=='restricted')throw new HttpError(400,'项目配置选择无效。');
         if(!snapshot||mode===undefined&&configSnapshotIssue(snapshot))

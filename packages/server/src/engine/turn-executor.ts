@@ -2,7 +2,7 @@ import { poolTool } from './pool.js';
 import { consultationNotice } from '../consultation.js';
 import { adapters } from '../adapters/index.js';
 import { configChanges, configRevision, configSnapshotIssue, projectConfigMatches, runProjectConfig, snapshotProjectConfig } from '../project-config.js';
-import { assertConfigRecovery, configReview, openConfigWrite, reconcileConfigWrites } from '../config-review.js';
+import { assertConfigRecovery, configLaunchReview, configReview, openConfigWrite, reconcileConfigWrites } from '../config-review.js';
 import { buildPromptSections, promptText, type PromptSection } from '../turn-prompt.js';
 import { setImmediate as yieldIO } from 'node:timers/promises';
 import { canAskUser,maxQuestions } from '../human-requests.js';
@@ -463,14 +463,16 @@ export class TurnExecutor {
     if(!session.cwd||!this.ctx.sessions.canTakeOver(session))throw new HttpError(409,'原会话或其执行目录当前不可接管。');
     assertConfigRecovery(this.ctx.store,this.ctx.active);
     const row=this.ctx.store.run(session.run_id);
-    const current=snapshotProjectConfig(session.cwd);
-    const review=configReview(this.ctx.store,runProjectConfig(row).snapshot,current);
+    const workspace=session.cwd===this.ctx.workspace?configLaunchReview(this.ctx.store,this.ctx.active):undefined;
+    const current=workspace?.snapshot??snapshotProjectConfig(session.cwd);
+    const review={...configReview(this.ctx.store,runProjectConfig(row).snapshot,current),inFlight:Boolean(workspace?.review.inFlight)};
     return {session,current,review};
   }
 
   configureTakeover(id:string,mode:unknown,revision:unknown){
     if(mode!=='trust'&&mode!=='restricted')throw new HttpError(400,'请选择以受限模式续接或信任当前配置。');
     const {session,current,review}=this.reviewTakeoverConfig(id);
+    if(review.inFlight&&mode==='trust')throw new HttpError(409,'共享工作区仍有写入回合。请等它结束后确认配置，或使用受限模式。');
     if(revision!==review.revision)throw new HttpError(409,'项目配置已变化，请重新查看差异。');
     const store=this.ctx.store;
     store.db.prepare(`INSERT INTO session_config_decisions(session_id,cwd,mode,snapshot,revision,decided_at)

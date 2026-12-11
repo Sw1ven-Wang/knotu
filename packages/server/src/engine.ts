@@ -1,4 +1,5 @@
 import { snapshotProjectConfig } from './project-config.js';
+import { configLaunchReview } from './config-review.js';
 import { Pools } from './engine/pool.js';
 import { adapters } from './adapters/index.js';
 import { EventLogStore } from './event-log.js';
@@ -214,6 +215,7 @@ export class Engine {
 
   detected(){return this.diagnostics.detected();}
   latestPlanningRun(workflowId:string){return this.runView.latestPlanningRun(workflowId);}
+  reviewLaunchConfig(){return configLaunchReview(this.store,this.active);}
   view(id:string){return this.runView.view(id);}
   confirmCleanup(id:string){return this.recovery.confirmCleanup(id);}
 
