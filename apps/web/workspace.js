@@ -192,7 +192,7 @@ function projectInfo(){
  form('工作流名称',field('name','名称',graph.name),v=>{if(!v.name.trim())return false;graph.name=v.name.trim()});
 }
 function library(recent=false){
- const entries=readDesigns().map(d=>'<button data-design="'+esc(d.id)+'">'+I[recent?'history':'folder-open']+'<b>'+esc(d.name||'未命名工作流')+'</b><small>'+(d.id===graph.uid?'当前':'继续')+'</small></button>').join('');
+ const entries=readDesigns().map(d=>'<button data-design="'+esc(d.id)+'">'+I[recent?'history':'folder-open']+'<b>'+esc(d.name||'未命名工作流')+'</b><small>'+esc(humanWaitingLabel(d)||(d.id===graph.uid?'当前':'继续'))+'</small></button>').join('');
  const footer=recent?'':'<footer><button id="libraryNew">'+I.plus+'新建工作流</button><button id="deleteWorkflow" '+(running?'disabled':'')+'>删除当前工作流</button></footer>';
  const collect=!recent&&cliHost?.gitWorkspace&&!running?'<button type="button" id="collectHistory">清理本工作流的历史运行引用</button>':'';
  openDialog(recent?'最近使用':'我的工作流','<div class="libraryList">'+entries+'</div>'+collect+footer);
@@ -257,7 +257,8 @@ async function presentLogs(){
  try{
   const runs=await cliApi('workflows/'+graph.uid+'/runs');
   if(!select.isConnected)return;
-  for(const run of runs)if(run.id!==currentRun?.id)select.add(new Option(new Date(run.started_at).toLocaleString()+' · '+({running:'运行中',paused:'已暂停',done:'已结束'})[run.status],run.id));
+  for(const run of runs)if(run.id!==currentRun?.id)select.add(new Option(new Date(run.started_at).toLocaleString()+' · '+
+    (humanWaitingLabel(run)||({running:'运行中',paused:'已暂停',done:'已结束'})[run.status]),run.id));
   select.onchange=async()=>{
    const id=select.value;
    remove.hidden=true;usage.replaceChildren();

@@ -258,7 +258,8 @@ export class Engine {
 
   private changed(id: string) {
     const run=this.runView.view(id);
-    this.publish({type:'run',run,workflowActiveRunStatus:this.store.workflowActiveRunStatus(run.workflowId)});
+    this.publish({type:'run',run,workflowActiveRunStatus:this.store.workflowActiveRunStatus(run.workflowId),
+      workflowHumanWaiting:this.store.workflowHumanWaiting(run.workflowId)});
   }
 
   private dispatchEvent(dispatch: DispatchRow, status: DispatchRow['status']) {

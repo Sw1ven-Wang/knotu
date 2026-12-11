@@ -45,7 +45,7 @@ function visible(row:Request) {
   return row.kind==='approval'
     ? {...common,kind:row.kind,snapshot:JSON.parse(row.prompt_json) as Snapshot,
       answer:row.answer_json?JSON.parse(row.answer_json) as Decision:null}
-    : {...common,kind:row.kind,snapshot:JSON.parse(row.prompt_json) as Question,
+    : {...common,kind:row.kind,handedOff:Boolean(row.handed_off_at),snapshot:JSON.parse(row.prompt_json) as Question,
       answer:row.answer_json?JSON.parse(row.answer_json) as Answer:null};
 }
 
@@ -186,10 +186,13 @@ export class HumanRequests {
       const row=this.store.run(runId),state=this.store.state(row);
       const token=state.queue.find(item=>item.uid===request.token_uid&&item.id===request.node_key);
       const dispatch=request.dispatch_id&&this.store.dispatch(request.dispatch_id);
-      if(row.status!=='running'||request.status!=='open'||request.revision!==expectedRevision||
+      const cleanHandoff=Boolean(request.handed_off_at&&dispatch&&dispatch.status==='waiting'&&
+        dispatch.wait_reason==='human'&&dispatch.process_clean===1&&!dispatch.cleanup_error);
+      const pausedAnswer=!approval&&row.status==='paused'&&cleanHandoff;
+      if(row.status!=='running'&&!pausedAnswer||request.status!=='open'||request.revision!==expectedRevision||
         row.workflow_version_id!==request.workflow_version_id||!token||!state.running.includes(token.uid)||digest(token)!==request.token_digest||
         !approval&&(!dispatch||!(dispatch.status==='running'&&!request.handed_off_at||
-          dispatch.status==='waiting'&&dispatch.wait_reason==='human'&&request.handed_off_at)))
+          cleanHandoff)))
         throw new HttpError(409,'此请求已经处理、暂停或失效，请刷新运行。');
       if(!approval){
         const updated=this.store.db.prepare(`UPDATE human_requests SET status='resolved',revision=revision+1,

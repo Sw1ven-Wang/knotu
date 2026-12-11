@@ -379,13 +379,23 @@ export class Store {
       (SELECT json_extract(graph_json,'$.starterId') FROM workflow_versions WHERE workflow_id=workflows.id ORDER BY rowid DESC LIMIT 1) AS starterId,
       EXISTS(SELECT 1 FROM runs WHERE workflow_id=workflows.id) AS hasRuns,
       (SELECT status FROM runs WHERE workflow_id=workflows.id AND status IN ('running','paused')
-        ORDER BY status='running' DESC,rowid DESC LIMIT 1) AS activeRunStatus
+        ORDER BY status='running' DESC,rowid DESC LIMIT 1) AS activeRunStatus,
+      (SELECT count(*) FROM human_requests h JOIN runs r ON r.id=h.run_id
+        WHERE r.workflow_id=workflows.id AND r.status<>'done' AND h.status='open' AND h.kind='approval') AS waitingApprovals,
+      (SELECT count(*) FROM human_requests h JOIN runs r ON r.id=h.run_id
+        WHERE r.workflow_id=workflows.id AND r.status<>'done' AND h.status='open' AND h.kind='question') AS waitingAnswers
       FROM workflows ORDER BY updated_at DESC,rowid DESC`)
       .all().map(row => ({ ...row, pinned:Boolean(row.pinned),hasRuns:Boolean(row.hasRuns) }));
   }
   workflowActiveRunStatus(id:string){
     return this.db.prepare(`SELECT status FROM runs WHERE workflow_id=? AND status IN ('running','paused')
       ORDER BY status='running' DESC,rowid DESC LIMIT 1`).get(id)?.status??null;
+  }
+  workflowHumanWaiting(id:string){
+    return this.db.prepare(`SELECT count(*) FILTER (WHERE h.kind='approval') AS waitingApprovals,
+      count(*) FILTER (WHERE h.kind='question') AS waitingAnswers
+      FROM human_requests h JOIN runs r ON r.id=h.run_id
+      WHERE r.workflow_id=? AND r.status<>'done' AND h.status='open'`).get(id);
   }
   workflow(id: string): WorkflowRow {
     const row = this.db.prepare('SELECT w.id,w.name,w.pinned,v.id AS version_id,v.graph_json FROM workflows w JOIN workflow_versions v ON v.workflow_id=w.id WHERE w.id=? ORDER BY v.rowid DESC LIMIT 1')
@@ -449,7 +459,10 @@ export class Store {
   state(row: RunRow): RunState { return JSON.parse(row.state_json) as RunState; }
   listRuns(id: string) {
     this.workflow(id);
-    return this.db.prepare('SELECT id,workflow_version_id,status,reason,started_at FROM runs WHERE workflow_id=? ORDER BY rowid DESC').all(id);
+    return this.db.prepare(`SELECT r.id,workflow_version_id,r.status,reason,started_at,
+      (SELECT count(*) FROM human_requests h WHERE h.run_id=r.id AND h.kind='approval' AND h.status='open' AND r.status<>'done') AS waitingApprovals,
+      (SELECT count(*) FROM human_requests h WHERE h.run_id=r.id AND h.kind='question' AND h.status='open' AND r.status<>'done') AS waitingAnswers
+      FROM runs r WHERE workflow_id=? ORDER BY r.rowid DESC`).all(id);
   }
   assertRunRemovable(id:string){
     const run=this.run(id);

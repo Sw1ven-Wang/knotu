@@ -139,7 +139,6 @@ test('clean questions survive pause and restart and reject late answers after te
   const item=await question(run.id);
   await waiting(run.id,item.dispatchId);
   await api('runs/'+run.id+'/pause','POST');
-  await answer(run.id,item,'全项目',409);
   await api('runs/'+run.id+'/continue','POST',{});
   await reopen(true);
   expect((await runStatus(run.id,'paused')).interactions[0]).toMatchObject({id:item.id,status:'open',sessionId:item.sessionId});
@@ -149,6 +148,26 @@ test('clean questions survive pause and restart and reject late answers after te
   const done=await api('runs/'+run.id+'/terminate','POST',{});
   expect(done.interactions[0]).toMatchObject({id:item.id,status:'cancelled'});
   await answer(run.id,item,'迟到',409);
+},12000);
+
+test('records a paused answer and exposes pending counts across the workflow and run lists',async()=>{
+  const run=await launch(linear('暂停后保存回答',asker()));
+  const item=await question(run.id);
+  await waiting(run.id,item.dispatchId);
+  const native=app.engine.sessions.get(item.sessionId).cli_session_id;
+  expect(await api('workflows')).toContainEqual(expect.objectContaining({id:run.workflowId,waitingAnswers:1}));
+  await api('runs/'+run.id+'/pause','POST');
+  expect(await api('workflows/'+run.workflowId+'/runs')).toContainEqual(expect.objectContaining({
+    id:run.id,status:'paused',waitingAnswers:1,
+  }));
+  expect((await api('runs/'+run.id)).interactions[0].answerable).toBe(true);
+  await answer(run.id,item,'全项目');
+  expect((await api('runs/'+run.id)).status).toBe('paused');
+  expect(await api('workflows')).toContainEqual(expect.objectContaining({id:run.workflowId,waitingAnswers:0}));
+  await reopen(true);
+  await api('runs/'+run.id+'/continue','POST',{});
+  expect(await runStatus(run.id,'done')).toMatchObject({outputs:['全项目']});
+  expect(app.engine.sessions.get(item.sessionId).cli_session_id).toBe(native);
 },12000);
 
 test('an answer received before a crash is replayed only once the operator retries the interrupted handoff',async()=>{
@@ -206,9 +225,7 @@ test('quota continuation cannot answer a waiting question on a parallel branch',
   const paused=await runStatus(run.id,'paused');
   expect(paused.quotaPaused).toBe(true);
   expect(paused.interactions[0]).toMatchObject({id:item.id,status:'open',answer:null});
-  await answer(run.id,item,'额度期间',409);
-  await runStatus(run.id,'running');
-  expect((await question(run.id)).id).toBe(item.id);
-  await answer(run.id,item,'全项目');
-  await runStatus(run.id,'done');
+  await answer(run.id,item,'额度期间');
+  expect((await api('runs/'+run.id)).interactions[0]).toMatchObject({id:item.id,status:'resolved',answer:{answer:'额度期间'}});
+  expect((await runStatus(run.id,'done')).outputs).toContain('额度期间');
 },14000);

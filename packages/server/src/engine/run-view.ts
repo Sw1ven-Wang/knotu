@@ -64,7 +64,9 @@ export class RunView {
     const interactions=this.ctx.humanRequests.view(id).map(item=>{
       const dispatch=item.dispatchId?turns.get(item.dispatchId):undefined;
       return {...item,sessionId:dispatch?.session_id,answerable:item.kind==='question'?
-        row.status==='running'&&(dispatch?.status==='running'||dispatch?.status==='waiting'&&dispatch.wait_reason==='human'):undefined};
+        (row.status==='running'&&dispatch?.status==='running'&&!item.handedOff||
+          row.status!=='done'&&item.handedOff&&dispatch?.status==='waiting'&&dispatch.wait_reason==='human'&&
+          dispatch.process_clean===1&&!dispatch.cleanup_error):undefined};
     });
     const openRequests=interactions.filter(request=>request.status==='open');
     const graph=this.ctx.store.version(row.workflow_version_id);

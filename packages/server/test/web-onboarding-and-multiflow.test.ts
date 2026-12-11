@@ -4,6 +4,14 @@ import { loadWeb,webGraph,webRun } from './web-harness.js';
 
 const findButton=(root:ParentNode,label:string)=>[...root.querySelectorAll('button')].find(button=>button.textContent?.trim()===label)!;
 
+test('updates the sidebar to show approval and question counts for another workflow',async()=>{
+  const web=await loadWeb();
+  web.socket.receive({type:'run',run:{...webRun('run-b','b'),status:'paused'},workflowActiveRunStatus:'paused',
+    workflowHumanWaiting:{waitingApprovals:2,waitingAnswers:1}});
+  web.select('#historyToggle').click();
+  expect(web.select('[data-history-id=b] .historyRunBadge').textContent).toBe('等待你的审批（2） · 等待你的回答（1）');
+});
+
 test('selects the template review mode from the reviewer CLI capability',async()=>{
   const web=await loadWeb();
   expect(web.evaluate("createCodeReviewDesign(false,['codex']).nodes.find(node=>node.name==='审核改动').reviewTests")).toBe(false);

@@ -227,7 +227,7 @@ function questionCards(run,sessionId){
   }
   const draft=questionDrafts.get(request.id)??{text:'',pending:false,error:''};
   questionDrafts.set(request.id,draft);
-  const locked=run.status!=='running'||request.answerable===false;
+  const locked=request.answerable===false||!['running','paused'].includes(run.status);
   const input=document.createElement('textarea');
   input.rows=2;input.maxLength=3000;input.value=draft.text;
   const label=document.createElement('label');label.append('回答',input);
@@ -237,14 +237,14 @@ function questionCards(run,sessionId){
    options.append(button);
   }
   const error=document.createElement('p');error.setAttribute('role','status');
-  const send=planButton('发送回答',submit,true);
+  const send=planButton(run.status==='paused'?'保存回答':'发送回答',submit,true);
   const sync=()=>{
    input.disabled=locked||draft.pending;
    for(const button of options.children){
     button.disabled=input.disabled;button.setAttribute('aria-pressed',String(button.textContent===draft.text));
    }
    send.disabled=input.disabled||!draft.text.trim();
-   error.textContent=locked?'继续运行后可回答。':draft.error;
+   error.textContent=draft.error||(locked?'继续运行后可回答。':run.status==='paused'?'保存后，继续运行时才发送给 Agent。':'');
   };
   function updateAnswer(){draft.text=input.value;sync()}
   input.oninput=updateAnswer;

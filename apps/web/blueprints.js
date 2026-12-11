@@ -59,20 +59,25 @@ function arrange(workflow) {
 function readDesigns(){return webState.designs}
 let activityClock=0;
 const activityUpdates=new Map();
-function updateWorkflowActivity(id,status){
+function humanWaitingLabel(entry){
+ const approvals=entry?.waitingApprovals??0,answers=entry?.waitingAnswers??0;
+ return [approvals?'等待你的审批（'+approvals+'）':'',answers?'等待你的回答（'+answers+'）':''].filter(Boolean).join(' · ');
+}
+function updateWorkflowActivity(id,status,waiting={}){
  const entry=readDesigns().find(item=>item.id===id);
- activityUpdates.set(id,{clock:++activityClock,status});
+ activityUpdates.set(id,{clock:++activityClock,status,waiting});
  if(!entry)return;
  entry.hasRuns=true;
- if(entry.activeRunStatus===status)return;
+ if(entry.activeRunStatus===status&&humanWaitingLabel(entry)===humanWaitingLabel(waiting))return;
  entry.activeRunStatus=status;
+ Object.assign(entry,{waitingApprovals:0,waitingAnswers:0},waiting);
  window.dispatchEvent(new CustomEvent('weave:history-change',{detail:{id}}));
 }
 async function refreshDesigns(){
  const clock=activityClock;
  webState.designs=(await cliApi('workflows')).map(entry=>{
   const update=activityUpdates.get(entry.id);
-  return update?.clock>clock?{...entry,activeRunStatus:update.status,hasRuns:true}:entry;
+  return update?.clock>clock?{...entry,activeRunStatus:update.status,...update.waiting,hasRuns:true}:entry;
  });
  window.dispatchEvent(new CustomEvent('weave:history-change',{detail:{indexChanged:true}}));
 }

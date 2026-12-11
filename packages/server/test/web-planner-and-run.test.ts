@@ -144,7 +144,7 @@ test('the human approval template includes a valid gated release and the rejecti
 
 test('question cards use text for options and answers, share drafts across panels and refresh on submission',async()=>{
   const text='<img src=x onerror="alert(1)">';
-  const question={id:'q',runId:'run-a',nodeId:'worker',kind:'question',sessionId:'ask-session',status:'open',
+  const question={id:'q',runId:'run-a',nodeId:'worker',kind:'question',sessionId:'ask-session',status:'open',answerable:true,
     revision:0,snapshot:{title:'只读审查',question:text,options:[text,'全项目']},sequence:1};
   const run={...webRun('run-a','a'),status:'running',interactions:[question],revision:2,waiting:['worker'],waitReasons:{worker:'human'}};
   let current={...run,status:'paused'};
@@ -160,7 +160,9 @@ test('question cards use text for options and answers, share drafts across panel
   }});
   web.socket.receive({type:'run',run:current});
   let card=web.select('.questionCard');
-  expect(button(card,'发送回答').disabled).toBe(true);
+  expect(button(card,'保存回答').disabled).toBe(true);
+  expect(card.querySelector('textarea')?.disabled).toBe(false);
+  expect(card.textContent).toContain('继续运行时才发送给 Agent');
   current=run;
   web.socket.receive({type:'run',run});
   card=web.select('.questionCard');

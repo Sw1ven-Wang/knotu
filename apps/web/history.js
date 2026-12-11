@@ -70,13 +70,14 @@
     const row=rows.get(id);
     if(panel.hidden||panel.inert||!row)return;
     const entry=readDesigns().find(item=>item.id===id);
-    const status={running:'运行中',paused:'已暂停'}[entry?.activeRunStatus];
+    const human=humanWaitingLabel(entry);
+    const status=human||{running:'运行中',paused:'已暂停'}[entry?.activeRunStatus];
     const description=[status,preview(id)].filter(Boolean).join(' · ');
     row.querySelector('.historyRunBadge')?.remove();
     if(status){
       const badge=document.createElement('small');
       badge.className='historyRunBadge';
-      badge.dataset.state=entry.activeRunStatus;
+      badge.dataset.state=human?'human':entry.activeRunStatus;
       badge.textContent=status;
       row.append(badge);
     }

@@ -278,7 +278,7 @@ function listenRuns(){
   const update=JSON.parse(event.data);
   if(update.type==='run'){
    updateWorkflowActivity(update.run.workflowId,Object.hasOwn(update,'workflowActiveRunStatus')?update.workflowActiveRunStatus:
-    ['paused','running'].includes(update.run.status)?update.run.status:null);
+    ['paused','running'].includes(update.run.status)?update.run.status:null,update.workflowHumanWaiting);
    applyRun(update.run);
   }
   if(update.type==='planning'&&update.workflowId===graph.uid)syncPlanning();
