@@ -1,6 +1,6 @@
 import { hasPosixFileModes, hasDebianApt, isolateCliLookup } from './platform-skips.js';
 import { chmod, mkdir, readFile, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
-import { basename, join } from 'node:path';
+import { basename, join, normalize } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { expect, test, vi } from 'vitest';
 import { installCli, installSocat, dependencyCommand } from '../src/remedy-host.js';
@@ -319,7 +319,10 @@ test('collects a completed registered tree and preserves a user worktree',async(
   expect(app.store.db.prepare('SELECT 1 FROM remedy_backoff WHERE target=?').get(recorded)).toBeUndefined();
   await expect(stat(recorded)).rejects.toThrow();
   expect(await stat(otherTree)).toBeTruthy();
-  expect(git(directory,['worktree','list','--porcelain'])).toContain(otherTree);
+  const paths=git(directory,['worktree','list','--porcelain','-z']).split('\0')
+    .filter(field=>field.startsWith('worktree ')).map(field=>normalize(field.slice(9)));
+  expect(paths).toContain(otherTree);
+  expect(paths).not.toContain(recorded);
 },15000);
 
 

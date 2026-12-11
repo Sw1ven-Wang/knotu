@@ -3,7 +3,7 @@ import { promisify } from 'node:util';
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { lstat, opendir } from 'node:fs/promises';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
 import type { AgentNode } from '@knotu/core';
 import { cliEnvironment } from './cli-environment.js';
 import { HttpError, Store } from './store.js';
@@ -79,7 +79,7 @@ export class Worktrees {
     async function bytes(path:string):Promise<number>{
       try{
         const info=await lstat(path);
-        if(info.isFile())return Number.isFinite(info.blocks)?info.blocks*512:info.size;
+        if(info.isFile())return process.platform!=='win32'&&Number.isFinite(info.blocks)?info.blocks*512:info.size;
         if(!info.isDirectory())return 0;
         let total=0;
         for await(const entry of await opendir(path))total+=await bytes(join(path,entry.name));
@@ -290,7 +290,7 @@ export class Worktrees {
     const common=(await git(this.workspace,['rev-parse','--path-format=absolute','--git-common-dir'])).trim();
     const registry=join(common,'worktrees');
     return dirname(row.gitdir)===registry&&realpathSync(row.gitdir)===row.gitdir&&
-      readFileSync(join(row.gitdir,'gitdir'),'utf8').trim()===join(row.path,'.git')&&
+      normalize(readFileSync(join(row.gitdir,'gitdir'),'utf8').trim())===join(row.path,'.git')&&
       (checkedWorktree(row.path).length>0);
   }
   pendingCleanup(){return this.completedTrees().map(row=>row.path);}
@@ -306,7 +306,11 @@ export class Worktrees {
       throw new HttpError(409,'工作区目录已不存在，Git 登记仍在。');
     }
     try {await git(this.workspace,['worktree','remove',...(row.purpose==='audit'?['--force']:[]),row.path]);}
-    catch (error) {if(existsSync(row.path) || (await git(this.workspace,['worktree','list','--porcelain'])).includes('worktree '+row.path)) throw error;}
+    catch (error) {
+      if(existsSync(row.path))throw error;
+      const fields=(await git(this.workspace,['worktree','list','--porcelain','-z'])).split('\0');
+      if(fields.some(field=>field.startsWith('worktree ')&&resolve(field.slice(9))===row.path))throw error;
+    }
     this.store.db.prepare('DELETE FROM worktrees WHERE path=?').run(row.path);
     registrations.delete(row.path);
   }

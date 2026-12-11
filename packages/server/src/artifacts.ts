@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { constants, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { mkdir, open, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
-import { basename, isAbsolute, join, relative, sep } from 'node:path';
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { AgentNode, Data } from '@knotu/core';
 import { schema } from '@knotu/core';
 import { git, head, shortRun, Worktrees } from './worktrees.js';
@@ -74,7 +74,7 @@ export class Artifacts {
     ).get(row.id,node,sha,parent) as Artifact|undefined:undefined;
     const artifact=previous??this.record(row.id,node,dispatch,{kind:'git-commit',sha,tree,parent});
     if(!previous)await git(this.trees.workspace,['update-ref','refs/knotu/artifacts/'+artifact.id,sha,'0'.repeat(sha.length)]);
-    const checkout=(await git(cwd,['rev-parse','--show-toplevel'])).trim();
+    const checkout=resolve((await git(cwd,['rev-parse','--show-toplevel'])).trim());
     const ref=this.store.db.prepare('SELECT branch FROM worktrees WHERE path=?').get(checkout)?.branch;
     if(typeof ref==='string'&&ref.startsWith('refs/knotu/runs/'+row.id+'/'))
       await git(this.trees.workspace,['update-ref',ref,sha]);

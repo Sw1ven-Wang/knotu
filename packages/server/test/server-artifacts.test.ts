@@ -184,7 +184,8 @@ test('disables fsmonitor and rejects nested repository links during artifact cap
   await expect(app.engine.artifacts.capture(row,dispatch,node,checkout,{artifact:null},base)).rejects.toThrow(/拒绝快照/);
   expect(head(checkout)).toBe(base);
   expect(app.store.db.prepare('SELECT id FROM artifacts WHERE run_id=?').all(run.id)).toEqual([]);
-  await writeFile(join(checkout,'.git'),'gitdir: invalid\n');
+  // Git for Windows marks the file hidden. Open the existing file without O_CREAT.
+  await writeFile(join(checkout,'.git'),'gitdir: invalid\n',{flag:'r+'});
   expect(()=>head(checkout)).toThrow(/Git 登记文件已变化/);
 },15000);
 
