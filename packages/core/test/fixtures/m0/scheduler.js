@@ -1,5 +1,5 @@
-const checkpointKey='weave.checkpoint.v1.'+graph.uid
-const lastRunKey='weave.lastRun.'+graph.uid
+const checkpointKey='knotu.checkpoint.v1.'+graph.uid
+const lastRunKey='knotu.lastRun.'+graph.uid
 let snapshot=null
 try{snapshot=JSON.parse(localStorage.getItem(checkpointKey))}catch{}
 function recoverySignature(config){

@@ -71,7 +71,7 @@ export type RunLog = { title: string; output: string; nodeId?: string; round?: n
   routes?: { id: string; taken: boolean; condition: string }[] };
 export type Issue = { code: string; message: string; nodeId?: string; edgeId?: string };
 
-export type WeaveEvent =
+export type KnotuEvent =
   | { kind: 'session'; cliSessionId: string }
   | { kind: 'message' | 'reasoning' | 'error' | 'stdout' | 'stderr' | 'truncated'; text: string }
   | { kind: 'tool_call'; name: string; id?: string; input: Json }

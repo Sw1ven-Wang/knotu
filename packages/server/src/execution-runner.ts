@@ -1,4 +1,4 @@
-import type { Cli, Data, Permission, WeaveEvent } from '@weave/core';
+import type { Cli, Data, Permission, KnotuEvent } from '@knotu/core';
 import type { Tool } from './agent-tools.js';
 import type { DeepResult } from './environment-deep.js';
 import type { ProviderConfig } from './providers.js';
@@ -61,14 +61,14 @@ export type DeepTurn = {
   update:(result:DeepResult)=>void;
   onProcess:(identity:ProcessIdentity)=>void|Promise<void>;
   onCleanup:(clean:boolean)=>void;
-  observe?:(event:WeaveEvent)=>void|Promise<void>;
+  observe?:(event:KnotuEvent)=>void|Promise<void>;
 };
 
 /** One execution machine. Ending iteration or aborting the supplied signal stops the active turn. */
 export interface ExecutionRunner {
   readonly remote?:RemoteRunner;
   close?():Promise<void>;
-  runTurn(cli:Cli,turn:RunnerTurn):AsyncIterable<WeaveEvent>;
+  runTurn(cli:Cli,turn:RunnerTurn):AsyncIterable<KnotuEvent>;
   runDeepTurn(turn:DeepTurn):Promise<void>;
   available(cli:Cli):boolean;
   needsPrivateProviderKey(cli:Cli):boolean;

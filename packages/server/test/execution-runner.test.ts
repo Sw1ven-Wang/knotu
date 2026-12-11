@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { Graph } from '@weave/core';
+import type { Graph } from '@knotu/core';
 import { expect, test, vi } from 'vitest';
 import { Engine } from '../src/engine.js';
 import type { ExecutionRunner, RunnerTurn } from '../src/execution-runner.js';
@@ -10,7 +10,7 @@ import { Store } from '../src/store.js';
 import { TurnFiles } from '../src/turn-files.js';
 
 test('the engine drives a workflow through an injected runner without a CLI process',async()=>{
-  const cwd=await mkdtemp(join(tmpdir(),'weave-runner-test-'));
+  const cwd=await mkdtemp(join(tmpdir(),'knotu-runner-test-'));
   const store=new Store(':memory:');
   const turns:RunnerTurn[]=[];
   const close=vi.fn();

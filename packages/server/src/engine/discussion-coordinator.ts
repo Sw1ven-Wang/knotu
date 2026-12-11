@@ -1,7 +1,7 @@
 import { manualReplayNotice, TurnFailure } from '../turn-failure.js';
 import { randomUUID } from 'node:crypto';
-import { commit, fail, getNode, prepare } from '@weave/core';
-import type { AgentNode, Data, DiscussionNode, Graph, Json, RunState, Token } from '@weave/core';
+import { commit, fail, getNode, prepare } from '@knotu/core';
+import type { AgentNode, Data, DiscussionNode, Graph, Json, RunState, Token } from '@knotu/core';
 import { applyDiscussion, discussionBackground, discussionStep, discussionTool, initialDiscussion } from '../discussions.js';
 import type { DiscussionPhase, DiscussionState } from '../discussions.js';
 import type { DispatchRow, RunRow } from '../store.js';

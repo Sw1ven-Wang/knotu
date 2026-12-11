@@ -1,14 +1,14 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
-export const localDependencies=()=>join(homedir(),'.local','opt','weave-deps','bin');
+export const localDependencies=()=>join(homedir(),'.local','opt','knotu-deps','bin');
 // Child tools need the user's ordinary environment, but must not register with the parent agent.
-const parentSession = /^(?:ORCA_|CLAUDECODE$|CLAUDE_PID$|CLAUDE_SESSION(?:_|$)|CLAUDE_CODE_(?:SESSION(?:_|$)|MESSAGING(?:_|$)|CHILD_SESSION(?:_|$)|ENTRYPOINT$|EMIT_SESSION_STATE_EVENTS$|EXECPATH$|PLUGIN_DIRS$|SSE_PORT$|PARENT_SESSION(?:_|$)|IPC(?:_|$))|ENABLE_IDE_INTEGRATION$|CLAUDE_EFFORT$|AI_AGENT$|CODEX_.*(?:SESSION|THREAD)|WEAVE_.*(?:TOKEN|AUTH))/i;
+const parentSession = /^(?:ORCA_|CLAUDECODE$|CLAUDE_PID$|CLAUDE_SESSION(?:_|$)|CLAUDE_CODE_(?:SESSION(?:_|$)|MESSAGING(?:_|$)|CHILD_SESSION(?:_|$)|ENTRYPOINT$|EMIT_SESSION_STATE_EVENTS$|EXECPATH$|PLUGIN_DIRS$|SSE_PORT$|PARENT_SESSION(?:_|$)|IPC(?:_|$))|ENABLE_IDE_INTEGRATION$|CLAUDE_EFFORT$|AI_AGENT$|CODEX_.*(?:SESSION|THREAD)|KNOTU_.*(?:TOKEN|AUTH))/i;
 
 export function cliEnvironment(base: NodeJS.ProcessEnv, injected: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   const keyName = (key: string) => process.platform === 'win32' ? key.toUpperCase() : key;
   const env = Object.fromEntries(Object.entries(base)
-    .filter(([key]) => !parentSession.test(key) && !/^WEAVE_/i.test(key))
+    .filter(([key]) => !parentSession.test(key) && !/^KNOTU_/i.test(key))
     .map(([key, value]) => [keyName(key),value]));
   for (const [key,value] of Object.entries(injected)) {
     if (parentSession.test(key)) continue;

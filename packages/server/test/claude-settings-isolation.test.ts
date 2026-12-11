@@ -9,7 +9,7 @@ import { hasBwrapIsolation, hasClaudeSandbox } from './platform-skips.js';
 import { agent, app, directory, initArtifactRepo, launch, linear, replaceApp, runStatus } from './server-fixture.js';
 
 test.skipIf(!hasBwrapIsolation||!hasClaudeSandbox)('keeps Claude settings bounded and protects sibling state with over 10000 entries',async()=>{
-  const state=await mkdtemp(join(tmpdir(),'weave-many-state-files-'));
+  const state=await mkdtemp(join(tmpdir(),'knotu-many-state-files-'));
   try{
     await initArtifactRepo();
     const sibling=join(state,'other.sqlite.work');
@@ -18,8 +18,8 @@ test.skipIf(!hasBwrapIsolation||!hasClaudeSandbox)('keeps Claude settings bounde
     for(let start=0;start<10000;start+=100){
       await Promise.all(Array.from({length:100},(_,i)=>writeFile(join(state,String(start+i).padStart(64,'0')+'.sqlite'),'private')));
     }
-    const database=join(directory,'weave.sqlite');
-    vi.stubEnv('WEAVE_STATE_DIR',state);
+    const database=join(directory,'knotu.sqlite');
+    vi.stubEnv('KNOTU_STATE_DIR',state);
     await app.close();
     replaceApp(await startServer({workspace:directory,database,port:0}));
     const paths=[sibling,join(sibling,'retained.txt'),join(state,'0'.repeat(64)+'.sqlite')];
@@ -38,7 +38,7 @@ test.skipIf(!hasBwrapIsolation||!hasClaudeSandbox)('keeps Claude settings bounde
 },20000);
 
 test('rejects a settings document exceeding the native CLI byte limit before launching',async()=>{
-  const root=await mkdtemp(join(tmpdir(),'weave-large-settings-'));
+  const root=await mkdtemp(join(tmpdir(),'knotu-large-settings-'));
   try{
     const args={cwd:root,prompt:'fixture',env:{},signal:new AbortController().signal,
       denyRead:['/'+ '甲'.repeat(80000)]};

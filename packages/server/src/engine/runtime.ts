@@ -7,7 +7,7 @@ import type { Pools } from './pool.js';
 import type { HumanRequests } from '../human-requests.js';
 import type { Artifacts } from '../artifacts.js';
 import type { Worktrees } from '../worktrees.js';
-import type { AgentNode, Data, Graph } from '@weave/core';
+import type { AgentNode, Data, Graph } from '@knotu/core';
 import type { ExecutionRunner, ProcessIdentity } from '../execution-runner.js';
 import type { Providers } from '../providers.js';
 import type { Sessions } from '../sessions.js';

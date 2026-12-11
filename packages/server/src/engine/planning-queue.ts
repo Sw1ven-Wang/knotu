@@ -1,4 +1,4 @@
-import type { Cli, Data } from '@weave/core';
+import type { Cli, Data } from '@knotu/core';
 import type { PromptInput } from '../runner.js';
 import { HttpError } from '../store.js';
 import type { EngineRuntime } from './runtime.js';

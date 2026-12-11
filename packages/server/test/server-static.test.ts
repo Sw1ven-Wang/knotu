@@ -12,7 +12,7 @@ let workspace: string;
 let webRoot: string;
 
 beforeEach(async () => {
-  root = await mkdtemp(join(tmpdir(), 'weave-static-'));
+  root = await mkdtemp(join(tmpdir(), 'knotu-static-'));
   workspace = join(root, 'workspace');
   webRoot = join(root, 'app');
   await Promise.all([mkdir(workspace), mkdir(webRoot)]);
@@ -29,7 +29,7 @@ it('rejects the configured workspace or a descendant as the Web root', async () 
 });
 
 it('rejects build artifacts resolved into the configured workspace', async () => {
-  await writeFile(join(workspace, 'weave-core.js'), '');
+  await writeFile(join(workspace, 'knotu-core.js'), '');
   await symlink(workspace, join(webRoot, 'vendor'), 'junction');
   await expect(startServer({workspace, webRoot, port:0})).rejects.toThrow('必须位于工作区与隔离 worktree 之外');
 });
@@ -62,7 +62,7 @@ it('serves only built assets and keeps serving the verified bytes after startup'
     const initial = await fetch(app.url);
     expect(initial.status).toBe(200);
     expect(await initial.text()).toBe(page);
-    const core = await fetch(app.url + 'vendor/weave-core.js', {method:'HEAD'});
+    const core = await fetch(app.url + 'vendor/knotu-core.js', {method:'HEAD'});
     expect(core.status).toBe(200);
     expect(core.headers.get('content-type')).toBe('text/javascript; charset=utf-8');
     expect(Number(core.headers.get('content-length'))).toBeGreaterThan(0);

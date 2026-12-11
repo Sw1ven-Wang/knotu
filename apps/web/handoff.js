@@ -1,5 +1,5 @@
-const {phaseNames,phaseRule,describe,conditionIssue}=WeaveCore;
-const graphIssues=()=>WeaveCore.validateGraph(graph,{connected:false}).map(issue=>issue.message);
+const {phaseNames,phaseRule,describe,conditionIssue}=KnotuCore;
+const graphIssues=()=>KnotuCore.validateGraph(graph,{connected:false}).map(issue=>issue.message);
 const operators={custom:'自定义表达式',always:'始终通过',never:'不走这条线',equals:'字段等于',gte:'字段 ≥',lt:'字段 <',contains:'字段包含',round:'轮次 ≥'}
 function guardedEdit(change,undo){
  const before=new Set(graphIssues());change()

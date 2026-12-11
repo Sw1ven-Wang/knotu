@@ -1,7 +1,7 @@
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
-import type { AgentNode, Data, PoolNode } from '@weave/core';
+import type { AgentNode, Data, PoolNode } from '@knotu/core';
 import { startServer } from '../src/server.js';
 import { agent, api, app, directory, end, fixtureRoot, graph, launch, link, replaceApp, runStatus, start } from './server-fixture.js';
 
@@ -87,7 +87,7 @@ it.each(['pause','restart'] as const)('matrix pool × %s returns clean interrupt
   await vi.waitFor(()=>expect(original.every(item=>app.store.dispatch(item.id)?.process_clean===0)).toBe(true));
   if(reason==='restart'){
     await app.close({crash:true});
-    replaceApp(await startServer({workspace:directory,database:join(directory,'weave.sqlite'),port:0}));
+    replaceApp(await startServer({workspace:directory,database:join(directory,'knotu.sqlite'),port:0}));
   }else await api('runs/'+run.id+'/pause','POST',{});
   const paused=await poolState(run.id,['queued','queued']);
   expect(paused.status).toBe('paused');

@@ -1,11 +1,11 @@
-import { consultationOnly } from '@weave/core';
-import type { AgentNode, Graph } from '@weave/core';
+import { consultationOnly } from '@knotu/core';
+import type { AgentNode, Graph } from '@knotu/core';
 import type { Tool } from './agent-tools.js';
 
 export const questionLimit=4000, answerLimit=8000, contextBytes=16*1024;
 export const consultationNotice='咨询使用独立只读会话，不保证调出目标原会话的记忆。';
 export const answerTool:Tool={
-  name:'weave_answer',description:'回答当前咨询一次，收到成功回复后结束回合。',
+  name:'knotu_answer',description:'回答当前咨询一次，收到成功回复后结束回合。',
   inputSchema:{type:'object',properties:{askId:{type:'string'},answer:{type:'string',minLength:1,maxLength:answerLimit}},
     required:['askId','answer']},
 };

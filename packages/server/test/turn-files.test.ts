@@ -6,7 +6,7 @@ import { startServer } from '../src/server.js';
 import { TurnFiles } from '../src/turn-files.js';
 
 test('workspace startup revokes orphaned turn files without touching unrelated paths', async()=>{
-  const workspace=await mkdtemp(join(tmpdir(),'weave-turn-test-'));
+  const workspace=await mkdtemp(join(tmpdir(),'knotu-turn-test-'));
   const database=join(workspace,'state.sqlite');
   const files=new TurnFiles(database+'.turns');
   const stale=files.create();

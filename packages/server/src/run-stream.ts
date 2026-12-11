@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { RawData, WebSocket } from 'ws';
-import type { WeaveEvent } from '@weave/core';
+import type { KnotuEvent } from '@knotu/core';
 import { eventSummary } from './event-log.js';
 import type { Store } from './store.js';
 import type { RunView, RunSummaryDelta } from './engine/run-view.js';
@@ -89,7 +89,7 @@ export class RunStream {
       if(!peer.legacy&&(!selection||!this.includes(selection,event))){
         if(selection&&event.type==='output'&&selection.runId===event.runId&&selection.workflowId===event.workflowId){
           if(progress===undefined){
-            const summary=eventSummary(event.event as WeaveEvent);
+            const summary=eventSummary(event.event as KnotuEvent);
             progress=summary?JSON.stringify({type:'runProgress',runId:event.runId,nodeId:event.nodeId,seq:event.seq,
               dispatchId:event.dispatchId,summary}):null;
           }

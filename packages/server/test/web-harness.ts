@@ -84,9 +84,9 @@ export async function loadWeb({workflow='a',handle,claudeSandbox=true,storedOnbo
   window.Element.prototype.getAnimations=()=>[];
   window.HTMLDialogElement.prototype.showModal=function(){this.open=true;};
   window.HTMLDialogElement.prototype.close=function(){this.open=false;this.dispatchEvent(new window.Event('close'));};
-  window.localStorage.setItem('weave.managementSession','test-session');
-  if(storedOnboarding)window.localStorage.setItem('weave.onboarding.v1.'+status.workspace,storedOnboarding);
-  window.sessionStorage.setItem('weave.selectedWorkflow',workflow);
+  window.localStorage.setItem('knotu.managementSession','test-session');
+  if(storedOnboarding)window.localStorage.setItem('knotu.onboarding.v1.'+status.workspace,storedOnboarding);
+  window.sessionStorage.setItem('knotu.selectedWorkflow',workflow);
 
   function evaluate<T=unknown>(source:string):T{return new Script(source).runInContext(context);}
   function loadScript(node:HTMLScriptElement){

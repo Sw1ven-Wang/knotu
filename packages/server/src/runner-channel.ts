@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
-import type { Cli, Data, WeaveEvent } from '@weave/core';
+import type { Cli, Data, KnotuEvent } from '@knotu/core';
 import type { DeepResult } from './environment-deep.js';
 import type { DeepTurn, ExecutionRunner, RunnerTurn } from './execution-runner.js';
 import { redactSecrets } from './cli-environment.js';
@@ -101,19 +101,19 @@ function render(sections:RunnerPrompt[],paths:RunnerPaths,files:Map<string,Data>
     return {kind:'system',text:'\n\n可调用 '+example+'。'+
       (encoded?'请将实际参数 JSON 的 UTF-8 字节编码为无填充 base64url，作为 --base64 参数。':'')+
       '工具必须回连本机服务，可按已授权命令在沙箱外执行。'+
-      '若提交工具不可用则返回约定的 JSON。\n可用的 Weave 命令及参数：'+JSON.stringify(part.offers)};
+      '若提交工具不可用则返回约定的 JSON。\n可用的 Knotu 命令及参数：'+JSON.stringify(part.offers)};
   });
 }
 
 export type RunnerObservers=Pick<RunnerTurn,'onProcess'|'onCleanup'|'onPrompt'|'onPlanningAnswer'> &
-  {observe?:(event:WeaveEvent)=>void; update?:DeepTurn['update']};
+  {observe?:(event:KnotuEvent)=>void; update?:DeepTurn['update']};
 export type RemoteTurnGrant={
   paths:RunnerPaths;runId?:string;attachments:FileAttachment[];
   redeem:(ref:CredentialRef)=>ProviderConfig;
 };
 export interface RemoteRunner {
   readonly id:string;
-  execute(envelope:Extract<TurnEnvelope,{type:'turn'}>,grant:RemoteTurnGrant,observers:RunnerObservers,signal:AbortSignal):AsyncIterable<WeaveEvent>;
+  execute(envelope:Extract<TurnEnvelope,{type:'turn'}>,grant:RemoteTurnGrant,observers:RunnerObservers,signal:AbortSignal):AsyncIterable<KnotuEvent>;
   diagnose(envelope:Extract<TurnEnvelope,{type:'diagnostic'}>,observers:RunnerObservers,signal:AbortSignal):Promise<void>;
 }
 export function runnerTermination(error:unknown,signal:AbortSignal):TerminationReason{
@@ -220,7 +220,7 @@ type Request=Omit<RunnerTurn,'prompt'|'promptSections'|'secrets'> & {
 };
 export async function* runProtocolTurn(
   runner:Pick<ExecutionRunner,'runTurn'|'remote'>,address:TurnAddress,cli:Cli,request:Request,registered=new TurnResources(),link=new InProcessWire(),
-):AsyncGenerator<WeaveEvent>{
+):AsyncGenerator<KnotuEvent>{
   const {cwd,checkout,turnDirectory,tools,readOnlyRoots,externalConfigTargets,sections,redactions,runId,attachments,signal,
     onPrompt,onProcess,onCleanup,onPlanningAnswer,profile,permission,planning,...options}=request;
   const lease=registered.lease(address,permission??'workspace-write',{cwd,checkout,turnDirectory,tools,readOnlyRoots,externalConfigTargets});
@@ -253,7 +253,7 @@ export async function* executeNativeEnvelope(
   runner:Pick<ExecutionRunner,'runTurn'>,envelope:Extract<TurnEnvelope,{type:'turn'}>,
   grant:Omit<RemoteTurnGrant,'redeem'>&{redeem:(ref:CredentialRef)=>ProviderConfig|Promise<ProviderConfig>},
   observers:RunnerObservers,signal:AbortSignal,
-):AsyncGenerator<WeaveEvent>{
+):AsyncGenerator<KnotuEvent>{
   const {paths,runId,attachments}=grant;
   const profile=envelope.credential&&await grant.redeem(envelope.credential);
   const files=await localFiles(runId,envelope.artifacts,attachments,paths.turnDirectory);
@@ -270,7 +270,7 @@ export async function runProtocolDiagnostic(runner:Pick<ExecutionRunner,'runDeep
   const control=new Control(address,request.signal,request,request.secrets,link);
   const observers={
     update:(result:DeepResult)=>{control.event({type:'diagnosticUpdate',result});},
-    observe:(event:WeaveEvent)=>{control.event({type:'event',event});},
+    observe:(event:KnotuEvent)=>{control.event({type:'event',event});},
     onProcess:control.processReady,onCleanup:control.cleaned,
   };
   try{

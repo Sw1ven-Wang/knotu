@@ -9,7 +9,7 @@ import { api, app, browserAuth, directory, fixtureRoot, replaceApp, linear, agen
 
 test('resolves a CLI from an absolute external bin directory',async()=>{
   isolateCliLookup(directory);
-  vi.stubEnv('WEAVE_TEST_CLI_CODEX',undefined);
+  vi.stubEnv('KNOTU_TEST_CLI_CODEX',undefined);
   const bin=join(fixtureRoot,'fake bin');
   const binary=await writeFakeCliBinary(bin,'codex','console.log("99.1.0");');
   vi.stubEnv('PATH',bin);
@@ -22,31 +22,31 @@ test('resolves a CLI from an absolute external bin directory',async()=>{
 });
 
 test('defaults by installation until the workspace saves an explicit choice',async()=>{
-  const fake=process.env.WEAVE_TEST_CLI_CLAUDE!;
+  const fake=process.env.KNOTU_TEST_CLI_CLAUDE!;
   isolateCliLookup(directory);
-  vi.stubEnv('WEAVE_TEST_CLI_CLAUDE',undefined);
-  vi.stubEnv('WEAVE_TEST_CLI_ANTIGRAVITY',undefined);
+  vi.stubEnv('KNOTU_TEST_CLI_CLAUDE',undefined);
+  vi.stubEnv('KNOTU_TEST_CLI_ANTIGRAVITY',undefined);
   expect(await api('settings/clis')).toEqual({enabledClis:['codex']});
-  vi.stubEnv('WEAVE_TEST_CLI_CLAUDE',fake);
+  vi.stubEnv('KNOTU_TEST_CLI_CLAUDE',fake);
   expect(await api('settings/clis')).toEqual({enabledClis:['codex','claude']});
   await api('settings/clis','PUT',{cli:'claude',enabled:false});
   await app.close();
-  replaceApp(await startServer({workspace:directory,database:join(directory,'weave.sqlite'),port:0}));
+  replaceApp(await startServer({workspace:directory,database:join(directory,'knotu.sqlite'),port:0}));
   expect(await api('settings/clis')).toEqual({enabledClis:['codex']});
   await api('settings/clis','PUT',{cli:'antigravity',enabled:true});
   expect(await api('settings/clis')).toEqual({enabledClis:['codex','antigravity']});
   await api('settings/clis','PUT',{cli:'unknown',enabled:true},400);
   const crossOrigin=await fetch(app.url+'api/settings/clis',{method:'PUT',headers:{Origin:'https://example.invalid',
-    ...await browserAuth(),'X-Weave-Request':'1','Content-Type':'application/json'},body:JSON.stringify({cli:'codex',enabled:false})});
+    ...await browserAuth(),'X-Knotu-Request':'1','Content-Type':'application/json'},body:JSON.stringify({cli:'codex',enabled:false})});
   expect(crossOrigin.status).toBe(403);
 });
 
 test('keeps a formerly detected CLI enabled across restarts if it disappears',async()=>{
   isolateCliLookup(directory);
   expect((await api('settings/clis')).enabledClis).toContain('codex');
-  vi.stubEnv('WEAVE_TEST_CLI_CODEX',undefined);
+  vi.stubEnv('KNOTU_TEST_CLI_CODEX',undefined);
   await app.close();
-  replaceApp(await startServer({workspace:directory,database:join(directory,'weave.sqlite'),port:0}));
+  replaceApp(await startServer({workspace:directory,database:join(directory,'knotu.sqlite'),port:0}));
   const snapshot=await api('environment?refresh=1');
   expect(snapshot.enabledClis).toContain('codex');
   expect(snapshot.checks).toContainEqual(expect.objectContaining({
@@ -61,7 +61,7 @@ test('keeps a formerly detected CLI enabled across restarts if it disappears',as
 test('omits a disabled CLI from probes, planner options, and newly issued repair offers',async()=>{
   const marker=join(directory,'probe-marker'), binary=join(directory,'probe.mjs');
   await writeFile(binary,"import {writeFileSync} from 'node:fs';writeFileSync("+JSON.stringify(marker)+",'called');");
-  vi.stubEnv('WEAVE_TEST_CLI_CLAUDE',binary);
+  vi.stubEnv('KNOTU_TEST_CLI_CLAUDE',binary);
   await api('settings/clis','PUT',{cli:'claude',enabled:false});
   const snapshot=await api('environment?refresh=1');
   expect(snapshot.enabledClis).toEqual(['codex','antigravity']);

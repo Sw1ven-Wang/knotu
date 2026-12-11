@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { AgentNode, Data, Graph, Json } from '@weave/core';
+import type { AgentNode, Data, Graph, Json } from '@knotu/core';
 import type { DispatchRow } from './store.js';
 import { Store } from './store.js';
 import { askUserTool,canAskUser } from './human-requests.js';
@@ -32,7 +32,7 @@ export class AgentChannels {
       list.push(...supervisorTools);
       if(node.team?.permissionCeiling==='workspace-write')list.push(mergeArtifactsTool);
     }
-    for(const [kind,name,field] of [['delegate','weave_delegate','task'],['message','weave_send','body'],['ask','weave_ask','question']] as const){
+    for(const [kind,name,field] of [['delegate','knotu_delegate','task'],['message','knotu_send','body'],['ask','knotu_ask','question']] as const){
       if(dispatch.team_id&&!owner)continue;
       const targets=this.targets(graph,node.id,kind);
       if(!targets.length&&!owner)continue;
@@ -41,9 +41,9 @@ export class AgentChannels {
           ...(kind==='delegate'?{inputs:{type:'object'}}:kind==='ask'?{context:{type:'object'},
             artifacts:{type:'array',items:{type:'object'},maxItems:4}}:{})},required:['to',field]}});
     }
-    if(dispatch.turn_kind==='delegate')list.push({name:'weave_reply',description:'提交当前委托的结果。当前委托 ID 随任务提供。',
+    if(dispatch.turn_kind==='delegate')list.push({name:'knotu_reply',description:'提交当前委托的结果。当前委托 ID 随任务提供。',
       inputSchema:{type:'object',properties:{delegation_id:{type:'string'},result:{type:'object'},context_summary:{type:'string'}},required:['delegation_id','result']}});
-    if(dispatch.turn_kind==='message')return list.filter(tool=>tool.name==='weave_send');
+    if(dispatch.turn_kind==='message')return list.filter(tool=>tool.name==='knotu_send');
     return list;
   }
 

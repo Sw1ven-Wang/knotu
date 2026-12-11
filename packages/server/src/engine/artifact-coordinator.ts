@@ -1,8 +1,8 @@
 import { conflictFiles } from '../artifacts.js';
 import { git } from '../worktrees.js';
 import { randomUUID } from 'node:crypto';
-import { ancestors, artifactDeliverySources, commit, fail, getNode, resume, schema, summarize } from '@weave/core';
-import type { ControlNode, Data, Graph, Json, RunState, Token, Transition } from '@weave/core';
+import { ancestors, artifactDeliverySources, commit, fail, getNode, resume, schema, summarize } from '@knotu/core';
+import type { ControlNode, Data, Graph, Json, RunState, Token, Transition } from '@knotu/core';
 import { manualReplayNotice } from '../turn-failure.js';
 import { HttpError } from '../store.js';
 import type { DispatchRow, RunRow } from '../store.js';
@@ -175,7 +175,7 @@ export class RunArtifacts {
       this.ctx.store.db.prepare('UPDATE artifact_conflicts SET agent=? WHERE run_id=?').run(dispatchId,id);
     });
     const dispatch=this.ctx.store.dispatch(dispatchId)!;
-    const prompt=node.prompt+'\n\n请只编辑冲突文件来解决当前 Git 合并。文件处理完即可结束，Weave 会检查并暂存。冲突文件：'+JSON.stringify(conflict.files);
+    const prompt=node.prompt+'\n\n请只编辑冲突文件来解决当前 Git 合并。文件处理完即可结束，Knotu 会检查并暂存。冲突文件：'+JSON.stringify(conflict.files);
     this.ctx.track(dispatchId,async signal=>{
       let status:'done'|'failed'='done';
       try{

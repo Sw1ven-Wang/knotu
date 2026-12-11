@@ -1,7 +1,7 @@
 import { planningSchema } from './planning-schema.js';
 import { randomUUID } from 'node:crypto';
-import { compilePlan, diffGraphs, dynamicTeamGraph, PlanPatchError, samePlanValue, validatePlan } from '@weave/core';
-import type { Cli, CompilePlanEnv, Data, Graph, Json } from '@weave/core';
+import { compilePlan, diffGraphs, dynamicTeamGraph, PlanPatchError, samePlanValue, validatePlan } from '@knotu/core';
+import type { Cli, CompilePlanEnv, Data, Graph, Json } from '@knotu/core';
 import { planningExcerpt } from './cli-environment.js';
 import type { Engine, Publish } from './engine.js';
 import { graphFrom } from './graph.js';

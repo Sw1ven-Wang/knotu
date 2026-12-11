@@ -1,4 +1,4 @@
-const {compileCondition}=WeaveCore;
+const {compileCondition}=KnotuCore;
 function expressionPane(from,phase,condition){
  const fields=outputCatalog(from),round=phase==='first'?1:2
  const placeholder=fields.find(f=>f.type==='boolean')

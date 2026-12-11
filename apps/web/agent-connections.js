@@ -428,7 +428,7 @@ function openEnvironment({fresh=false,notice,focusCheck}={}){
   try{
    const response=await fetch('/api/environment?stream=1'+(force?'&refresh=1':''),{
     credentials:'same-origin',headers:managementHeaders(),cache:'no-store',signal:AbortSignal.timeout(15000)});
-   if(!response.ok||!response.body)throw Error('无法读取本机检测结果，请检查 Weave 服务。');
+   if(!response.ok||!response.body)throw Error('无法读取本机检测结果，请检查 Knotu 服务。');
    let pending='';
    for await(const chunk of response.body.pipeThrough(new TextDecoderStream())){
     pending+=chunk;

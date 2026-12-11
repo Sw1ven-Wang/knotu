@@ -1,7 +1,7 @@
 import { adapters } from './adapters/index.js';
 import { randomUUID } from 'node:crypto';
-import { samePlanValue } from '@weave/core';
-import type { AgentNode, Cli, Graph, TeamPolicy, WeaveEvent } from '@weave/core';
+import { samePlanValue } from '@knotu/core';
+import type { AgentNode, Cli, Graph, TeamPolicy, KnotuEvent } from '@knotu/core';
 import { providerForCli } from './providers.js';
 import { HttpError } from './store.js';
 import type { DispatchRow, Store } from './store.js';
@@ -25,17 +25,17 @@ const elapsed=(ledger:Ledger,now=monotonicNow())=>ledger.elapsed_ms+
   (ledger.active_count>0&&ledger.active_since!==null?Math.max(0,now-ledger.active_since):0);
 
 export const supervisorTools:Tool[] = [
-  { name:'weave_spawn',description:'招募成员并立刻排队首个委托。默认只读，可根据团队策略请求工作区可写。重发同一 requestKey 不会重新执行。',
+  { name:'knotu_spawn',description:'招募成员并立刻排队首个委托。默认只读，可根据团队策略请求工作区可写。重发同一 requestKey 不会重新执行。',
     inputSchema:{type:'object',properties:{requestKey:{type:'string'},name:{type:'string'},cli:{type:'string'},prompt:{type:'string'},
       task:{type:'string'},inputs:{type:'object'},permission:{type:'string',enum:['read-only','workspace-write']},workspace:{type:'string',enum:['shared','worktree']}},
     required:['requestKey','name','cli','prompt','task']} },
-  { name:'weave_dismiss',description:'解散当前团队中的空闲成员。',inputSchema:{type:'object',
+  { name:'knotu_dismiss',description:'解散当前团队中的空闲成员。',inputSchema:{type:'object',
     properties:{memberId:{type:'string'}},required:['memberId']} },
   conveneTool,
 ];
 
 export const mergeArtifactsTool:Tool={
-  name:'weave_merge_artifacts',description:'合并本次运行的 2–8 个 Git 产物。冲突时返回文件列表，可将原始产物委托给可写成员解决。',
+  name:'knotu_merge_artifacts',description:'合并本次运行的 2–8 个 Git 产物。冲突时返回文件列表，可将原始产物委托给可写成员解决。',
   inputSchema:{type:'object',properties:{artifacts:{type:'array',minItems:2,maxItems:8,items:{type:'object'}}},required:['artifacts']},
 };
 const budgetError='主管团队派发预算已用完。';
@@ -214,7 +214,7 @@ export class Supervisor {
     this.store.log(runId,[{title:'追加团队预算',nodeId:ledger.owner_node,output:JSON.stringify({ownerNode:ledger.owner_node,before,after})}]);
   }
 
-  usage(attempt:TeamAttempt,event:Extract<WeaveEvent,{kind:'usage'}>) {
+  usage(attempt:TeamAttempt,event:Extract<KnotuEvent,{kind:'usage'}>) {
     const units=(value?:number)=>Number.isSafeInteger(value)&&value!>=0?value!:null;
     this.store.db.prepare(`UPDATE team_attempts SET input_tokens=coalesce(coalesce(input_tokens,0)+?,input_tokens),
       output_tokens=coalesce(coalesce(output_tokens,0)+?,output_tokens),

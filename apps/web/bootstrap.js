@@ -1,15 +1,15 @@
-sessionStorage.removeItem('weave.serverToken');
+sessionStorage.removeItem('knotu.serverToken');
 const authFragment=new URLSearchParams(location.hash.slice(1));
 const bootstrapNonce=authFragment.get('bootstrap');
 if(bootstrapNonce||authFragment.has('token'))history.replaceState(null,'',location.pathname+location.search);
-const managementSessionKey='weave.managementSession';
+const managementSessionKey='knotu.managementSession';
 const managementKey=()=>localStorage.getItem(managementSessionKey);
 function managementHeaders(){
  const key=managementKey();
- if(!key)throw Error('请重新打开终端提供的 Weave 引导地址。');
- return {'X-Weave-Request':'1','X-Weave-Session':key};
+ if(!key)throw Error('请重新打开终端提供的 Knotu 引导地址。');
+ return {'X-Knotu-Request':'1','X-Knotu-Session':key};
 }
-const selectedWorkflowKey='weave.selectedWorkflow';
+const selectedWorkflowKey='knotu.selectedWorkflow';
 const webState={designs:[],workflow:null,run:null,status:null};
 
 async function cliApi(path,method='GET',body){
@@ -22,12 +22,12 @@ async function cliApi(path,method='GET',body){
    body:body==null?undefined:JSON.stringify(body)
   });
  }catch{
-  const error=Error('无法连接本机 Weave 服务。');error.connectionLost=true;throw error;
+  const error=Error('无法连接本机 Knotu 服务。');error.connectionLost=true;throw error;
  }
  const data=await response.json().catch(()=>undefined);
- if(data===undefined)throw Error('Weave 服务返回了无效响应。');
+ if(data===undefined)throw Error('Knotu 服务返回了无效响应。');
  if(!response.ok){
-  const error=Error(data?.error||'Weave 服务返回了无效响应。');
+  const error=Error(data?.error||'Knotu 服务返回了无效响应。');
   error.data=data;error.status=response.status;error.connectionLost=[401,403].includes(response.status);throw error;
  }
  return data;
@@ -43,13 +43,13 @@ function loadScript(src){
 async function boot(){
  if(bootstrapNonce){
   const response=await fetch('/bootstrap',{method:'POST',credentials:'same-origin',
-   headers:{'X-Weave-Request':'1','Content-Type':'application/json'},body:JSON.stringify({nonce:bootstrapNonce})});
+   headers:{'X-Knotu-Request':'1','Content-Type':'application/json'},body:JSON.stringify({nonce:bootstrapNonce})});
   // A second tab can already have the cookie from the first tab's exchange.
   if(response.ok){
    const data=await response.json();
    if(!data.sessionKey)throw Error('服务未返回管理会话凭据。');
    localStorage.setItem(managementSessionKey,data.sessionKey);
-  }else if(response.status!==401)throw Error('无法完成 Weave 引导，请重新打开终端给出的地址。');
+  }else if(response.status!==401)throw Error('无法完成 Knotu 引导，请重新打开终端给出的地址。');
  }
  [webState.status,webState.designs,webState.providers]=await Promise.all([cliApi('status'),cliApi('workflows'),cliApi('providers')]);
  const previous=sessionStorage.getItem(selectedWorkflowKey);
@@ -57,7 +57,7 @@ async function boot(){
  if(selected){
   const [workflow,runs]=await Promise.all([cliApi('workflows/'+selected.id),cliApi('workflows/'+selected.id+'/runs')]);
   webState.workflow=workflow;
-  const pinned=sessionStorage.getItem('weave.pendingRun.'+selected.id);
+  const pinned=sessionStorage.getItem('knotu.pendingRun.'+selected.id);
   const run=runs.find(item=>item.id===pinned)||runs.find(item=>item.status==='running')||runs[0];
   if(run&&!(webState.status.runStreamVersion===1&&document.hidden)){
    webState.run=await cliApi('runs/'+run.id);
@@ -66,7 +66,7 @@ async function boot(){
    }
   }
  }
- for(const src of ['vendor/weave-core.js','icons.js','editor.js','protocol.js','contracts.js','agents.js','cli-catalog.js','cli-design.js','blueprints.js'])await loadScript(src);
+ for(const src of ['vendor/knotu-core.js','icons.js','editor.js','protocol.js','contracts.js','agents.js','cli-catalog.js','cli-design.js','blueprints.js'])await loadScript(src);
  if(!webState.workflow){
   webState.workflow=await cliApi('workflows','POST',{graph:createCliDesign()});
   webState.designs=await cliApi('workflows');

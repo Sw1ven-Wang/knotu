@@ -93,7 +93,7 @@ test('serves authenticated stream snapshots and scopes actual WebSocket subscrip
   const create=async(name:string)=>api('workflows','POST',{graph:linear(name,agent('a','codex',{permission:'read-only'}))},201);
   const selected=await create('已订阅');
   const other=await create('仅计数');
-  const socket=new WebSocket(app.url.replace(/^http/,'ws')+'api/events?stream=1',['weave','session.'+auth['X-Weave-Session']],
+  const socket=new WebSocket(app.url.replace(/^http/,'ws')+'api/events?stream=1',['knotu','session.'+auth['X-Knotu-Session']],
     {origin:new URL(app.url).origin,headers:{Cookie:auth.Cookie}});
   const updates:Record<string,any>[]=[];
   socket.on('message',frame=>updates.push(JSON.parse(frame.toString())));

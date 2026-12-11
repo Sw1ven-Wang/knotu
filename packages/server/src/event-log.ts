@@ -1,17 +1,17 @@
-import type { WeaveEvent } from '@weave/core';
+import type { KnotuEvent } from '@knotu/core';
 import { redactObservability } from './cli-environment.js';
 import type { DispatchRow, Store } from './store.js';
 import type { PromptSection } from './turn-prompt.js';
 
 const eventLimit=256*1024, dispatchLimit=32*1024*1024, pageLimit=2*1024*1024;
 
-export function eventSummary(event:WeaveEvent){
+export function eventSummary(event:KnotuEvent){
   const value=event.kind==='tool_call'?'调用 '+event.name:event.kind==='command'?'执行命令':
     event.kind==='message'||event.kind==='error'?event.text:undefined;
   return value?.replace(/\s+/g,' ').trim().slice(0,160);
 }
 
-function bounded(event:WeaveEvent):WeaveEvent {
+function bounded(event:KnotuEvent):KnotuEvent {
   const serialized=JSON.stringify(event);
   if(Buffer.byteLength(serialized)<=eventLimit)return event;
   // Reserve enough room for escaping the retained text and for the event envelope.
@@ -26,7 +26,7 @@ function bounded(event:WeaveEvent):WeaveEvent {
 /** Indexed, append-only SQLite events with atomic metadata and bounded cursor reads. */
 export class EventLogStore {
   constructor(private readonly store:Store,private readonly secrets:()=>string[]){}
-  append(dispatch:DispatchRow,seq:number,input:WeaveEvent){
+  append(dispatch:DispatchRow,seq:number,input:KnotuEvent){
     const event=bounded(redactObservability(input,this.secrets()));
     const payload=JSON.stringify(event),size=Buffer.byteLength(payload),summary=eventSummary(event);
     const db=this.store.db;
@@ -51,7 +51,7 @@ export class EventLogStore {
   }
 
   page(id:string,{after,before,tail=200}:{after?:number;before?:number;tail?:number}={}){
-    const rows:{seq:number;event:WeaveEvent}[]=[];
+    const rows:{seq:number;event:KnotuEvent}[]=[];
     let bytes=0,more=false;
     const earlier=after===undefined;
     const filter=earlier?(before===undefined?'':' AND seq<?'):' AND seq>?';
@@ -61,7 +61,7 @@ export class EventLogStore {
       const payload=String(row.payload_json);
       bytes+=Buffer.byteLength(payload);
       if(rows.length>=tail||rows.length&&bytes>pageLimit){more=true;break;}
-      rows.push({seq:Number(row.seq),event:JSON.parse(payload) as WeaveEvent});
+      rows.push({seq:Number(row.seq),event:JSON.parse(payload) as KnotuEvent});
     }
     if(earlier)rows.reverse();
     const first=rows[0]?.seq;

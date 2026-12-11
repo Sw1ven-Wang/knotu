@@ -44,7 +44,7 @@ test.each([
   ['hard failure','',1,/fake failure/],
 ])('bounds retries for %s',async(_name,flag,attempts,reason)=>{
   await app.close();
-  replaceApp(await startServer({workspace:directory,database:join(directory,'weave.sqlite'),port:0,rateRetries:2,retryDelayMs:20}));
+  replaceApp(await startServer({workspace:directory,database:join(directory,'knotu.sqlite'),port:0,rateRetries:2,retryDelayMs:20}));
   const probe=join(directory,'attempts');
   const run=await launch(linear('Attempt',agent('a','codex',{prompt:
     '[node=a] '+flag+' [fail-until='+join(directory,'never-create')+'] [probe='+probe+']',
@@ -66,13 +66,13 @@ test.each([
 
 async function reopen(options:Partial<Parameters<typeof startServer>[0]>={}){
   await app.close();
-  replaceApp(await startServer({workspace:directory,database:join(directory,'weave.sqlite'),port:0,retryDelayMs:20,...options}));
+  replaceApp(await startServer({workspace:directory,database:join(directory,'knotu.sqlite'),port:0,retryDelayMs:20,...options}));
 }
 
 test('delivers the same queued mail on both transient attempts',async()=>{
   await reopen();
   const mail=join(fixtureRoot,'mail.ndjson');
-  const sender=agent('sender','codex',{prompt:'[node=sender] '+tool('weave_send',{to:'receiver',body:'测试邮件正文'})});
+  const sender=agent('sender','codex',{prompt:'[node=sender] '+tool('knotu_send',{to:'receiver',body:'测试邮件正文'})});
   const receiver=agent('receiver','codex',{prompt:'[node=receiver] [retry-once='+join(fixtureRoot,'retry')+'] [mail-check='+mail+']'});
   const design=linear('邮件续试',sender,receiver);
   design.channels=[channel('sender','receiver',['message'])];
@@ -154,7 +154,7 @@ test.each([['codex','partial'],['claude','partial'],['antigravity','partial'],['
 
 test('quota pause retries the same delegated task without waking the parent early',async()=>{
   await reopen();
-  const lead=agent('lead','codex',{prompt:'[node=lead] '+tool('weave_delegate',{to:'member',task:'检查材料'})});
+  const lead=agent('lead','codex',{prompt:'[node=lead] '+tool('knotu_delegate',{to:'member',task:'检查材料'})});
   const member=agent('member','codex',{prompt:'[node=member] [quota-once='+join(fixtureRoot,'delegation')+']'});
   const design=linear('委托额度',lead);
   design.nodes.push(member);

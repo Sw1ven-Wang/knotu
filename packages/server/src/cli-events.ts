@@ -1,15 +1,15 @@
-import type { Cli, WeaveEvent } from '@weave/core';
+import type { Cli, KnotuEvent } from '@knotu/core';
 import { adapters } from './adapters/index.js';
 import type { CliAdapterSpec, NormalizedEvent } from './adapters/types.js';
 export { packet } from './adapters/protocol.js';
 
 export const normalizeEvent = (cli:Cli,value:unknown):NormalizedEvent=>adapters[cli].normalize(value);
 
-/** Join adjacent Antigravity text deltas before they consume Weave event slots. */
+/** Join adjacent Antigravity text deltas before they consume Knotu event slots. */
 export function streamEvents(cli:Cli|CliAdapterSpec){
   const spec=typeof cli==='string'?adapters[cli]:cli;
   let pending:{id:string;kind:'message'|'reasoning';text:string}|undefined;
-  const flush=():WeaveEvent[]=>{
+  const flush=():KnotuEvent[]=>{
     if(!pending)return [];
     const {kind,text}=pending;
     pending=undefined;

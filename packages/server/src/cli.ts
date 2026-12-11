@@ -9,7 +9,7 @@ async function main() {
   if(command==='mcp'||command==='tool'){
     const name=command==='tool'?args.shift():undefined;
     const {values}=parseArgs({args,options:{'credential-file':{type:'string'},json:{type:'string'}}});
-    const path=values['credential-file']??process.env.WEAVE_TURN_FILE;
+    const path=values['credential-file']??process.env.KNOTU_TURN_FILE;
     if(!path)throw Error('缺少回合授权文件。');
     if(command==='mcp')return (await import('./mcp.js')).serveMcp(path);
     if(!name||!values.json)throw Error('请指定工具名称和 --json 参数。');
@@ -48,7 +48,7 @@ async function main() {
     }finally{unlock();}
     return;
   }
-  if (command !== 'start') throw Error('用法：weave start --workspace <目录> [--port 4777] [--max-cli 2] [--runner-process]，或 weave gc --workspace <目录> [--workflow ID] [--preview] [--include-results] [--worktree-retention-days 天数]');
+  if (command !== 'start') throw Error('用法：knotu start --workspace <目录> [--port 4777] [--max-cli 2] [--runner-process]，或 knotu gc --workspace <目录> [--workflow ID] [--preview] [--include-results] [--worktree-retention-days 天数]');
   const { values } = parseArgs({ args, options: {
     workspace: { type: 'string' }, port: { type: 'string', default: '4777' }, 'max-cli': { type: 'string', default: '2' }, 'runner-process':{type:'boolean'},
     'turn-timeout':{type:'string',default:'1800'},'idle-timeout':{type:'string',default:'300'},

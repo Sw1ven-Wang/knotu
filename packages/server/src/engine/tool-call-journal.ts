@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { Data } from '@weave/core';
+import type { Data } from '@knotu/core';
 import { wire } from '../runner-protocol.js';
 import type { TurnAddress } from '../runner-protocol.js';
 import { HttpError } from '../store.js';

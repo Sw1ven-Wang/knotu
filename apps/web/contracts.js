@@ -1,8 +1,8 @@
 const def=(name,type,note,publish='')=>({name,type,note,publish})
 const input=(name,type,source,first=true,rework=true)=>({name,type,source,first,rework})
-const {goalInput,schema,validFieldName,hasInputSource}=WeaveCore;
-const ancestors=id=>WeaveCore.ancestors(graph,id);
-const inputSources=n=>WeaveCore.inputSources(graph,n);
+const {goalInput,schema,validFieldName,hasInputSource}=KnotuCore;
+const ancestors=id=>KnotuCore.ancestors(graph,id);
+const inputSources=n=>KnotuCore.inputSources(graph,n);
 function availableName(base,taken){
  let name=base;
  for(let i=2;taken.has(name);i++){

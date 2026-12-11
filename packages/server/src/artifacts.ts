@@ -2,15 +2,15 @@ import { createHash, randomUUID } from 'node:crypto';
 import { constants, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { mkdir, open, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, isAbsolute, join, relative, sep } from 'node:path';
-import type { AgentNode, Data } from '@weave/core';
-import { schema } from '@weave/core';
+import type { AgentNode, Data } from '@knotu/core';
+import { schema } from '@knotu/core';
 import { git, head, shortRun, Worktrees } from './worktrees.js';
 import { HttpError, Store } from './store.js';
 import type { DispatchRow, RunRow } from './store.js';
 
 export type Artifact = Data & {id:string; kind:'git-commit'|'file'; sha:string};
 type Release = {sha:string; branch:string; merged_sha:string|null};
-const identity = (name: string) => ['-c','user.name=Weave Agent ('+name.replace(/[\x00-\x1f<>]/g,' ').slice(0,100)+')','-c','user.email=weave@localhost'];
+const identity = (name: string) => ['-c','user.name=Knotu Agent ('+name.replace(/[\x00-\x1f<>]/g,' ').slice(0,100)+')','-c','user.email=knotu@localhost'];
 export const conflictFiles = async (path:string) => (await git(path,['diff','--name-only','--diff-filter=U','-z'])).split('\0').filter(Boolean);
 const changes = (path:string) => git(path,['status','--porcelain=v1','--untracked-files=all','--ignore-submodules=all']);
 const policy = ['-c','merge.ff=false','-c','merge.gpgSign=false'];
@@ -73,10 +73,10 @@ export class Artifacts {
       "SELECT id,sha,kind,tree,parent FROM artifacts WHERE run_id=? AND node=? AND kind='git-commit' AND sha=? AND parent=? AND dispatch IS NULL"
     ).get(row.id,node,sha,parent) as Artifact|undefined:undefined;
     const artifact=previous??this.record(row.id,node,dispatch,{kind:'git-commit',sha,tree,parent});
-    if(!previous)await git(this.trees.workspace,['update-ref','refs/weave/artifacts/'+artifact.id,sha,'0'.repeat(sha.length)]);
+    if(!previous)await git(this.trees.workspace,['update-ref','refs/knotu/artifacts/'+artifact.id,sha,'0'.repeat(sha.length)]);
     const checkout=(await git(cwd,['rev-parse','--show-toplevel'])).trim();
     const ref=this.store.db.prepare('SELECT branch FROM worktrees WHERE path=?').get(checkout)?.branch;
-    if(typeof ref==='string'&&ref.startsWith('refs/weave/runs/'+row.id+'/'))
+    if(typeof ref==='string'&&ref.startsWith('refs/knotu/runs/'+row.id+'/'))
       await git(this.trees.workspace,['update-ref',ref,sha]);
     return artifact;
   }
@@ -211,7 +211,7 @@ export class Artifacts {
       const committed=await git(cwd,['diff','--raw','--no-renames','--ignore-submodules=none','-z',initialHead,'HEAD','--']);
       if([staged,committed].some(raw=>raw.split('\0').some((part,index)=>index%2===0&&/^:(?:160000 [0-7]+|[0-7]+ 160000) /.test(part))))
         throw Error('产物包含 Git 子模块或嵌套仓库变更，拒绝快照。');
-      if(staged)await git(cwd,[...identity(node.name),'commit','-m','Weave run '+row.id+' node '+node.id+' dispatch '+dispatch.id]);
+      if(staged)await git(cwd,[...identity(node.name),'commit','-m','Knotu run '+row.id+' node '+node.id+' dispatch '+dispatch.id]);
       if(await head(cwd)!==initialHead)snapshot=await this.commitRef(row,node.id,dispatch.id,cwd,initialHead);
       else if(retainedCandidate?.sha===initialHead)snapshot=retainedCandidate;
     }
@@ -272,7 +272,7 @@ export class Artifacts {
     return this.commitRef(row,node.id,null,cwd,base);
   }
   private releaseBranch(runId:string){
-    return 'weave/result/'+shortRun(runId);
+    return 'knotu/result/'+shortRun(runId);
   }
 
   async findReleaseRef(runId:string,sha:string){

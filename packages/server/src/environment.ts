@@ -10,8 +10,8 @@ import { access, readFile, stat, statfs } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { availableParallelism, freemem, platform, release, tmpdir } from 'node:os';
 import { dirname, isAbsolute, relative, sep } from 'node:path';
-import type { Cli, Graph, Permission } from '@weave/core';
-import { CLI_CATALOG, schema, validateGraph, worktreeDefaults } from '@weave/core';
+import type { Cli, Graph, Permission } from '@knotu/core';
+import { CLI_CATALOG, schema, validateGraph, worktreeDefaults } from '@knotu/core';
 import { cliEnvironment, redactSecrets } from './cli-environment.js';
 import { cliIds, commands, resolveCommand, verifiedVersions } from './runner.js';
 import { cliForProvider, isLoopbackHost, providerForCli, Providers } from './providers.js';
@@ -148,16 +148,16 @@ export class Environment {
     const git=(args:string[],signal:AbortSignal)=>this.child(active=>command(
       ['git'],gitArgs(this.workspace,args),this.workspace,gitEnv,active),signal);
     const probes:Probe[]=[
-      {id:'host.node',label:'Node.js',run:()=>Number(process.versions.node.split('.')[0])>=24?ok(process.version):fail('Weave 需要 Node.js 24 或更新版本。',{text:'更新 Node.js 并重新启动 Weave。'})},
-      {id:'host.weave',label:'Weave',run:async()=>ok('版本 '+JSON.parse(await readFile(new URL('../package.json',import.meta.url),'utf8')).version)},
+      {id:'host.node',label:'Node.js',run:()=>Number(process.versions.node.split('.')[0])>=24?ok(process.version):fail('Knotu 需要 Node.js 24 或更新版本。',{text:'更新 Node.js 并重新启动 Knotu。'})},
+      {id:'host.knotu',label:'Knotu',run:async()=>ok('版本 '+JSON.parse(await readFile(new URL('../package.json',import.meta.url),'utf8')).version)},
       {id:'host.platform',label:'平台',run:()=>ok(platform()+' '+process.arch+' · '+release())},
       {id:'host.outer-isolation',label:'外层隔离',run:()=>{
         const warning=staticIsolationWarning(undefined,undefined,this.staticIsolation());
         return warning?warn(warning):ok((probeBwrap().nested?'Bubblewrap 外层和嵌套命名空间可用。':'Bubblewrap 外层命名空间可用，嵌套不可用。')+' '+homeIsolationMessage('isolated'));
       }},
-      {id:'host.workspace',label:'项目目录',run:async()=>{try{return (await stat(this.workspace)).isDirectory()?ok(redact(this.workspace)):fail('项目路径不是目录。');}catch{return fail('项目目录无法访问。',{text:'确认目录存在，再以正确路径启动 Weave。'});}}},
+      {id:'host.workspace',label:'项目目录',run:async()=>{try{return (await stat(this.workspace)).isDirectory()?ok(redact(this.workspace)):fail('项目路径不是目录。');}catch{return fail('项目目录无法访问。',{text:'确认目录存在，再以正确路径启动 Knotu。'});}}},
       {id:'host.tmp',label:'隔离路径',run:()=>isTemporaryWorkspace(this.workspace)?warn('项目位于临时目录，隔离项目的 Git 元数据可能在沙箱可写范围内。',{text:'将项目移到非临时目录后再使用隔离。'}):ok('项目位于非临时目录。')},
-      {id:'host.state',label:'状态目录',run:async()=>{try{await access(this.state,constants.W_OK);return ok('状态目录可写。',redact(this.state));}catch{return fail('状态目录不可写。',{text:'检查 Weave 状态目录的权限和磁盘。'});}}},
+      {id:'host.state',label:'状态目录',run:async()=>{try{await access(this.state,constants.W_OK);return ok('状态目录可写。',redact(this.state));}catch{return fail('状态目录不可写。',{text:'检查 Knotu 状态目录的权限和磁盘。'});}}},
       {id:'host.disk',label:'磁盘空间',run:async()=>{
         const fs=await statfs(this.state), free=fs.bavail*fs.bsize;
         const summary='状态磁盘剩余 '+(free/gib).toFixed(1)+' GiB。';
@@ -206,7 +206,7 @@ export class Environment {
         if(version===verified)return ok(version+' · 已验证版本',detail);
         const sameMajor=version.split('.')[0]===verified.split('.')[0];
         return warn(version+(sameMajor?' · 同主版本未测，通常可用。':' · 跨主版本未测。')+
-          '可运行深度检测确认。',undefined,detail+'\nWeave 已验证 '+verified+'。');
+          '可运行深度检测确认。',undefined,detail+'\nKnotu 已验证 '+verified+'。');
       });
       add('login','登录',async signal=>{
         if(!argv)return skip('安装后可检查登录。');
@@ -217,7 +217,7 @@ export class Environment {
         return login.parse(result,detail)??warn('登录命令未返回可识别的状态，请在本机确认。',{text:'在终端执行登录状态命令。',command:args.join(' ')},detail);
       });
       for(const [permission,label] of Object.entries(permissions))add('permission.'+permission,label,()=>argv?checkPermission(cli,permission as Permission):skip('安装后可检查权限档。'));
-      add('tools','Weave 工具接入',()=>ok(adapter.mcp?'MCP 接入 weave_submit、委托与消息。':'获准的回合命令，或最终 JSON 交付。'));
+      add('tools','Knotu 工具接入',()=>ok(adapter.mcp?'MCP 接入 knotu_submit、委托与消息。':'获准的回合命令，或最终 JSON 交付。'));
       add('resume','会话续接',()=>ok('支持通过会话 ID 续接。'));
       add('provider','提供方配置',()=>(adapter.providerKind?ok:na)(adapter.providerSummary));
     }

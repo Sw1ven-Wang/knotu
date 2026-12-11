@@ -9,7 +9,7 @@
       "node"
     ],
     "paths": {
-      "@weave/core": [
+      "@knotu/core": [
         "../core/src/index.ts"
       ]
     }

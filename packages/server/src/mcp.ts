@@ -6,7 +6,7 @@ import { toolClient } from './agent-tools.js';
 
 export async function serveMcp(path: string) {
   const call=toolClient(path);
-  const server=new Server({name:'weave',version:'0.0.0'},{capabilities:{tools:{}}});
+  const server=new Server({name:'knotu',version:'0.0.0'},{capabilities:{tools:{}}});
   server.setRequestHandler(ListToolsRequestSchema,async()=>({tools:(await call({action:'list'})).tools??[]}));
   const connectionId=randomUUID();
   server.setRequestHandler(CallToolRequestSchema,async({params},context)=>{

@@ -1,16 +1,16 @@
-# Weave 架构设计（第一阶段）
+# Knotu 架构设计（第一阶段）
 
-> Weave：通过可视化流程图编排本机原生 CLI Agent（Codex、Claude Code、Antigravity CLI）。
+> Knotu：通过可视化流程图编排本机原生 CLI Agent（Codex、Claude Code、Antigravity CLI）。
 > 不重写任何 Agent，只通过框架和协议编排。本文是开发的唯一设计依据；与实现冲突时先改本文再改代码。
 
 ## 0. 已确定的决定
 
 | 项 | 决定 |
 |---|---|
-| 基础 | 在 Relay v24 demo 上演进，产品名全部改为 Weave |
+| 基础 | 在 Relay v24 demo 上演进，产品名全部改为 Knotu |
 | 语言 | TypeScript + Node.js 24 LTS；前端暂保持原生 JS，共享逻辑放进 TS 包 |
 | 平台 | 优先 Windows、Linux；macOS 以后 |
-| 部署 | 本机优先：一个 `weave` 进程同时提供 Web 界面、编排引擎、SQLite、Runner，只监听 127.0.0.1 |
+| 部署 | 本机优先：一个 `knotu` 进程同时提供 Web 界面、编排引擎、SQLite、Runner，只监听 127.0.0.1 |
 | 节点 | 一个 Agent 节点 = 一个 Agent 会话（一个全新的 Agent） |
 | 会话形态 | 无界面（headless）模式；点击节点可查看该 Agent 的真实会话内容 |
 | 接管 | 任务执行中不可接管；结束后可在面板继续对话（headless resume），并给出终端 resume 命令 |
@@ -23,15 +23,15 @@
 ## 1. 仓库结构
 
 ```
-weave/
+knotu/
   package.json            # npm workspaces
   packages/core/          # 纯 TS，无 I/O：图类型、校验、条件表达式、字段映射、契约校验、调度状态机
   packages/server/        # Node：HTTP + WebSocket、SQLite、调度器、Runner、CLI 适配器、MCP 服务
-  apps/web/               # 原 v24 前端（原生 JS），由 server 静态提供；通过构建产物 weave-core.js 使用 core
+  apps/web/               # 原 v24 前端（原生 JS），由 server 静态提供；通过构建产物 knotu-core.js 使用 core
   docs/
 ```
 
-- `packages/core` 打包成 ESM（server 用）和 IIFE 全局 `WeaveCore`（web 用），前后端用同一份校验与路由逻辑。
+- `packages/core` 打包成 ESM（server 用）和 IIFE 全局 `KnotuCore`（web 用），前后端用同一份校验与路由逻辑。
 - 测试：vitest。core 必须有单元测试；server 有集成测试，用"假 CLI"（一个模拟 codex/claude 输出格式的 Node 脚本）跑端到端，不依赖真实模型。
 - Windows 与 Linux 都要能 `npm ci && npm test && npm start`。
 
@@ -89,7 +89,7 @@ Agent 节点（原 `type:'cli'`）新增：
 `packages/server/src/execution-runner.ts` 定义执行机器的接口，`LocalExecutionRunner` 是默认实现。主要回合契约如下。
 
 ```ts
-runTurn(cli: Cli, turn: RunnerTurn): AsyncIterable<WeaveEvent>
+runTurn(cli: Cli, turn: RunnerTurn): AsyncIterable<KnotuEvent>
 stopOrphanProcess(identity: ProcessIdentity): Promise<boolean>
 ```
 
@@ -102,7 +102,7 @@ stopOrphanProcess(identity: ProcessIdentity): Promise<boolean>
 
 ### 4.2 会话调度器（每个 agent_session 一个）
 - 一个会话同一时间只跑一个回合（turn）。会话忙时新任务排队。
-- 回合输入 = 任务 prompt（角色指令 + 本步任务 + 输入数据 JSON + 交付字段说明 + 可用的 Weave 工具说明）。上游输出作为**数据**注入，标注为不可信内容。
+- 回合输入 = 任务 prompt（角色指令 + 本步任务 + 输入数据 JSON + 交付字段说明 + 可用的 Knotu 工具说明）。上游输出作为**数据**注入，标注为不可信内容。
 - `fresh`：每个 dispatch 开新 CLI 会话。`run`：本 Run 内第一次开新会话，之后 resume。`persistent`：按 (workflow, node) 复用，跨 Run resume。
 
 ### 4.3 CLI 适配器接口
@@ -115,27 +115,27 @@ stopOrphanProcess(identity: ProcessIdentity): Promise<boolean>
 
 新增 CLI 时，在核心目录登记静态能力，在 `adapters/` 实现该 CLI 的声明与协议，并在服务端注册表登记实例。`runner.ts` 复用进程启动、输出限制、超时、事件管道及兼容回退。当前前端的品牌、引导和常用模板仍使用原有三种 CLI 的配置。
 
-- Codex：`codex exec --json [resume <id>]`，从 JSONL 事件取 thread/session id；MCP 和提供方用 `-c` 覆盖注入（`mcp_servers.weave.*`、`model_provider`、`model_providers.<x>.*`）。不改 `~/.codex/config.toml`。
+- Codex：`codex exec --json [resume <id>]`，从 JSONL 事件取 thread/session id；MCP 和提供方用 `-c` 覆盖注入（`mcp_servers.knotu.*`、`model_provider`、`model_providers.<x>.*`）。不改 `~/.codex/config.toml`。
 - Claude Code：`claude -p --output-format stream-json --verbose [--resume <id> | --session-id <uuid>] --mcp-config <临时json>`；提供方在同一份回合 settings 中通过 `apiKeyHelper` 注入密钥并覆盖端点和模型。
 - Antigravity（`agy`）：支持 stream-json 与 `--conversation` 续接。M4 不改用户或项目的 MCP 配置，使用第 5 节的命令兜底。提供方沿用本机登录。
 - Windows：以 v24 的规则解析可执行文件（只从 PATH 绝对目录找，npm `.cmd` 垫片改为 `node.exe + cli.js` 直接启动，不经 shell），进程树终止用 `taskkill /T /F`；Linux 用进程组 SIGKILL。
 - 每回合有超时、输出大小上限；取消 = 中断进程，dispatch 标 cancelled。
 
 ### 4.4 完成判定
-- Codex、Claude 以最后一次通过 `fields` 校验的 `weave_submit` 为准。逐项交付同时提交 `done` 与 `cursor`。委托的结果按目标节点字段校验，单次返回。
+- Codex、Claude 以最后一次通过 `fields` 校验的 `knotu_submit` 为准。逐项交付同时提交 `done` 与 `cursor`。委托的结果按目标节点字段校验，单次返回。
 - 回合结束却没有有效提交：在同一会话 resume 一次提醒（附校验错误），最多 2 次；仍失败则 dispatch 失败、Run 暂停并在面板上报。
 - 兼容兜底：CLI 不支持 MCP 时，解析最后一条消息中的 JSON（v24 的 parse_answer 逻辑）。
 
 ## 5. Agent 通信协议（MCP）
 
-server 为每个 CLI 回合签发随机能力令牌，由进程私有目录中的 0600 文件交给 `weave mcp --credential-file <path>`。stdio 服务通过本机 HTTP 回连，能力绑定当前 Run、派发、节点和会话。参数中仅传文件路径。回合结束撤销授权并删除目录，服务重启先清理残留。每回合的工具清单只展示可用工具，`to` 的枚举由通道决定。
+server 为每个 CLI 回合签发随机能力令牌，由进程私有目录中的 0600 文件交给 `knotu mcp --credential-file <path>`。stdio 服务通过本机 HTTP 回连，能力绑定当前 Run、派发、节点和会话。参数中仅传文件路径。回合结束撤销授权并删除目录，服务重启先清理残留。每回合的工具清单只展示可用工具，`to` 的枚举由通道决定。
 
 | 工具 | 参数 | 行为 |
 |---|---|---|
-| `weave_submit` | `{fields, context_summary?}` | 提交本步结果；校验失败返回错误让 Agent 改正后重交；成功后提示 Agent 结束回合 |
-| `weave_delegate` | `{to, task, inputs?}`（可多次调用） | 仅限通道 `delegate`；创建委托；Agent 随后应结束回合；全部结果到齐后 server resume 委托方并附上结果 |
-| `weave_reply` | `{delegation_id, result}` | 被委托方交回结果（等价于被委托任务的 submit） |
-| `weave_send` | `{to, body}` | 仅限通道 `message`；进对方邮箱；对方空闲时作为新回合投递（受预算限制），忙时排队到下一回合开头 |
+| `knotu_submit` | `{fields, context_summary?}` | 提交本步结果；校验失败返回错误让 Agent 改正后重交；成功后提示 Agent 结束回合 |
+| `knotu_delegate` | `{to, task, inputs?}`（可多次调用） | 仅限通道 `delegate`；创建委托；Agent 随后应结束回合；全部结果到齐后 server resume 委托方并附上结果 |
+| `knotu_reply` | `{delegation_id, result}` | 被委托方交回结果（等价于被委托任务的 submit） |
+| `knotu_send` | `{to, body}` | 仅限通道 `message`；进对方邮箱；对方空闲时作为新回合投递（受预算限制），忙时排队到下一回合开头 |
 
 
 规则：
@@ -145,13 +145,13 @@ server 为每个 CLI 回合签发随机能力令牌，由进程私有目录中�
 - 每通道每 Run 的总调用上限为 `maxCalls`；委托和消息唤醒共用每 Run 100 次通信派发预算。工作流连线继续使用核心的 `limit`。同一目标连续失败三次熔断，最大委托深度三层。
 - 邮件在目标节点下一回合开头交付。存在本 Run 内的空闲会话时可单独唤醒消息回合。消息链超过四跳时只入队，消息回合没有工作流令牌。
 - 运行暂停或重启时，待执行的通信派发取消或中断，继续运行按工作流令牌重试。委托方从头执行并可能重做已完成的委托。取消的委托释放通道与通信派发预算，已完成的委托仍计费。Run 结束后不再唤醒节点，未投递的邮箱记录保留。历史委托与结果保留。
-- 不支持 MCP 的 CLI：兜底为 `weave` 命令行（同样的工具以子命令形式提供）+ 在 prompt 里说明用法。
+- 不支持 MCP 的 CLI：兜底为 `knotu` 命令行（同样的工具以子命令形式提供）+ 在 prompt 里说明用法。
 
 ## 6. 编排方式（第一阶段）
 
 1. **固定流程**：流程连线 + 条件 + 字段映射 + 有上限循环（v24 已有，移到服务端）。
-2. **指导者委托**：指导者节点（如 Codex）通过 `weave_delegate` 把子任务派给通道内的 B、C；B、C 可以是图中的普通 Agent 节点（只接受委托的节点可不接流程连线）。M4 中并行 Agent 共享工作区，可能同时修改同一文件。工作树隔离从 M6 开始。
-3. **讨论**：引擎主持，每轮顺序启动参与者的原生会话和可选主持人。只有当前阶段的 `weave_discuss_say`、`weave_moderate` 或 `weave_conclude` 工具可用。模型看见本轮观点、最近若干轮的完整观点及旧轮的立场和同意标记。发言缺失经两次提醒后记为弃权。无主持人时，最终让最后参与者总结。讨论派发与委托和消息共享 100 次通信预算。每次完成的阶段写入 discussions 的状态。重启时执行中的讨论回合标记为中断，用户显式重试后才重跑该阶段。共识模式和主持人模式允许主持人提交 stop 和结论提前结束，共识仍由本轮发言决定。固定轮数模式遵守轮数上限。通信预算耗尽时用已有发言或最近小结生成部分结论，标记 budget_exhausted=true 和 consensus=false。
+2. **指导者委托**：指导者节点（如 Codex）通过 `knotu_delegate` 把子任务派给通道内的 B、C；B、C 可以是图中的普通 Agent 节点（只接受委托的节点可不接流程连线）。M4 中并行 Agent 共享工作区，可能同时修改同一文件。工作树隔离从 M6 开始。
+3. **讨论**：引擎主持，每轮顺序启动参与者的原生会话和可选主持人。只有当前阶段的 `knotu_discuss_say`、`knotu_moderate` 或 `knotu_conclude` 工具可用。模型看见本轮观点、最近若干轮的完整观点及旧轮的立场和同意标记。发言缺失经两次提醒后记为弃权。无主持人时，最终让最后参与者总结。讨论派发与委托和消息共享 100 次通信预算。每次完成的阶段写入 discussions 的状态。重启时执行中的讨论回合标记为中断，用户显式重试后才重跑该阶段。共识模式和主持人模式允许主持人提交 stop 和结论提前结束，共识仍由本轮发言决定。固定轮数模式遵守轮数上限。通信预算耗尽时用已有发言或最近小结生成部分结论，标记 budget_exhausted=true 和 consensus=false。
 
 ## 7. 上下文共享
 
@@ -167,12 +167,12 @@ server 为每个 CLI 回合签发随机能力令牌，由进程私有目录中�
 ## 9. 安全
 - server 只监听 127.0.0.1；浏览器 API 使用一次性引导建立会话，校验 Host 与 Origin。回合工具端点使用独立的短期授权，拒绝浏览器请求。
 - 上游输出只当数据；路由只看结构化字段。
-- CLI 的登录凭据留在各自目录，Weave 不读取；提供方密钥只在启动子进程时以环境变量/临时文件注入，临时文件回合结束即删除。
+- CLI 的登录凭据留在各自目录，Knotu 不读取；提供方密钥只在启动子进程时以环境变量/临时文件注入，临时文件回合结束即删除。
 
 ## M6 工作区与产物
 
-- `runs.base_sha` 保存启动时的 HEAD。`worktrees` 记录 Weave 自有路径、分支、运行和基准。普通路径按运行和节点分配，persistent 路径按工作流和节点固定。`agent_sessions.cwd` 用于面板和终端续接。清理只处理有所有权记录、已结束且可安全移除的 worktree，不全仓库 prune。
-- `artifacts` 记录产物 ID、运行、节点、派发、类型、SHA、tree、父版本和文件元数据。Git 快照另挂在 `refs/weave/artifacts/`，文件副本按内容的 SHA-256 存储。流程只传 JSON 引用，下游引用必须在当前运行中存在。入参包含唯一 Git 版本时，隔离节点从该版本开始。
+- `runs.base_sha` 保存启动时的 HEAD。`worktrees` 记录 Knotu 自有路径、分支、运行和基准。普通路径按运行和节点分配，persistent 路径按工作流和节点固定。`agent_sessions.cwd` 用于面板和终端续接。清理只处理有所有权记录、已结束且可安全移除的 worktree，不全仓库 prune。
+- `artifacts` 记录产物 ID、运行、节点、派发、类型、SHA、tree、父版本和文件元数据。Git 快照另挂在 `refs/knotu/artifacts/`，文件副本按内容的 SHA-256 存储。流程只传 JSON 引用，下游引用必须在当前运行中存在。入参包含唯一 Git 版本时，隔离节点从该版本开始。
 - 配置合并的汇合节点按入边顺序合并版本。`artifact_conflicts` 保存冲突工作区和暂停令牌。解决 Agent 在该目录运行，可由用户暂存后重试，也可由 Agent 暂存并结束，继续运行时验证冲突全部处理。
 - `artifact_reviews` 绑定审核节点的输入 SHA、提交产生的令牌版本与 `approved`。结束节点沿当前令牌的祖先节点检查该 SHA 至少有一次通过且没有适用的拒绝。`releases` 记录结果分支指向的 SHA。另一个明确的用户请求才可将固定 SHA 合入当前分支。发布后 Git 工件留在本地，无网络推送。
 
@@ -181,9 +181,9 @@ server 为每个 CLI 回合签发随机能力令牌，由进程私有目录中�
 
 服务端在运行开始确定工作区默认值。Git 项目的可写并行分支、委托目标和讨论成员默认隔离。显式配置优先，非 Git 项目和只读节点默认共享。隔离副本包含整个仓库；CLI cwd 保留相对子目录，审核差异、合并和快照覆盖整个仓库。占用 persistent 目录的运行结束前，服务拒绝新的竞争运行。
 
-Weave 调用 Git 时禁用 fsmonitor、hooks、分页器、外部 diff、凭据 helper 和子模块递归；status 忽略子模块。服务在数据库中记录 worktree 登记，从相同内容核对 .git 文件后显式指定 gitdir 和 worktree。快照拒绝 gitlink 的增加、删除和更新。仓库和用户原有 Git 配置中的过滤器仍可作为正常 Git 配置生效。
+Knotu 调用 Git 时禁用 fsmonitor、hooks、分页器、外部 diff、凭据 helper 和子模块递归；status 忽略子模块。服务在数据库中记录 worktree 登记，从相同内容核对 .git 文件后显式指定 gitdir 和 worktree。快照拒绝 gitlink 的增加、删除和更新。仓库和用户原有 Git 配置中的过滤器仍可作为正常 Git 配置生效。
 
-新建隔离副本使用 detached HEAD，运行锚点在 refs/weave/runs，产物在 refs/weave/artifacts。用户可清理已结束运行的内部引用，默认保留结果分支；显式删除结果时检查 SHA 和 checkout 状态。旧版本遗留、未登记为当前内部引用的 refs/heads 分支保留，需用户自行检查。
+新建隔离副本使用 detached HEAD，运行锚点在 refs/knotu/runs，产物在 refs/knotu/artifacts。用户可清理已结束运行的内部引用，默认保留结果分支；显式删除结果时检查 SHA 和 checkout 状态。旧版本遗留、未登记为当前内部引用的 refs/heads 分支保留，需用户自行检查。
 
 
 ## M7 环境检测 API
@@ -198,7 +198,7 @@ Weave 调用 Git 时禁用 fsmonitor、hooks、分页器、外部 diff、凭据 
 
 `POST /api/environment/repair` 只接收 `{id, checkId, nonce}`。确认凭据绑定服务端返回的动作、检测项、目标及工作流版本，五分钟内单次有效。返回执行结果、修复前后的检测项和最新工作流版本。旧的深度检测启动和人工进程确认端点由此入口替代。`GET /api/environment/deep` 读取阶段进度，`GET /api/environment/repairs` 读取最近 100 条审计记录，包含目标及相同结果的重复次数。
 
-工作区写入锁由 SQLite 的独占事务持有。进程退出时内核关闭句柄并释放锁，下一次打开时 SQLite 处理事务残留。服务拿到独占锁后，若数据库中仍有上次未正常退出的写入者记录，就记录一次自动恢复。Weave 保留锁文件，避免两个进程锁住不同文件。
+工作区写入锁由 SQLite 的独占事务持有。进程退出时内核关闭句柄并释放锁，下一次打开时 SQLite 处理事务残留。服务拿到独占锁后，若数据库中仍有上次未正常退出的写入者记录，就记录一次自动恢复。Knotu 保留锁文件，避免两个进程锁住不同文件。
 
 ## M9 CLI 设置
 
@@ -212,7 +212,7 @@ Weave 调用 Git 时禁用 fsmonitor、hooks、分页器、外部 diff、凭据 
 
 Claude 受限回合的文件工具和 Bash 沙箱拒绝读取数据库及伴生文件、回合和密钥目录、内部产物文件、启动时已有的其他隔离工作区。仅枚举当前 worktree 各层的兄弟路径，保留该检出目录及其子目录的可用性。Codex 工作区可写档明确禁用命令网络访问。Codex 和 Antigravity 的读取隔离取决于其 CLI 版本与沙箱。
 
-管理 HTTP 与 WebSocket 仅接受源地址为 127.0.0.1 的连接。一次性引导 nonce 通过 URL 片段交给页面，POST 交换成功后失效，并签发 HttpOnly、SameSite=Strict、Path=/ 的会话 Cookie。引导还返回同源配套凭据，浏览器以 localStorage 按协议、主机和端口保存。HTTP 管理请求的 X-Weave-Session 头与 WebSocket 的 session 子协议携带该值，服务同时验证 Cookie 和同源凭据。另一回环端口即使收到同一主机的 Cookie，也无法凭该 Cookie 访问管理接口。服务端仅在进程内保留凭据，启动时回收当前数据库的旧令牌文件。Host、Origin 与写请求的 X-Weave-Request 校验限制跨站请求。同一浏览器的标签页共享会话，服务重启使旧 Cookie 失效。Linux 额外识别本服务在途 CLI 的直接连接，脱离进程树或经其他进程转发时可能无法归属。回合工具继续使用独立能力令牌。Antigravity 和完全访问权限仍可能读取同一系统用户的其他凭据。Cookie 遵循浏览器的主机隔离规则，仍需保护同一用户的浏览器数据，并避免将启动链接记录到 Agent 可读的项目日志。
+管理 HTTP 与 WebSocket 仅接受源地址为 127.0.0.1 的连接。一次性引导 nonce 通过 URL 片段交给页面，POST 交换成功后失效，并签发 HttpOnly、SameSite=Strict、Path=/ 的会话 Cookie。引导还返回同源配套凭据，浏览器以 localStorage 按协议、主机和端口保存。HTTP 管理请求的 X-Knotu-Session 头与 WebSocket 的 session 子协议携带该值，服务同时验证 Cookie 和同源凭据。另一回环端口即使收到同一主机的 Cookie，也无法凭该 Cookie 访问管理接口。服务端仅在进程内保留凭据，启动时回收当前数据库的旧令牌文件。Host、Origin 与写请求的 X-Knotu-Request 校验限制跨站请求。同一浏览器的标签页共享会话，服务重启使旧 Cookie 失效。Linux 额外识别本服务在途 CLI 的直接连接，脱离进程树或经其他进程转发时可能无法归属。回合工具继续使用独立能力令牌。Antigravity 和完全访问权限仍可能读取同一系统用户的其他凭据。Cookie 遵循浏览器的主机隔离规则，仍需保护同一用户的浏览器数据，并避免将启动链接记录到 Agent 可读的项目日志。
 
 提供方密钥关联到规范化 URL 的 origin 和接口类型。变更任一值时，必须明确提供新密钥或清除旧密钥；未指定密钥的变更会被拒绝。
 
@@ -238,7 +238,7 @@ SQLite v16 新增 `planning_sessions` 和 `planning_turns`。每个工作流最�
 
 在 `/api/workflows/:id/planning` 用 `POST` 建会话、用 `GET` 读最新会话及回合。读取时可指定 `sessionId`，用响应中的 `beforeTurnId` 读取更早的回合。用 `POST turns` 提交 `text` 或 `skipClarify`，用 `POST confirm-intent` 确认复述，用 `PATCH draft` 提交 `graph`，用 `POST confirm-structure` 确认结构。写入携带 `sessionId` 和 `expectedRevision`，模型作业另带 `requestKey`。正在生成的回合可以通过 `DELETE active-turn` 取消，`DELETE planning` 放弃会话。WebSocket 的 `planning` 事件带工作流 ID、会话 ID 和修订号，客户端可据此刷新。服务端注入工作区、Git、CLI 与提供方事实，保存回合并用有界历史构造模型输入。澄清只涉及任务读写、验收或缺失输入，每轮最多三问，两轮后或用户跳过时要求复述。只有确认复述后才能生成补丁，无效模型输出自动修正一次。
 
-`@weave/core` 提供 `compilePlan`、`diffGraphs` 和规划权限检查。草稿用全图快照，未授权的写入、完全访问、停用 CLI 与无效的提供方配置均被拒绝。新 Agent 默认只读。写入与发布范围在确认意图时通过 `approval` 批准，内容为 `scope` 及获准写入的节点 ID、CLI 和权限。生成、人工编辑、确认和启动前均核查。模型回合通过活动回合 ID 和输入修订核对。正式版本发生并发编辑时，只尝试合并互不重叠的增量，冲突候选留在回合记录中。人工修改草稿使旧回合失效。若正式版本已更新，用户可人工合并并在草稿编辑中明确提交新的 `baseVersionId`。
+`@knotu/core` 提供 `compilePlan`、`diffGraphs` 和规划权限检查。草稿用全图快照，未授权的写入、完全访问、停用 CLI 与无效的提供方配置均被拒绝。新 Agent 默认只读。写入与发布范围在确认意图时通过 `approval` 批准，内容为 `scope` 及获准写入的节点 ID、CLI 和权限。生成、人工编辑、确认和启动前均核查。模型回合通过活动回合 ID 和输入修订核对。正式版本发生并发编辑时，只尝试合并互不重叠的增量，冲突候选留在回合记录中。人工修改草稿使旧回合失效。若正式版本已更新，用户可人工合并并在草稿编辑中明确提交新的 `baseVersionId`。
 
 确认结构在同一事务内核对 `expectedIntentRevision`、`expectedDraftRevision` 和正式版本，写入新 `workflow_version` 并保存其 ID。重复确认同一修订返回原版本。确认后仍独立调用预检和启动。
 
@@ -292,9 +292,9 @@ SQLite v20 为每个运行与主管保存跨返工激活共享的派发及活跃
 
 ## M12.2 产物接力、审核返工与隔离
 
-团队成员明确提供本 Run 的 Git 引用作为 `inputs.base_artifact` 时，以该 SHA 开始。后续委托未指定基线时保留现有 checkout 的 HEAD。主管可调用 `weave_merge_artifacts`。服务端合并并登记 Git 提交，或返回冲突路径；冲突可交给独立工作区中的成员解决。审核工作树锁定实际候选 SHA，审核读取目标和验收标准。拒绝时通过工作流变量把意见及原产物传给新激活。人数上限按逻辑激活，运行总槽位和跨轮耗用账本继续生效。
+团队成员明确提供本 Run 的 Git 引用作为 `inputs.base_artifact` 时，以该 SHA 开始。后续委托未指定基线时保留现有 checkout 的 HEAD。主管可调用 `knotu_merge_artifacts`。服务端合并并登记 Git 提交，或返回冲突路径；冲突可交给独立工作区中的成员解决。审核工作树锁定实际候选 SHA，审核读取目标和验收标准。拒绝时通过工作流变量把意见及原产物传给新激活。人数上限按逻辑激活，运行总槽位和跨轮耗用账本继续生效。
 
-Linux Bubblewrap 隐藏 Weave 状态根，仅挂回当前 checkout 和只读回合目录。外部自定义状态文件单独遮蔽，保护工作目录不被覆盖。Claude 的读取规则沿本回合允许路径剪除兄弟目录。主机检测实测外层和嵌套命名空间，重新检测清除缓存。静态受限节点默认启用外层隔离，可通过 `staticIsolation` 调整；动态可写成员始终隔离。
+Linux Bubblewrap 隐藏 Knotu 状态根，仅挂回当前 checkout 和只读回合目录。外部自定义状态文件单独遮蔽，保护工作目录不被覆盖。Claude 的读取规则沿本回合允许路径剪除兄弟目录。主机检测实测外层和嵌套命名空间，重新检测清除缓存。静态受限节点默认启用外层隔离，可通过 `staticIsolation` 调整；动态可写成员始终隔离。
 
 文件产物以内容摘要存储，消费者获得当前回合内的只读副本。管理面板提供纯文本预览及附件下载。回收依据保留记录及内容引用，删除工作流时先清理内部 Git 引用，再删除记录并回收独占文件。
 
@@ -342,7 +342,7 @@ Windows 复用一个按需启动的 PowerShell 查询进程，通过请求标识
 
 ## M13.5 执行信任、保留与终止
 
-回合启动前检查项目级 CLI 配置是否仍与运行基线提交一致。非 Git 工作区使用正式画布版本保存时的配置摘要。配置发生变化或无法验证时记录会话和运行卡警告。Claude 仅加载用户级设置、关闭 hooks，并仅显式注入 Weave MCP。Codex 从中立目录启动，以独立目录授权访问项目，关闭原生钩子、插件、规则及项目 MCP。Antigravity 只读回合可使用中立目录，配置变化时阻止其可写回合。
+回合启动前检查项目级 CLI 配置是否仍与运行基线提交一致。非 Git 工作区使用正式画布版本保存时的配置摘要。配置发生变化或无法验证时记录会话和运行卡警告。Claude 仅加载用户级设置、关闭 hooks，并仅显式注入 Knotu MCP。Codex 从中立目录启动，以独立目录授权访问项目，关闭原生钩子、插件、规则及项目 MCP。Antigravity 只读回合可使用中立目录，配置变化时阻止其可写回合。
 
 派发记录已观察到的副作用，暂停后的重放需要人工确认。可运行测试的审核使用候选 SHA 的一次性写入检出，并要求可用的外层工作区隔离。审核通过原生 CLI 沙箱执行，业务权限仍为只读，只提交判定及反馈。确认进程清理后删除专用检出，原候选 SHA 保持发布对象。
 
@@ -356,7 +356,7 @@ Windows 复用一个按需启动的 PowerShell 查询进程，通过请求标识
 
 ## M14.2 向人提问
 
-显式启用 `allowAskUser` 的静态只读工作流 Agent 可调用 `weave_ask_user`。每个令牌激活最多提问三次，每个 CLI 回合最多一次。工具与最终 JSON 走同一持久化门禁，问题写入 `human_requests` 后关闭该回合的工作流操作。用户可在 CLI 收尾前回答。派发仅在安全收尾后进入 `wait_reason=human`，保留工作流令牌和原会话，释放 CLI 槽。
+显式启用 `allowAskUser` 的静态只读工作流 Agent 可调用 `knotu_ask_user`。每个令牌激活最多提问三次，每个 CLI 回合最多一次。工具与最终 JSON 走同一持久化门禁，问题写入 `human_requests` 后关闭该回合的工作流操作。用户可在 CLI 收尾前回答。派发仅在安全收尾后进入 `wait_reason=human`，保留工作流令牌和原会话，释放 CLI 槽。
 
 回答使用管理端 CAS 并以结构化数据提供给同一派发的会话续接。派发安全收尾和请求是否已答分别记录。收到答案后继续成功提交或开启下一轮问题时，事务性消费上一条回答。暂停、重启和额度续跑保留干净等待，未安全收尾的派发遵循原进程恢复语义。终止和抢先结束取消未消费请求。系统无超时默认回答。
 
@@ -364,7 +364,7 @@ Windows 复用一个按需启动的 PowerShell 查询进程，通过请求标识
 
 `ask` 通道单独授权咨询。后端以 `delegations.mode='ask'` 持久化问答，和委托共享通道调用次数、通信预算及依赖环检查。提问方在 CLI 安全退出后释放槽位，保留原令牌和会话，收到结构化答案后继续原任务。
 
-回答派发复用委托子回合的队列和预算归属，另建只读咨询会话。咨询回合只收到问题、显式上下文和获准共享的摘要，只提交 `weave_answer`，跳过邮箱、产物捕获和普通输出校验。MCP、授权命令和最终 JSON 使用同一校验。咨询不会调出目标的原会话记忆。
+回答派发复用委托子回合的队列和预算归属，另建只读咨询会话。咨询回合只收到问题、显式上下文和获准共享的摘要，只提交 `knotu_answer`，跳过邮箱、产物捕获和普通输出校验。MCP、授权命令和最终 JSON 使用同一校验。咨询不会调出目标的原会话记忆。
 
 ## M14.4 有界只读任务池
 
@@ -417,7 +417,7 @@ M14.8.1 将暂停后遗留的发布意图与正在执行的 Git 操作区分开�
 
 15.1a 在启用的 Linux 外层隔离中，以只读宿主树与 HOME 为基底。可写范围包括本回合项目或检出、适配器声明的 HOME 状态子目录和可信的回合临时区。目录挂载会验证路径、所有者和权限，HOME 本身、包含 HOME 的目录和与 CLI 配置根重叠的目录不能充当外层隔离的可写项目。宿主 Git 元数据、服务私有状态及已识别的外部配置目标不能借父目录挂载取得写权限。认证材料可按 CLI 需要读取，需写入的登录刷新在回合外处理。Codex 私有 SQLite 与安装标识副本延用跨回合状态。未支持的自定义配置根在受保护模式下明确报错。无外层、缺嵌套、隔离关闭和完全访问分别报告生效边界。
 
-15.1b 的配置基线在当前执行目录的祖先配置之外，覆盖执行范围内后代的 Markdown 指令文件。扫描跳过 Git 元数据与 Weave 私有状态，目录符号链接不作为发现路径。独立 Git 基线枚举相同范围的版本树，比较新增、修改、删除和移动。发现文件、目录、读取字节与耗时共用有界扫描。旧快照进入受限执行或显式重验，续接沿用原生会话。
+15.1b 的配置基线在当前执行目录的祖先配置之外，覆盖执行范围内后代的 Markdown 指令文件。扫描跳过 Git 元数据与 Knotu 私有状态，目录符号链接不作为发现路径。独立 Git 基线枚举相同范围的版本树，比较新增、修改、删除和移动。发现文件、目录、读取字节与耗时共用有界扫描。旧快照进入受限执行或显式重验，续接沿用原生会话。
 
 M15 A.1 为需要系统临时挂载点的 Codex 内层沙箱分配私有 `/tmp`。命名空间只重新挂载本回合项目、运行资源及必要路径，宿主临时目录仍不可写。
 
@@ -431,7 +431,7 @@ CLI 启动门等待编排端持久登记进程并确认。清理作为单独的�
 
 ## M15 批次 C · 同机 Runner 子进程
 
-`weave start --runner-process` 使用私有 stdio 启动同机 Runner，默认仍在编排端进程内执行。该模式保留一个 CLI 槽。父端独占 SQLite，子端负责 CLI、本机隔离、进程树和仅供其派发使用的回环工具地址。握手确认协议和机器归属，实例 epoch 区分 Runner 重启。已登记的原生进程身份始终经过本机验证后才可清理。
+`knotu start --runner-process` 使用私有 stdio 启动同机 Runner，默认仍在编排端进程内执行。该模式保留一个 CLI 槽。父端独占 SQLite，子端负责 CLI、本机隔离、进程树和仅供其派发使用的回环工具地址。握手确认协议和机器归属，实例 epoch 区分 Runner 重启。已登记的原生进程身份始终经过本机验证后才可清理。
 
 控制帧与输出信用独立。收到进程登记确认前启动门保持关闭。任一端断开即中断回合，尚未证实清理的进程及工作目录保留恢复门禁。凭据按回合经私有控制通道兑换。子进程环境按名称允许传入平台所需变量，测试环境还要求显式的假 CLI 路径。
 

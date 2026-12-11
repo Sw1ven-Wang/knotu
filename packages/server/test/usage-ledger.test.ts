@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { expect,test } from 'vitest';
-import type { Cli, WeaveEvent } from '@weave/core';
+import type { Cli, KnotuEvent } from '@knotu/core';
 import { normalizeEvent } from '../src/cli-events.js';
 import { Store } from '../src/store.js';
 import { UsageLedger } from '../src/usage-ledger.js';
@@ -14,7 +14,7 @@ const fixtures=[
 async function sample(cli:Cli,phase:string){
   const text=await readFile(new URL('./fixtures/usage/'+cli+'-'+phase+'.jsonl',import.meta.url),'utf8');
   return text.trim().split('\n').flatMap(line=>normalizeEvent(cli,JSON.parse(line)).events)
-    .find((event):event is Extract<WeaveEvent,{kind:'usage'}>=>event.kind==='usage')!;
+    .find((event):event is Extract<KnotuEvent,{kind:'usage'}>=>event.kind==='usage')!;
 }
 
 test.each(fixtures)('replays the first and two resumed %s results with exact cache accounting',async(cli,first,resume,again)=>{
@@ -50,7 +50,7 @@ test('includes reminder invocations, separates sources, and prices only covered 
     expect(usage).toMatchObject({calls:4,measured:4,costStatus:'partial',
       byNode:{runner:{calls:3,tokens:{uncached:4732,output:20}}},bySource:{planning:{calls:1}}});
     expect(usage.costUsd).toBeCloseTo((4732*2+20*2)/1e6);
-    const anchored=ledger.record({...resumed,id:'external',session:'earlier-than-weave'},codex);
+    const anchored=ledger.record({...resumed,id:'external',session:'earlier-than-knotu'},codex);
     expect(anchored.input).toBeUndefined();
   }finally{store.db.close();}
 });

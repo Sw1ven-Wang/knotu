@@ -1,4 +1,4 @@
-import type { Cli } from '@weave/core';
+import type { Cli } from '@knotu/core';
 import { cliIds, resolveCommand } from './runner.js';
 import { HttpError, Store } from './store.js';
 

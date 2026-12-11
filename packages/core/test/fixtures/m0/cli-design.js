@@ -15,7 +15,7 @@ const cliStarters={
     request:'让 Codex 分析成本、Antigravity 评估风险，两路并行，最后由 Claude Code 收集两边的结论并汇总。'},
   revision:{title:'检查并返工',description:'提交初稿，按复核意见修订。',icon:'repeat',color:'rose',
     request:'请让 Codex 完成任务，Claude Code 独立复核。不通过时把本轮原稿和意见返回给 Codex，通过后交付已复核的成果。'},
-  weave:{title:'三步 CLI 协作',description:'拆解任务、按计划执行并核对成果。',icon:'workflow',color:'blue',
+  knotu:{title:'三步 CLI 协作',description:'拆解任务、按计划执行并核对成果。',icon:'workflow',color:'blue',
     request:'用 Codex 拆解任务、Antigravity 执行计划、Claude Code 核对并交付成果。请设计各自所需的输入和输出。'}
 };
 function cliBadge(id){

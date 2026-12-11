@@ -10,8 +10,8 @@ export function dynamicTeamGraph(options:{
   const material:Input={name:'material',type:'string',source:'var.material',first:true,rework:true};
   const criteria='交付物：'+(deliverable??(reviewer?'通过独立审核的 Git 改动':'有依据的调研报告'))+'。验收标准：'+(acceptance??'符合任务目标且验证通过')+'。';
   const owner:AgentNode={id:'supervisor',type:'agent',name:'团队主管',cli:supervisor,permission:'read-only',
-    prompt:'研判任务并通过 weave_spawn 招募适当的成员。先安排首个具体任务，必要时召集讨论或追加委托，再汇总成员结果。'+
-      (reviewer?'需要编辑时请求 workspace-write。用 inputs.base_artifact 交接前序产物，需要合流时调用 weave_merge_artifacts。'+
+    prompt:'研判任务并通过 knotu_spawn 招募适当的成员。先安排首个具体任务，必要时召集讨论或追加委托，再汇总成员结果。'+
+      (reviewer?'需要编辑时请求 workspace-write。用 inputs.base_artifact 交接前序产物，需要合流时调用 knotu_merge_artifacts。'+
         '返工时按 reviewFeedback 修正 previousArtifact。将拟交付的 artifact 引用原样交给审核。'+criteria:
         '成员保持只读。'+criteria),
     team:{allowedClis,maxAgents:4,maxConcurrent:2,permissionCeiling:reviewer?'workspace-write':'read-only',

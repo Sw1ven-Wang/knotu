@@ -1,15 +1,15 @@
 import { hasBwrapIsolation, hasLinuxProbeShim, hasClaudeSandbox } from './platform-skips.js';
 import { git, head } from './git-fixture.js';
 import { runInNewContext } from 'node:vm';
-import * as core from '@weave/core';
+import * as core from '@knotu/core';
 import { writeFile, readFile, rm, stat, mkdir, access, symlink } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { expect, test, vi } from 'vitest';
-import { commit, prepare } from '@weave/core';
-import type { Cli } from '@weave/core';
+import { commit, prepare } from '@knotu/core';
+import type { Cli } from '@knotu/core';
 import { startServer } from '../src/server.js';
 import { Store } from '../src/store.js';
 import { probeBwrap } from '../src/member-isolation.js';
@@ -160,7 +160,7 @@ test('recovery removes only recorded orphan worktrees',async()=>{
   const orphan=await app.engine.worktrees.use({id:randomUUID(),workflow_id:wf.id} as ReturnType<Store['run']>,agent('a','codex'),base);
   expect((await stat(orphan)).isDirectory()).toBe(true);
   await app.close();
-  replaceApp(await startServer({workspace:directory,port:0,database:join(directory,'weave.sqlite')}));
+  replaceApp(await startServer({workspace:directory,port:0,database:join(directory,'knotu.sqlite')}));
   await expect(stat(orphan)).rejects.toMatchObject({code:'ENOENT'});
   expect(head(user)).toBe(base);
 },15000);
@@ -177,7 +177,7 @@ test('disables fsmonitor and rejects nested repository links during artifact cap
   await mkdir(nested);
   git(nested,['init']);
   git(nested,['-c','user.name=Test','-c','user.email=test@localhost','commit','--allow-empty','-m','fixture']);
-  git(nested,['config','core.fsmonitor','/nonexistent-weave-test-monitor']);
+  git(nested,['config','core.fsmonitor','/nonexistent-knotu-test-monitor']);
   expect(git(nested,['config','--get','core.fsmonitor']).trim()).toBe('false');
   await rename(nested,join(checkout,'nested'));
   const dispatch=app.store.dispatches(run.id)[0];
@@ -197,7 +197,7 @@ test('maps the CLI cwd into the project subdirectory of an isolated worktree',as
   git(directory,['add','.']);
   git(directory,['-c','user.name=Test','-c','user.email=test@localhost','commit','-m','subdirectory']);
   await app.close();
-  replaceApp(await startServer({workspace:project,port:0,database:join(directory,'weave.sqlite')}));
+  replaceApp(await startServer({workspace:project,port:0,database:join(directory,'knotu.sqlite')}));
   const design=linear('Child project',agent('a','codex',{workspace:'worktree',
     fields:[artifactField,{name:'result',type:'string'}],prompt:'[node=a] [write=child.txt:in-subdirectory]'}));
   Object.assign(design.nodes.at(-1)!,{deliver:'a.result'});
@@ -224,9 +224,9 @@ test('isolated runs use internal refs and history collection preserves published
   git(directory,['branch','personal',base]);
   const run=await launch(artifactGraph());
   const finished=await runStatus(run.id,'done');
-  expect(git(directory,['for-each-ref','--format=%(refname)','refs/heads/weave/']).trim())
+  expect(git(directory,['for-each-ref','--format=%(refname)','refs/heads/knotu/']).trim())
     .toBe('refs/heads/'+finished.release.branch);
-  expect(git(directory,['for-each-ref','--format=%(refname)','refs/weave/runs/'+run.id+'/']).trim().split('\n')).toHaveLength(4);
+  expect(git(directory,['for-each-ref','--format=%(refname)','refs/knotu/runs/'+run.id+'/']).trim().split('\n')).toHaveLength(4);
   expect((await api('workflows/'+run.workflowId+'/collect-history','POST',{includeResults:false})).removed).toHaveLength(7);
   expect(git(directory,['rev-parse',finished.release.branch]).trim()).toBe(finished.release.sha);
   expect(git(directory,['rev-parse','personal']).trim()).toBe(base);
@@ -249,7 +249,7 @@ test('does not reset an existing internal checkout ref',async()=>{
   const base=await initArtifactRepo();
   const run=await launch(linear('Collision',agent('a','codex')));
   await runStatus(run.id,'done');
-  const ref='refs/weave/runs/'+run.id+'/a';
+  const ref='refs/knotu/runs/'+run.id+'/a';
   git(directory,['update-ref',ref,base]);
   await expect(app.engine.worktrees.use(app.store.run(run.id),agent('a','codex'),base)).rejects.toThrow(/无法新建隔离引用/);
   expect(git(directory,['rev-parse',ref]).trim()).toBe(base);
@@ -290,7 +290,7 @@ test('ships code templates with a path from isolated edits through review to the
   let index=0;
   const catalog=await readFile(new URL('../../../apps/web/cli-catalog.js',import.meta.url),'utf8');
   const factory=runInNewContext(catalog+'\n'+design+';createCodeReviewDesign',{
-    WeaveCore:core,webState:{status:null},
+    KnotuCore:core,webState:{status:null},
     key:()=> 'node'+(++index),goalInput:core.goalInput,arrange:()=>{},
     edge:(from:string,to:string,op:NonNullable<Parameters<typeof link>[2]>['op']='always',value?:string)=>link(from,to,{op,value}),
     control:(type:string,id:string)=>({id,type,name:id}),
@@ -347,7 +347,7 @@ test('runs a writable parallel node with omitted workspace in an isolated direct
 
 test.skipIf(!hasClaudeSandbox)('Claude denies private sibling worktrees while keeping its own cwd readable',async()=>{
   await initArtifactRepo();
-  const state=process.env.WEAVE_STATE_DIR!;
+  const state=process.env.KNOTU_STATE_DIR!;
   await mkdir(join(state,'other.sqlite.work'));
   const run=await launch(linear('Claude worktree deny rules',agent('write','claude',{
     workspace:'worktree',permission:'workspace-write',prompt:'[node=write] [sandbox-deny] [isolated-deny] [sandbox-state='+state+'] [write=probe.txt:fixture]',
@@ -383,7 +383,7 @@ test('honors zero retention on startup recovery',async()=>{
   await runStatus(run.id,'done');
   expect((await api('environment/worktrees')).count).toBe(1);
   await app.close();
-  replaceApp(await startServer({workspace:directory,database:join(directory,'weave.sqlite'),port:0,worktreeRetentionDays:0}));
+  replaceApp(await startServer({workspace:directory,database:join(directory,'knotu.sqlite'),port:0,worktreeRetentionDays:0}));
   expect(await api('environment/worktrees')).toMatchObject({retentionDays:0,count:0,bytes:0,trees:[]});
 },20000);
 
@@ -448,12 +448,12 @@ test('materializes a file read-only, serves authenticated content and collects o
   await access(blob);
   await api('workflows/'+second.workflowId,'DELETE');
   await expect(access(blob)).rejects.toMatchObject({code:'ENOENT'});
-  expect(git(directory,['for-each-ref','refs/weave/runs/'+second.id]).trim()).toBe('');
+  expect(git(directory,['for-each-ref','refs/knotu/runs/'+second.id]).trim()).toBe('');
 },24000);
 
 test.skipIf(!hasBwrapIsolation).each(['codex','antigravity','claude'] as const)('isolates %s static turns from sibling state and mounts the repository read-only',async cli=>{
   await initArtifactRepo();
-  const state=process.env.WEAVE_STATE_DIR!;
+  const state=process.env.KNOTU_STATE_DIR!;
   const sibling=join(state,'other.sqlite.secrets');
   await mkdir(sibling,{recursive:true});
   await writeFile(join(sibling,'fixture.txt'),'synthetic fixture');
@@ -503,7 +503,7 @@ test('offline GC honors the persisted retention window over a shorter CLI overri
   app.store.db.prepare('UPDATE artifacts SET created_at=? WHERE run_id=?').run(when,run.id);
   const blob=join(app.engine.artifacts.blobsRoot,done.files[0].sha);
   await app.close();
-  const cli=fileURLToPath(new URL('../bin/weave.mjs',import.meta.url));
+  const cli=fileURLToPath(new URL('../bin/knotu.mjs',import.meta.url));
   const collect=(options:string[])=>JSON.parse(execFileSync(process.execPath,[cli,'gc','--workspace',directory,...options],{encoding:'utf8',stdio:['ignore','pipe','pipe']}));
   expect(collect([]).removedBlobs).toEqual([]);
   expect(collect(['--worktree-retention-days','7']).removedBlobs).toEqual([]);
@@ -621,7 +621,7 @@ test.each(['ask','human','delegate'] as const)('keeps both native Git commits ac
   const seed=agent('seed','codex',{permission:'workspace-write',workspace:'worktree',prompt:'[write=seed.txt:seed]',fields:[artifactField]});
   const gate=join(fixtureRoot,'quota-once');
   const trigger=mode==='ask'?'[ask-json-to=expert] [consult-quota='+gate+']':
-    mode==='human'?'[ask-user=mcp]':tool('weave_delegate',{to:'expert',task:'分析'});
+    mode==='human'?'[ask-user=mcp]':tool('knotu_delegate',{to:'expert',task:'分析'});
   const writer=agent('writer','codex',{permission:'workspace-write',workspace:'worktree',sessionPolicy:'fresh',
     prompt:'[git-pair] '+trigger,allowAskUser:mode==='human',fields:[artifactField,{name:'result',type:'string'}],
     inputs:[{...artifactField,source:'seed.artifact',first:true,rework:true}]});

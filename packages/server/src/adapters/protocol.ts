@@ -1,4 +1,4 @@
-import type { Json, WeaveEvent } from '@weave/core';
+import type { Json, KnotuEvent } from '@knotu/core';
 
 export const resultLimit = 2 * 1024 * 1024;
 
@@ -15,9 +15,9 @@ type Packet = Record<string, unknown>;
 export const packet = (value: unknown): Packet => value && typeof value === 'object' && !Array.isArray(value) ? value as Packet : {};
 export const text = (value: unknown) => typeof value === 'string' ? value : '';
 export const blocks = (value: unknown) => Array.isArray(value) ? value.map(packet) : [];
-export const raw = (value: unknown): WeaveEvent => ({ kind: 'raw', value: value as Json });
-export const message = (value: unknown): WeaveEvent => ({ kind: 'message', text: text(value) });
-export function usage(cumulative:boolean,value: unknown,model?:string): Extract<WeaveEvent,{kind:'usage'}> {
+export const raw = (value: unknown): KnotuEvent => ({ kind: 'raw', value: value as Json });
+export const message = (value: unknown): KnotuEvent => ({ kind: 'message', text: text(value) });
+export function usage(cumulative:boolean,value: unknown,model?:string): Extract<KnotuEvent,{kind:'usage'}> {
   const v = packet(value);
   const number = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value)&&value>=0 ? value : undefined;
   const input=number(v.input_tokens??v.input??v.inputTokens);

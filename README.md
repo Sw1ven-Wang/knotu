@@ -1,6 +1,6 @@
-# Weave
+# Knotu
 
-Weave 用可视化工作流编排本机的 Codex、Claude Code 和 Antigravity CLI。
+Knotu 用可视化工作流编排本机的 Codex、Claude Code 和 Antigravity CLI。
 
 安装 Node.js 24、Git 和工作流所需的 CLI，并先在终端登录各 CLI。在仓库根目录运行：
 

@@ -1,4 +1,4 @@
-import type { AgentNode, AgentRequest, Data, Graph, Json, WeaveEvent } from '@weave/core';
+import type { AgentNode, AgentRequest, Data, Graph, Json, KnotuEvent } from '@knotu/core';
 import { submit } from '../agent-tools.js';
 import type { Tool } from '../agent-tools.js';
 import { redactSecrets } from '../cli-environment.js';
@@ -20,7 +20,7 @@ export function openTurnTools(ctx:ToolServices,options:{
   address:TurnAddress; directory:string; offers:Tool[]; dispatch:DispatchRow; node:AgentNode; body:AgentRequest;
   graph?:Graph; row?:RunRow; signal:AbortSignal; providerSecret?:string; discussion?:DiscussionPhase;
   teamDiscussion:boolean; member:boolean; writableMember:boolean; hop:number; delegationId?:string;
-  emit:(seq:number,event:WeaveEvent)=>void;
+  emit:(seq:number,event:KnotuEvent)=>void;
   markSideEffects:(persist:boolean)=>void;
   observeDiscussion:(error:string,answer:Data)=>void;
 }){
@@ -48,34 +48,34 @@ export function openTurnTools(ctx:ToolServices,options:{
         const error=discussionIssue(discussion,clean,teamDiscussion);
         observeDiscussion(error,clean as Data);
         result=error?{error}:{message:'已接收，请结束回合。'};
-      }else if(name==='weave_pool_result'){
+      }else if(name==='knotu_pool_result'){
         result=ctx.pool.submit(dispatch,clean);
-      }else if(name==='weave_answer'){
+      }else if(name==='knotu_answer'){
         result=ctx.channels.answer(dispatch,clean);
-      }else if(name==='weave_ask_user'){
+      }else if(name==='knotu_ask_user'){
         result=ctx.humanRequests.openQuestion(dispatch,node,clean);
-      }else if(name==='weave_spawn'){
+      }else if(name==='knotu_spawn'){
         result=ctx.supervisors.spawn(graph!,dispatch,node,clean,to=>
           ctx.channels.add(graph!,dispatch,'delegate',{to,task:clean.task,inputs:clean.inputs},hop));
-      }else if(name==='weave_convene'){
+      }else if(name==='knotu_convene'){
         result=ctx.meetings.enqueue(dispatch,clean);
-      }else if(name==='weave_dismiss'){
+      }else if(name==='knotu_dismiss'){
         result=ctx.supervisors.dismiss(dispatch,clean);
-      }else if(name==='weave_delegate'||name==='weave_send'||name==='weave_ask'){
-        result=ctx.channels.add(graph!,dispatch,name==='weave_ask'?'ask':name==='weave_delegate'?'delegate':'message',clean,hop);
-      }else if(name==='weave_reply'&&clean.delegation_id!==delegationId)result={error:'委托 ID 与当前任务不匹配。'};
+      }else if(name==='knotu_delegate'||name==='knotu_send'||name==='knotu_ask'){
+        result=ctx.channels.add(graph!,dispatch,name==='knotu_ask'?'ask':name==='knotu_delegate'?'delegate':'message',clean,hop);
+      }else if(name==='knotu_reply'&&clean.delegation_id!==delegationId)result={error:'委托 ID 与当前任务不匹配。'};
       else {
-        const submission=name==='weave_reply'?{fields:clean.result,context_summary:clean.context_summary}:clean;
+        const submission=name==='knotu_reply'?{fields:clean.result,context_summary:clean.context_summary}:clean;
         const issue=member?memberResultIssue(submission.fields,writableMember):'';
         if(!issue&&writableMember&&submission.fields&&typeof submission.fields==='object')
           submission.fields={...submission.fields,artifact:null};
         result=issue?{error:issue}:submit(ctx.store,dispatch,node,body,submission);
       }
-      if(!discussion&&!result.error&&['weave_spawn','weave_convene','weave_dismiss','weave_delegate','weave_send','weave_ask'].includes(name))
+      if(!discussion&&!result.error&&['knotu_spawn','knotu_convene','knotu_dismiss','knotu_delegate','knotu_send','knotu_ask'].includes(name))
         markSideEffects(true);
       return scrub(result,token);
     };
-    const merge=name==='weave_merge_artifacts';
+    const merge=name==='knotu_merge_artifacts';
     const mergeArtifacts=async():Promise<Data>=>{
       begin();
       if(ctx.humanRequests.pendingQuestion(dispatch.id)?.handed_off_at===null)
@@ -91,10 +91,10 @@ export function openTurnTools(ctx:ToolServices,options:{
     if(outcome.replayed)return outcome.result;
     const result=outcome.result;
     if(!discussion&&!result.error){
-      if(['weave_ask_user','weave_spawn','weave_convene','weave_dismiss','weave_ask','weave_merge_artifacts'].includes(name))
+      if(['knotu_ask_user','knotu_spawn','knotu_convene','knotu_dismiss','knotu_ask','knotu_merge_artifacts'].includes(name))
         ctx.changed(dispatch.run_id);
     }
-    if(['weave_spawn','weave_delegate','weave_send','weave_ask'].includes(name))ctx.schedule();
+    if(['knotu_spawn','knotu_delegate','knotu_send','knotu_ask'].includes(name))ctx.schedule();
     emit(ctx.sessions.sequence(dispatch.id)+1,{kind:'tool_result',id:name,output:result});
     return result;
   },process:()=>{

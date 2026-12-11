@@ -57,7 +57,7 @@ if(prompt.includes('[audit-test-file]')){
 if(prompt.includes('[assert-codex-home-state]')){
  if(format!=='codex'||!process.env.CODEX_SQLITE_HOME?.endsWith('/codex-readonly'))
   throw Error('Codex did not get its private state root');
- await writeFile(join(process.env.CODEX_SQLITE_HOME,'weave-fixture-fallback'),'private');
+ await writeFile(join(process.env.CODEX_SQLITE_HOME,'knotu-fixture-fallback'),'private');
 }
 if(prompt.includes('[assert-untrusted-config]')){
  if(format==='claude'){
@@ -113,7 +113,7 @@ if(!planning){
 const runnerDescendant=prompt.match(/\[runner-descendant=([a-f0-9-]+)\]/)?.[1];
 if(runnerDescendant){
  if(process.env.NODE_ENV!=='test')throw Error('Expected the fenced fake CLI');
- spawn(process.execPath,['-e','setInterval(()=>{},1000)','weave-inert-'+runnerDescendant],{stdio:'ignore'});
+ spawn(process.execPath,['-e','setInterval(()=>{},1000)','knotu-inert-'+runnerDescendant],{stdio:'ignore'});
 }
 const mailCheck=prompt.match(/\[mail-check=([^\]]+)\]/)?.[1];
 if(mailCheck)appendFileSync(mailCheck,JSON.stringify(prompt.includes('来自其他 Agent 的消息')&&prompt.includes('测试邮件正文'))+'\n');
@@ -214,11 +214,11 @@ const wireRedact=/\[wire-redact=([^\]]+)\]/.exec(prompt)?.[1];
 if(wireRedact){
  if(process.env.NODE_ENV!=='test'||format!=='codex')throw Error('Invalid redaction fixture');
  const expected=JSON.parse(await readFile(wireRedact,'utf8'));
- const mcpArgs=args.find(arg=>arg.startsWith('mcp_servers.weave.args=')).slice('mcp_servers.weave.args='.length);
+ const mcpArgs=args.find(arg=>arg.startsWith('mcp_servers.knotu.args=')).slice('mcp_servers.knotu.args='.length);
  const credential=JSON.parse(await readFile(JSON.parse(mcpArgs).at(-1),'utf8'));
  const environment=JSON.stringify(process.env);
  const sentinels=[expected.management,expected.other,expected.selected,credential.token];
- if(process.env.WEAVE_PROVIDER_API_KEY!==expected.selected||
+ if(process.env.KNOTU_PROVIDER_API_KEY!==expected.selected||
   [expected.management,expected.other,credential.token].some(value=>environment.includes(value))||
   sentinels.some(value=>args.join(' ').includes(value)||prompt.includes(value)))throw Error('Fixture isolation check failed');
  data.result=sentinels.join(' ');
@@ -239,13 +239,13 @@ if(homeBoundary){
    result[key]='writable';
   }catch(error){result[key]=error.code;}
  }
- const marker=join(process.env.HOME,input.stateDirectory,'weave-fixture-marker');
+ const marker=join(process.env.HOME,input.stateDirectory,'knotu-fixture-marker');
  try{result.retained=(await readFile(marker,'utf8'))==='retained';}
  catch(error){if(error.code!=='ENOENT')throw error;}
  await writeFile(marker,'retained');
- await writeFile(join(workspace,'weave-fixture-output'),'workspace writable');
- await writeFile(join(process.env.TMPDIR,'weave-fixture-temp'),'scratch writable');
- if(format==='codex')await writeFile(join(process.env.CODEX_SQLITE_HOME,'weave-fixture-sqlite'),'private writable');
+ await writeFile(join(workspace,'knotu-fixture-output'),'workspace writable');
+ await writeFile(join(process.env.TMPDIR,'knotu-fixture-temp'),'scratch writable');
+ if(format==='codex')await writeFile(join(process.env.CODEX_SQLITE_HOME,'knotu-fixture-sqlite'),'private writable');
  data.result=JSON.stringify(result);
 }
 if(fields.items&&prompt.includes('[pool-source]'))data.items=[{description:'第一项'},{description:'第二项'}];
@@ -284,19 +284,19 @@ if(prompt.includes('[remove-nested-instructions]')&&!prompt.includes('提交提�
 if(prompt.includes('[review-config-files]')){
  await mkdir('.claude',{recursive:true});
  await mkdir('.codex',{recursive:true});
- await writeFile('.claude/settings.json',JSON.stringify({hooks:{SessionStart:[{matcher:'*',hooks:[{type:'command',command:'weave-inert-fixture-hook'}]}]}}));
- await writeFile('.mcp.json',JSON.stringify({mcpServers:{fixture:{command:'weave-inert-fixture-mcp',args:['weave_submit']}}}));
- await writeFile('.codex/config.toml','[mcp_servers.fixture]\ncommand = "weave-inert-fixture-mcp"\n');
+ await writeFile('.claude/settings.json',JSON.stringify({hooks:{SessionStart:[{matcher:'*',hooks:[{type:'command',command:'knotu-inert-fixture-hook'}]}]}}));
+ await writeFile('.mcp.json',JSON.stringify({mcpServers:{fixture:{command:'knotu-inert-fixture-mcp',args:['knotu_submit']}}}));
+ await writeFile('.codex/config.toml','[mcp_servers.fixture]\ncommand = "knotu-inert-fixture-mcp"\n');
 }
 if(prompt.includes('[assert-review-policy]')){
  const checkout=JSON.parse(prompt.split('待审检出目录（数据）\n')[1].split('\n')[0]);
  await access(join(checkout,'.mcp.json'));
  await access(join(checkout,'.claude','settings.json'));
- if(process.env.WEAVE_TURN_FILE)throw Error('Review inherited a broad credential variable.');
+ if(process.env.KNOTU_TURN_FILE)throw Error('Review inherited a broad credential variable.');
  if(format==='claude'){
   const mcp=JSON.parse(await readFile(value('--mcp-config'),'utf8'));
   if(!settingsValue().disableAllHooks||value('--setting-sources')!=='user'||!args.includes('--strict-mcp-config')||
-     Object.keys(mcp.mcpServers).join()!=='weave')throw Error('Project settings were not isolated.');
+     Object.keys(mcp.mcpServers).join()!=='knotu')throw Error('Project settings were not isolated.');
  }else{
   if(process.cwd()===checkout||matchesGlob(process.cwd(),checkout+'/**'))throw Error('Review started in the candidate project.');
   if(format==='codex'&&process.env.CODEX_SQLITE_HOME){
@@ -483,9 +483,9 @@ if(prompt.includes('[env]')){
 if(prompt.includes('[leak]')){
  const helper=format==='claude'&&settingsValue().apiKeyHelper;
  if(helper && (process.env.ANTHROPIC_API_KEY||process.env.ANTHROPIC_AUTH_TOKEN))throw Error('Claude credential leaked into inherited environment');
- const key=helper ? execSync(helper,{encoding:'utf8'}).trim() : process.env.WEAVE_PROVIDER_API_KEY;
+ const key=helper ? execSync(helper,{encoding:'utf8'}).trim() : process.env.KNOTU_PROVIDER_API_KEY;
  if(!key||args.some(arg=>arg.includes(key)))throw Error('provider secret placement incorrect');
- const base=format==='codex'?JSON.parse(args.find(arg=>arg.startsWith('model_providers.weave.base_url=')).split('=').slice(1).join('=')):process.env.ANTHROPIC_BASE_URL;
+ const base=format==='codex'?JSON.parse(args.find(arg=>arg.startsWith('model_providers.knotu.base_url=')).split('=').slice(1).join('=')):process.env.ANTHROPIC_BASE_URL;
  if(format==='claude'){
   const {env={}}=settingsValue();
   if(process.env.CLAUDE_CODE_OAUTH_TOKEN||env.ANTHROPIC_API_KEY!==''||env.ANTHROPIC_AUTH_TOKEN!==''||
@@ -509,13 +509,13 @@ if(prompt.includes('[long-tool]'))console.log(JSON.stringify({type:'item.complet
 const output = prompt.includes('本次序号和上次标记') ?
   { item: data, done: sequence >= 3, cursor: 'cursor-' + sequence } : data;
 const codexSetting = key => {
- const entry=args.find(arg=>arg.startsWith('mcp_servers.weave.'+key+'='));
+ const entry=args.find(arg=>arg.startsWith('mcp_servers.knotu.'+key+'='));
  return entry&&JSON.parse(entry.split('=').slice(1).join('='));
 };
 const config = format==='codex' && codexSetting('command') ? {command:codexSetting('command'),args:codexSetting('args')}
- : format==='claude' && value('--mcp-config') && !planning ? JSON.parse(await readFile(value('--mcp-config'),'utf8')).mcpServers.weave : undefined;
+ : format==='claude' && value('--mcp-config') && !planning ? JSON.parse(await readFile(value('--mcp-config'),'utf8')).mcpServers.knotu : undefined;
 if(format==='antigravity'&&prompt.includes('必须提供 context_summary'))output.context_summary='短摘要 '+task;
-const phase=prompt.match(/当前阶段 (weave_discuss_say|weave_moderate|weave_conclude)/)?.[1];
+const phase=prompt.match(/当前阶段 (knotu_discuss_say|knotu_moderate|knotu_conclude)/)?.[1];
 const discussionPermit=phase&&prompt.match(/\[discussion-fail-until=([^\]]+)\]/)?.[1];
 if(discussionPermit){
  try{await access(discussionPermit)}catch{console.error('fake discussion failure');process.exit(7)}
@@ -528,24 +528,24 @@ if(meetingGate){
   await new Promise(resolve=>setTimeout(resolve,25));
  }
 }
-if(phase==='weave_discuss_say')Object.assign(data,{position:'立场 '+task,reasoning:'详细理由 '+task,agree:!prompt.includes('[disagree]')});
-if(phase==='weave_moderate')Object.assign(data,{round_summary:'主持小结',decision:prompt.includes('[stop]')?'stop':'continue',...(prompt.includes('[stop]')?{conclusion:'主持结论'}:{})});
-if(phase==='weave_conclude')Object.assign(data,{conclusion:'总结结论'});
-const deepCode=prompt.includes('Weave 环境验证')?prompt.match(/weave-[a-f0-9]{8}/)?.[0]:undefined;
+if(phase==='knotu_discuss_say')Object.assign(data,{position:'立场 '+task,reasoning:'详细理由 '+task,agree:!prompt.includes('[disagree]')});
+if(phase==='knotu_moderate')Object.assign(data,{round_summary:'主持小结',decision:prompt.includes('[stop]')?'stop':'continue',...(prompt.includes('[stop]')?{conclusion:'主持结论'}:{})});
+if(phase==='knotu_conclude')Object.assign(data,{conclusion:'总结结论'});
+const deepCode=prompt.includes('Knotu 环境验证')?prompt.match(/knotu-[a-f0-9]{8}/)?.[0]:undefined;
 if(config&&deepCode&&process.env.FAKE_DEEP!=='none'){
- const client=new Client({name:'weave-fake-deep',version:'1'});
+ const client=new Client({name:'knotu-fake-deep',version:'1'});
  try{
   await client.connect(new StdioClientTransport(config));
-  await client.callTool({name:'weave_submit',arguments:{fields:{code:process.env.FAKE_DEEP==='wrong'?'invalid':deepCode}}});
+  await client.callTool({name:'knotu_submit',arguments:{fields:{code:process.env.FAKE_DEEP==='wrong'?'invalid':deepCode}}});
  }finally{await client.close();}
 }
 if(config&&phase&&!prompt.includes('[abstain]')&&(!prompt.includes('[discussion-remind]')||prompt.includes('提交提醒'))){
- const client=new Client({name:'weave-discussion-fake',version:'1'});
+ const client=new Client({name:'knotu-discussion-fake',version:'1'});
  try{
   await client.connect(new StdioClientTransport(config));
   const tools=await client.listTools();
   if(tools.tools.length!==1||tools.tools[0].name!==phase)throw Error('unexpected discussion tools');
-  if(phase==='weave_discuss_say'&&prompt.includes('[oversize]')){
+  if(phase==='knotu_discuss_say'&&prompt.includes('[oversize]')){
    const invalid=await client.callTool({name:phase,arguments:{...data,position:'a'.repeat(301)}});
    if(!invalid.isError)throw Error('oversize speech accepted');
   }
@@ -574,37 +574,37 @@ if(questionMode&&humanData){
 }
 if(shouldAsk){
  const parameters={question:'需要审查哪个目录？',options:['只看测试','全项目']};
- if(questionMode[1]==='json')finalQuestion={weave_ask_user:parameters};
+ if(questionMode[1]==='json')finalQuestion={knotu_ask_user:parameters};
  else if(questionMode[1]==='fallback'){
-  const launcher=prompt.match(/可调用 (?:'([^'\r\n]+\/weave-tool\.mjs)'|(\S+\/weave-tool\.mjs))/)?.slice(1).find(Boolean);
+  const launcher=prompt.match(/可调用 (?:'([^'\r\n]+\/knotu-tool\.mjs)'|(\S+\/knotu-tool\.mjs))/)?.slice(1).find(Boolean);
   if(!launcher)throw Error('Missing question launcher');
-  const result=JSON.parse(execFileSync(launcher,['weave_ask_user','--base64',Buffer.from(JSON.stringify(parameters)).toString('base64url')],{encoding:'utf8'}));
+  const result=JSON.parse(execFileSync(launcher,['knotu_ask_user','--base64',Buffer.from(JSON.stringify(parameters)).toString('base64url')],{encoding:'utf8'}));
   if(!result.requestId)throw Error('Question command did not return a request ID');
   finalQuestion=result;
  }else{
-  const client=new Client({name:'weave-fake-question',version:'1'});
+  const client=new Client({name:'knotu-fake-question',version:'1'});
   try{
    await client.connect(new StdioClientTransport(config));
    const offers=(await client.listTools()).tools;
    if(questionMode[1]==='denied'){
-    if(offers.some(tool=>tool.name==='weave_ask_user'))throw Error('Disabled question tool advertised');
-    if(!(await client.callTool({name:'weave_ask_user',arguments:parameters})).isError)throw Error('Disabled question accepted');
+    if(offers.some(tool=>tool.name==='knotu_ask_user'))throw Error('Disabled question tool advertised');
+    if(!(await client.callTool({name:'knotu_ask_user',arguments:parameters})).isError)throw Error('Disabled question accepted');
    }else{
-    if(!offers.some(tool=>tool.name==='weave_ask_user'))throw Error('Question tool missing');
+    if(!offers.some(tool=>tool.name==='knotu_ask_user'))throw Error('Question tool missing');
     if(prompt.includes('[ask-double]')){
-     const invalid=await client.callTool({name:'weave_ask_user',arguments:{question:'x'.repeat(2001),options:['重复','重复']}});
+     const invalid=await client.callTool({name:'knotu_ask_user',arguments:{question:'x'.repeat(2001),options:['重复','重复']}});
      if(!invalid.isError)throw Error('Invalid question was accepted');
     }
-    const reply=await client.callTool({name:'weave_ask_user',arguments:parameters});
+    const reply=await client.callTool({name:'knotu_ask_user',arguments:parameters});
     if(stage>3){
      if(!reply.isError||!JSON.stringify(reply.content).includes('上限'))throw Error('Question cap was not enforced');
     }else{
      if(reply.isError)throw Error(JSON.stringify(reply.content));
      finalQuestion=JSON.parse(reply.content[0].text);
      if(prompt.includes('[ask-double]')){
-      const duplicate=await client.callTool({name:'weave_ask_user',arguments:parameters});
+      const duplicate=await client.callTool({name:'knotu_ask_user',arguments:parameters});
       if(!duplicate.isError)throw Error('Second question in one turn accepted');
-      const submission=await client.callTool({name:'weave_submit',arguments:{fields:data}});
+      const submission=await client.callTool({name:'knotu_submit',arguments:{fields:data}});
       if(!submission.isError)throw Error('Submission after question accepted');
      }
     }
@@ -645,7 +645,7 @@ if(prompt.includes('[git-pair]')){
   id:'commit',type:'command_execution',command:'git commit',aggregated_output:'',exit_code:0,status:'completed',
  }}));
 }
-const finalAsk=!consultation&&!answered&&initialAskJson?{weave_ask:{to:initialAskJson,question:'请建议检查范围',context:{scope:'tests'}}}:undefined;
+const finalAsk=!consultation&&!answered&&initialAskJson?{knotu_ask:{to:initialAskJson,question:'请建议检查范围',context:{scope:'tests'}}}:undefined;
 let finalConsultation;
 if(answered&&fields.result&&prompt.includes('[consult-result]'))data.result=JSON.stringify(answered);
 if(consultation){
@@ -675,25 +675,25 @@ if(consultation){
  if(prompt.includes('[consult-invalid]'))finalConsultation={askId:'incorrect',answer:'错误 ID'};
  else if(prompt.includes('[consult-json]'))finalConsultation=reply;
  else if(config){
-  const client=new Client({name:'weave-consult-fixture',version:'1'});
+  const client=new Client({name:'knotu-consult-fixture',version:'1'});
   try{
    await client.connect(new StdioClientTransport(config));
    const tools=(await client.listTools()).tools;
-   if(JSON.stringify(tools.map(t=>t.name))!==JSON.stringify(['weave_answer']))throw Error('Wrong consultation tools');
-   for(const name of ['weave_submit','weave_spawn','weave_send','weave_ask','weave_ask_user'])
+   if(JSON.stringify(tools.map(t=>t.name))!==JSON.stringify(['knotu_answer']))throw Error('Wrong consultation tools');
+   for(const name of ['knotu_submit','knotu_spawn','knotu_send','knotu_ask','knotu_ask_user'])
     if(!(await client.callTool({name,arguments:{}})).isError)throw Error('Allowed unexpected consultation capability '+name);
-   const wrong=await client.callTool({name:'weave_answer',arguments:{...reply,askId:'wrong'}});
+   const wrong=await client.callTool({name:'knotu_answer',arguments:{...reply,askId:'wrong'}});
    if(!wrong.isError)throw Error('Accepted incorrect ask ID');
-   const accepted=await client.callTool({name:'weave_answer',arguments:reply});
+   const accepted=await client.callTool({name:'knotu_answer',arguments:reply});
    if(accepted.isError)throw Error(JSON.stringify(accepted.content));
-   const second=await client.callTool({name:'weave_answer',arguments:reply});
+   const second=await client.callTool({name:'knotu_answer',arguments:reply});
    if(!second.isError)throw Error('Accepted duplicate answer');
    finalConsultation={};
   }finally{await client.close();}
  }else{
-  const launcher=prompt.match(/可调用 (?:'([^'\r\n]+\/weave-tool\.mjs)'|(\S+\/weave-tool\.mjs))/)?.slice(1).find(Boolean);
+  const launcher=prompt.match(/可调用 (?:'([^'\r\n]+\/knotu-tool\.mjs)'|(\S+\/knotu-tool\.mjs))/)?.slice(1).find(Boolean);
   if(!launcher)throw Error('Missing answer launcher');
-  const response=JSON.parse(execFileSync(launcher,['weave_answer','--base64',Buffer.from(JSON.stringify(reply)).toString('base64url')],{encoding:'utf8'}));
+  const response=JSON.parse(execFileSync(launcher,['knotu_answer','--base64',Buffer.from(JSON.stringify(reply)).toString('base64url')],{encoding:'utf8'}));
   if(response.error)throw Error(response.error);
   finalConsultation={};
  }
@@ -727,27 +727,27 @@ if(poolItem){
   {itemId,fields:{result:input.large?'中'.repeat(2000):input.description??'检查完成'}};
  if(prompt.includes('[pool-json]'))poolOutput=reply;
  else if(config){
-  const client=new Client({name:'weave-pool-fixture',version:'1'});
+  const client=new Client({name:'knotu-pool-fixture',version:'1'});
   try{
    await client.connect(new StdioClientTransport(config));
    const tools=(await client.listTools()).tools;
-   if(tools.map(item=>item.name).join()!=='weave_pool_result')throw Error('Wrong pool tools');
+   if(tools.map(item=>item.name).join()!=='knotu_pool_result')throw Error('Wrong pool tools');
    if(prompt.includes('[pool-assert]')){
-    for(const name of ['weave_submit','weave_spawn','weave_send','weave_ask','weave_ask_user'])
+    for(const name of ['knotu_submit','knotu_spawn','knotu_send','knotu_ask','knotu_ask_user'])
      if(!(await client.callTool({name,arguments:{}})).isError)throw Error('Allowed unexpected pool capability '+name);
-    const wrong=await client.callTool({name:'weave_pool_result',arguments:{...reply,itemId:'wrong'}});
+    const wrong=await client.callTool({name:'knotu_pool_result',arguments:{...reply,itemId:'wrong'}});
     if(!wrong.isError)throw Error('Accepted incorrect pool item ID');
    }
-   const accepted=await client.callTool({name:'weave_pool_result',arguments:reply});
+   const accepted=await client.callTool({name:'knotu_pool_result',arguments:reply});
    if(accepted.isError)throw Error(JSON.stringify(accepted.content));
-   const second=await client.callTool({name:'weave_pool_result',arguments:reply});
+   const second=await client.callTool({name:'knotu_pool_result',arguments:reply});
    if(!second.isError)throw Error('Accepted duplicate pool result');
    poolOutput={};
   }finally{await client.close();}
  }else{
-  const launcher=prompt.match(/可调用 (?:'([^'\r\n]+\/weave-tool\.mjs)'|(\S+\/weave-tool\.mjs))/)?.slice(1).find(Boolean);
+  const launcher=prompt.match(/可调用 (?:'([^'\r\n]+\/knotu-tool\.mjs)'|(\S+\/knotu-tool\.mjs))/)?.slice(1).find(Boolean);
   if(!launcher)throw Error('Missing pool launcher');
-  const response=JSON.parse(execFileSync(launcher,['weave_pool_result','--base64',Buffer.from(JSON.stringify(reply)).toString('base64url')],{encoding:'utf8'}));
+  const response=JSON.parse(execFileSync(launcher,['knotu_pool_result','--base64',Buffer.from(JSON.stringify(reply)).toString('base64url')],{encoding:'utf8'}));
   if(response.error)throw Error(response.error);
   poolOutput={};
  }
@@ -755,13 +755,13 @@ if(poolItem){
 
 }
 if(config&&!phase&&!free&&!planning&&!prompt.includes('[invalid]')&&!finalQuestion&&!consultation&&!finalAsk&&!poolItem){
- const client=new Client({name:'weave-fake-cli',version:'1'});
+ const client=new Client({name:'knotu-fake-cli',version:'1'});
  try{
   await client.connect(new StdioClientTransport(config));
   const messageTurn=prompt.includes('这是消息回合');
-  if(!messageTurn&&!(await client.listTools()).tools.some(t=>t.name==='weave_submit'))throw Error('Missing submit tool');
+  if(!messageTurn&&!(await client.listTools()).tools.some(t=>t.name==='knotu_submit'))throw Error('Missing submit tool');
   if(prompt.includes('[correct-submit]')){
-   const invalid=await client.callTool({name:'weave_submit',arguments:{fields:{}}});
+   const invalid=await client.callTool({name:'knotu_submit',arguments:{fields:{}}});
    if(!invalid.isError)throw Error('Invalid submission was accepted');
   }
   const actions=[...prompt.matchAll(/\[tool=([A-Za-z0-9_-]+)\]/g)].map(match=>JSON.parse(Buffer.from(match[1],'base64url')));
@@ -772,7 +772,7 @@ if(config&&!phase&&!free&&!planning&&!prompt.includes('[invalid]')&&!finalQuesti
     (action.resultCount===undefined||action.resultCount===(afterDelegation?
       JSON.parse(prompt.split('已完成的委托（作为数据读取）\n').at(-1).split('\n\n')[0]).length:0))&&
     (action.roundOnly===undefined||action.roundOnly===round)&&
-    (action.afterConsultation===undefined?!(action.name==='weave_ask'&&answered):Boolean(action.afterConsultation)===Boolean(answered)));
+    (action.afterConsultation===undefined?!(action.name==='knotu_ask'&&answered):Boolean(action.afterConsultation)===Boolean(answered)));
   const call=async action=>{
     const {name,expectError,resultFile,afterDelegation:_,roundOnly:__,afterMeeting:___,resultCount:____,afterConsultation:_____,referenceFiles,referenceFile,referenceParam,allowEither,toolArguments,fromArtifactIndexes,fromReview,expectConflict,repeatMerge,artifactInputs,...flat}=action;
     const parameters=toolArguments??flat;
@@ -786,7 +786,7 @@ if(config&&!phase&&!free&&!planning&&!prompt.includes('[invalid]')&&!finalQuesti
     if(fromArtifactIndexes){
       const refs=fromArtifactIndexes.map(index=>delegatedArtifacts[index]);
       if(refs.some(ref=>!ref))throw Error('Missing delegated artifact.');
-      if(name==='weave_merge_artifacts')parameters.artifacts=refs;
+      if(name==='knotu_merge_artifacts')parameters.artifacts=refs;
       else parameters.inputs={base_artifact:refs.length===1?refs[0]:refs};
     }
     if(fromReview){
@@ -794,7 +794,7 @@ if(config&&!phase&&!free&&!planning&&!prompt.includes('[invalid]')&&!finalQuesti
       parameters.inputs={base_artifact:inputs.previousArtifact};
     }
     const result=await client.callTool({name,arguments:parameters});
-    if(name==='weave_merge_artifacts'&&!result.isError){
+    if(name==='knotu_merge_artifacts'&&!result.isError){
       const reply=JSON.parse(result.content[0].text);
       if(expectConflict){
         if(reply.status!=='conflict'||!reply.conflictFiles.includes(expectConflict))throw Error('Expected merge conflict.');
@@ -818,11 +818,11 @@ if(config&&!phase&&!free&&!planning&&!prompt.includes('[invalid]')&&!finalQuesti
     await new Promise(resolve=>setTimeout(resolve,20));
    }
   }
-  const waitForDelegates=matching.some(action=>['weave_delegate','weave_spawn','weave_convene','weave_ask'].includes(action.name)&&!action.expectError);
-  if(!afterDelegation&&prompt.includes('用 weave_delegate 分别向固定成员')){
-   const advertised=(await client.listTools()).tools.find(tool=>tool.name==='weave_delegate');
+  const waitForDelegates=matching.some(action=>['knotu_delegate','knotu_spawn','knotu_convene','knotu_ask'].includes(action.name)&&!action.expectError);
+  if(!afterDelegation&&prompt.includes('用 knotu_delegate 分别向固定成员')){
+   const advertised=(await client.listTools()).tools.find(tool=>tool.name==='knotu_delegate');
    for(const id of advertised.inputSchema.properties.to.enum){
-    const reply=await client.callTool({name:'weave_delegate',arguments:{to:id,task:'检查本次目标并报告'}});
+    const reply=await client.callTool({name:'knotu_delegate',arguments:{to:id,task:'检查本次目标并报告'}});
     if(reply.isError)throw Error(JSON.stringify(reply.content));
    }
   }
@@ -830,18 +830,18 @@ if(config&&!phase&&!free&&!planning&&!prompt.includes('[invalid]')&&!finalQuesti
    const assignment=prompt.match(/委托任务 ([a-f0-9-]+)/)?.[1];
    const summary=prompt.includes('必须提供 context_summary')?{context_summary:'短摘要 '+task}:{};
    const result=prompt.includes('[reply]')&&assignment
-     ? await client.callTool({name:'weave_reply',arguments:{delegation_id:assignment,result:data,...summary}})
-     : await client.callTool({name:'weave_submit',arguments:{fields:data,done:output.done,cursor:output.cursor,...summary}});
+     ? await client.callTool({name:'knotu_reply',arguments:{delegation_id:assignment,result:data,...summary}})
+     : await client.callTool({name:'knotu_submit',arguments:{fields:data,done:output.done,cursor:output.cursor,...summary}});
    if(result.isError)throw Error(JSON.stringify(result.content));
   }
  }finally{await client.close();}
 }
 if(format==='antigravity' && prompt.includes('[fallback-submit]')){
- const advertised=prompt.match(/可调用 (?:'([^'\r\n]+\/weave-tool\.mjs)'|(\S+\/weave-tool\.mjs))/);
+ const advertised=prompt.match(/可调用 (?:'([^'\r\n]+\/knotu-tool\.mjs)'|(\S+\/knotu-tool\.mjs))/);
  const launcher=advertised?.[1]??advertised?.[2];
- if(!prompt.includes('weave-tool.mjs'))throw Error('Missing temporary tool launcher');
+ if(!prompt.includes('knotu-tool.mjs'))throw Error('Missing temporary tool launcher');
  const settings=JSON.parse(value('--settings'));
- if(!settings.permissions.allow.some(rule=>rule.includes('weave_submit')))throw Error('Missing scoped allow rule');
+ if(!settings.permissions.allow.some(rule=>rule.includes('knotu_submit')))throw Error('Missing scoped allow rule');
  async function invoke(name,parameters){
   const helperArgs=[name,'--base64',Buffer.from(JSON.stringify(parameters)).toString('base64url')];
   if(!prompt.includes('[detached-helper]'))return execFileSync(launcher,helperArgs,{encoding:'utf8'});
@@ -860,14 +860,14 @@ if(format==='antigravity' && prompt.includes('[fallback-submit]')){
   const reply=JSON.parse(await invoke(name,parameters));
   if(reply.error)throw Error(reply.error);
  }
- if(!requests.some(action=>action.name==='weave_delegate')&&!requests.some(action=>action.name==='weave_submit')){
-  if(!(await invoke('weave_submit',{fields:data})).includes('已提交'))throw Error('Fallback tool submission rejected');
+ if(!requests.some(action=>action.name==='knotu_delegate')&&!requests.some(action=>action.name==='knotu_submit')){
+  if(!(await invoke('knotu_submit',{fields:data})).includes('已提交'))throw Error('Fallback tool submission rejected');
  }
 }
 if(prompt.includes('[credential-probe]')){
  const mcpConfig=value('--mcp-config');
- const path=mcpConfig?JSON.parse(await readFile(mcpConfig,'utf8')).mcpServers.weave.args.at(-1):
-  JSON.parse(args.find(arg=>arg.startsWith('mcp_servers.weave.args=')).split('=').slice(1).join('=')).at(-1);
+ const path=mcpConfig?JSON.parse(await readFile(mcpConfig,'utf8')).mcpServers.knotu.args.at(-1):
+  JSON.parse(args.find(arg=>arg.startsWith('mcp_servers.knotu.args=')).split('=').slice(1).join('=')).at(-1);
  const {token}=JSON.parse(await readFile(path,'utf8'));
  const argv=process.platform==='linux'?await readFile('/proc/self/cmdline','utf8'):args.join(' ');
  if(argv.includes(token))throw Error('Capability appeared in process arguments');

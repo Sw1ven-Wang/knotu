@@ -1,6 +1,6 @@
 import { adapters } from './adapters/index.js';
 import { homedir } from 'node:os';
-import type { Cli, Permission } from '@weave/core';
+import type { Cli, Permission } from '@knotu/core';
 import { spawnSync } from 'node:child_process';
 import { constants, accessSync, existsSync, lstatSync, mkdirSync, realpathSync, statSync } from 'node:fs';
 import { delimiter, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -23,7 +23,7 @@ export function probeBwrap(env=process.env,platform=process.platform):Probe{
   if(previous)return previous;
   const candidates=path.split(delimiter).filter(isAbsolute).map(dir=>join(dir,'bwrap'));
   const flags=['--ro-bind','/','/','--dev','/dev','--unshare-pid','--proc','/proc','--'];
-  const marker=['/bin/echo','weave-member-namespace'];
+  const marker=['/bin/echo','knotu-member-namespace'];
   const works=(command:string,args:string[])=>{
     const result=spawnSync(command,args,{encoding:'utf8',env,timeout:2000,maxBuffer:4096});
     return result.status===0&&result.stdout.trim()===marker[1];

@@ -3,7 +3,7 @@ import { shortRun } from '../src/worktrees.js';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, test, vi } from 'vitest';
-import type { ApprovalNode, Graph, Token } from '@weave/core';
+import type { ApprovalNode, Graph, Token } from '@knotu/core';
 import { startServer } from '../src/server.js';
 import { Store } from '../src/store.js';
 import { agent, api, app, directory, end, fixtureRoot, graph, initArtifactRepo, launch, link,
@@ -54,7 +54,7 @@ test('keeps the same open request through pause and conservative crash recovery,
   await api('runs/'+run.id+'/continue','POST',{});
   expect(await open(run.id)).toEqual(request);
   await app.close({crash:true});
-  replaceApp(await startServer({workspace:directory,database:join(directory,'weave.sqlite'),port:0}));
+  replaceApp(await startServer({workspace:directory,database:join(directory,'knotu.sqlite'),port:0}));
   expect((await runStatus(run.id,'paused')).interactions).toEqual([request]);
   await decision(run.id,request,'reject','',409);
   await api('runs/'+run.id+'/continue','POST',{});
@@ -67,7 +67,7 @@ test('keeps the same open request through pause and conservative crash recovery,
 
 test.each(['pipeline','serial'] as const)('preserves %s ordering and releases the single CLI slot while waiting',async dispatch=>{
   await app.close();
-  replaceApp(await startServer({workspace:directory,database:join(directory,'weave.sqlite'),port:0,maxCli:1}));
+  replaceApp(await startServer({workspace:directory,database:join(directory,'knotu.sqlite'),port:0,maxCli:1}));
   const worker=agent('worker','codex',{permission:'read-only'});
   const run=await launch({...graph('并行审批',[start,approval,worker,end],
     [link('start','verify'),link('start','worker'),link('verify','end'),link('worker','end')]),dispatch});
@@ -95,7 +95,7 @@ test('a first finish cancels open approval without routing a late decision',asyn
 
 test('quota continuation reopens scheduling without deciding the frozen approval',async()=>{
   await app.close();
-  replaceApp(await startServer({workspace:directory,database:join(directory,'weave.sqlite'),port:0,quotaDelayMs:1200}));
+  replaceApp(await startServer({workspace:directory,database:join(directory,'knotu.sqlite'),port:0,quotaDelayMs:1200}));
   const worker=agent('worker','codex',{permission:'read-only',prompt:'[quota-once='+join(fixtureRoot,'human-quota')+']'});
   const design=graph('额度与审批',[start,approval,worker,end],
     [link('start','verify'),link('start','worker'),link('verify','end'),link('worker','end')]);
@@ -228,7 +228,7 @@ test.each(['pause-before-ref','terminate-after-ref','restart-after-ref'] as cons
       const close=app.close({crash:true});
       exit();
       await close;
-      replaceApp(await startServer({workspace:directory,database:join(directory,'weave.sqlite'),port:0}));
+      replaceApp(await startServer({workspace:directory,database:join(directory,'knotu.sqlite'),port:0}));
     }else{
       await api('runs/'+run.id+'/pause','POST',undefined,409);
       if(action==='terminate-after-ref')await api('runs/'+run.id+'/terminate','POST',undefined,409);
@@ -260,7 +260,7 @@ test('retains the writer checkout from publication time after a long approval wa
 },16000);
 
 test('stores redacted approval comments in the audit and outgoing token',async()=>{
-  const secret='weave-inert-approval-secret';
+  const secret='knotu-inert-approval-secret';
   app.store.observationSecrets=()=>[secret];
   const run=await launch(ordinary());
   const request=await open(run.id);
@@ -325,7 +325,7 @@ test('retries and terminates a persistently conflicting publication while preser
   const base=await initArtifactRepo();
   const run=await launch(publication('both'));
   const request=await open(run.id);
-  const ref='refs/heads/weave/result/'+shortRun(run.id);
+  const ref='refs/heads/knotu/result/'+shortRun(run.id);
   fixtureGit(directory,['update-ref',ref,base]);
   await decision(run.id,request,'approve');
   const paused=await runStatus(run.id,'paused');
@@ -366,8 +366,8 @@ test('settles an already-written publication and its end token when terminating 
   expect(paused).toMatchObject({publicationPending:true,outputs:[]});
   expect(paused.release).toBeUndefined();
   await app.close({crash:true});
-  replaceApp(await startServer({workspace:directory,database:join(directory,'weave.sqlite'),port:0}));
-  const ref='refs/heads/weave/result/'+shortRun(run.id);
+  replaceApp(await startServer({workspace:directory,database:join(directory,'knotu.sqlite'),port:0}));
+  const ref='refs/heads/knotu/result/'+shortRun(run.id);
   expect(fixtureGit(directory,['rev-parse',ref]).trim()).toBe(request.candidate.sha);
   expect((await api('runs/'+run.id)).publicationPending).toBe(true);
 

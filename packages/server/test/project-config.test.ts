@@ -5,7 +5,7 @@ import { expect, test } from 'vitest';
 import { configChanges, configEntries, configRevision, configSnapshotIncomplete, configSnapshotIssue, hasProjectConfigScope, projectConfigMatches, projectConfigStatus, snapshotProjectConfig, trustProjectSnapshot } from '../src/project-config.js';
 
 test('includes repository-root and subproject config in a shared subdirectory snapshot',async()=>{
-  const root=await mkdtemp(join(tmpdir(),'weave-subproject-config-'));
+  const root=await mkdtemp(join(tmpdir(),'knotu-subproject-config-'));
   try{
     const sub=join(root,'nested');
     await mkdir(join(root,'.git'));
@@ -22,7 +22,7 @@ test('includes repository-root and subproject config in a shared subdirectory sn
 });
 
 test.skipIf(process.platform==='win32')('hashes large targets and distinguishes resolved, broken and external links',async()=>{
-  const root=await mkdtemp(join(tmpdir(),'weave-symlink-config-'));
+  const root=await mkdtemp(join(tmpdir(),'knotu-symlink-config-'));
   try{
     const target=join(root,'rules.md');
     await writeFile(target,Buffer.alloc(17*1024*1024,65));
@@ -45,7 +45,7 @@ test.skipIf(process.platform==='win32')('hashes large targets and distinguishes 
 });
 
 test('coalesces active scans, invalidates cached digests, and yields to the event loop within the byte budget',async()=>{
-  const root=await mkdtemp(join(tmpdir(),'weave-config-budget-'));
+  const root=await mkdtemp(join(tmpdir(),'knotu-config-budget-'));
   try{
     const path=join(root,'AGENTS.md');
     await writeFile(path,'first');
@@ -66,7 +66,7 @@ test('coalesces active scans, invalidates cached digests, and yields to the even
 });
 
 test.skipIf(process.platform==='win32')('uses metadata for large external files and does not scan external directories',async()=>{
-  const root=await mkdtemp(join(tmpdir(),'weave-external-config-'));
+  const root=await mkdtemp(join(tmpdir(),'knotu-external-config-'));
   try{
     const workspace=join(root,'workspace'),external=join(root,'external');
     await mkdir(workspace);
@@ -89,7 +89,7 @@ test.skipIf(process.platform==='win32')('uses metadata for large external files 
 });
 
 test('detects shared descendants, including untracked changes, moves and legacy scope',async()=>{
-  const root=await mkdtemp(join(tmpdir(),'weave-descendant-config-'));
+  const root=await mkdtemp(join(tmpdir(),'knotu-descendant-config-'));
   try{
     const docs=join(root,'docs'),guide=join(docs,'guide');
     await mkdir(guide,{recursive:true});
@@ -113,7 +113,7 @@ test('detects shared descendants, including untracked changes, moves and legacy 
 });
 
 test.skipIf(process.platform==='win32')('handles descendant file links while excluding private paths and directory aliases',async()=>{
-  const root=await realpath(await mkdtemp(join(tmpdir(),'weave-descendant-links-')));
+  const root=await realpath(await mkdtemp(join(tmpdir(),'knotu-descendant-links-')));
   try{
     const workspace=join(root,'root'),docs=join(workspace,'docs'),control=join(root,'state');
     await mkdir(docs,{recursive:true});
@@ -141,7 +141,7 @@ test.skipIf(process.platform==='win32')('handles descendant file links while exc
 
 test('detects a deleted Git instruction in the execution subtree and ignores siblings',async()=>{
   const {git}=await import('../src/worktrees.js');
-  const root=await mkdtemp(join(tmpdir(),'weave-git-descendant-config-'));
+  const root=await mkdtemp(join(tmpdir(),'knotu-git-descendant-config-'));
   try{
     await git(root,['init','-q']);
     const cwd=join(root,'product'),deep=join(cwd,'docs'),sibling=join(root,'sibling');
@@ -164,7 +164,7 @@ test('detects a deleted Git instruction in the execution subtree and ignores sib
 });
 
 test('fails closed when discovery exceeds the directory budget',async()=>{
-  const root=await mkdtemp(join(tmpdir(),'weave-broad-config-'));
+  const root=await mkdtemp(join(tmpdir(),'knotu-broad-config-'));
   try{
     for(let start=0;start<2050;start+=50){
       await Promise.all(Array.from({length:50},(_,i)=>mkdir(join(root,String(start+i)))));

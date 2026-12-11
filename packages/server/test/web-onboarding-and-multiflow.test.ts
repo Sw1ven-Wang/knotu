@@ -1,4 +1,4 @@
-import type { Graph } from '@weave/core';
+import type { Graph } from '@knotu/core';
 import { expect,test,vi } from 'vitest';
 import { loadWeb,webGraph,webRun } from './web-harness.js';
 
@@ -53,7 +53,7 @@ test('guides a single read-only sample through free detection, directory confirm
   findButton(guide(),'确认项目目录').click();
   expect(web.requests.some(request=>request.method==='POST')).toBe(false);
   findButton(guide(),'运行只读项目速览').click();
-  await vi.waitFor(()=>expect(web.window.sessionStorage.getItem('weave.selectedWorkflow')).toBe('quick'),{interval:5});
+  await vi.waitFor(()=>expect(web.window.sessionStorage.getItem('knotu.selectedWorkflow')).toBe('quick'),{interval:5});
   const create=web.requests.find(request=>request.path==='/api/workflows'&&request.method==='POST')!;
   expect((create.body as {graph:Graph}).graph.nodes.filter(node=>node.type==='agent')).toMatchObject([{cli:'codex',permission:'read-only'}]);
   expect(web.requests.filter(request=>request.path.includes('/runs?')&&request.method==='POST')).toHaveLength(1);
@@ -62,7 +62,7 @@ test('guides a single read-only sample through free detection, directory confirm
 test('persists skipping and restarts the guide from workspace settings',async()=>{
   const first=await loadWeb();
   findButton(first.select('.onboardingCard'),'跳过引导').click();
-  const stored=first.window.localStorage.getItem('weave.onboarding.v1./fixture/project')!;
+  const stored=first.window.localStorage.getItem('knotu.onboarding.v1./fixture/project')!;
   const fresh=await loadWeb({storedOnboarding:stored,handle:request=>request.path==='/api/settings/isolation'?{staticIsolation:true}:undefined});
   expect(fresh.document.querySelector('.onboardingCard')).toBeNull();
   fresh.select('#workspaceSettings').click();
@@ -88,10 +88,10 @@ test('leaves running workflows navigable and scopes delayed output and badges to
   expect(a.requests.find(request=>request.method==='PUT')).toMatchObject({
     path:'/api/workflows/a',body:{graph:{uid:'a',goal:'A 刚输入的目标'}},
   });
-  expect(a.window.sessionStorage.getItem('weave.selectedWorkflow')).toBe('b');
+  expect(a.window.sessionStorage.getItem('knotu.selectedWorkflow')).toBe('b');
   const b=await loadWeb({workflow:'b',handle:request=>request.method==='PUT'?{versionId:'v-b-edited'}:undefined});
   const output=vi.fn();
-  b.window.addEventListener('weave:turn-event',output);
+  b.window.addEventListener('knotu:turn-event',output);
   b.evaluate("graph.goal='B 新目标';queueTaskSave();");
   b.socket.receive({type:'output',workflowId:'a',runId:'run-a',nodeId:'worker',seq:1,event:{kind:'message',text:'A 延迟事件'}});
   expect(output).not.toHaveBeenCalled();

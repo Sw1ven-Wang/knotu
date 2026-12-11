@@ -83,7 +83,7 @@ test('workflow switch flushes the pending save and ignores the previous workflow
   a.evaluate("graph.goal='A 的未保存修改'; queueTaskSave();");
   expect(a.requests.some(request=>request.method==='PUT')).toBe(false);
   expect(await a.evaluate<Promise<boolean>>("openSavedDesign('b')")).toBe(true);
-  expect(a.window.sessionStorage.getItem('weave.selectedWorkflow')).toBe('b');
+  expect(a.window.sessionStorage.getItem('knotu.selectedWorkflow')).toBe('b');
   expect(a.requests.filter(request=>request.method==='PUT')).toEqual([
     {path:'/api/workflows/a',method:'PUT',body:{versionId:'v-a',graph:{...webGraph('a'),goal:'A 的未保存修改'}}},
   ]);
@@ -139,7 +139,7 @@ test('the human approval template includes a valid gated release and the rejecti
   const design=web.evaluate<ReturnType<typeof webGraph>>('createHumanApprovalDesign()');
   expect(design.nodes.find(node=>node.id==='end')).toMatchObject({requiredHumanApproval:'human-approval'});
   expect(design.edges).toContainEqual(expect.objectContaining({from:'human-approval',to:'human-rework',field:'approved',value:'false'}));
-  expect(web.evaluate('WeaveCore.validateGraph(createHumanApprovalDesign())')).toEqual([]);
+  expect(web.evaluate('KnotuCore.validateGraph(createHumanApprovalDesign())')).toEqual([]);
 });
 
 test('question cards use text for options and answers, share drafts across panels and refresh on submission',async()=>{

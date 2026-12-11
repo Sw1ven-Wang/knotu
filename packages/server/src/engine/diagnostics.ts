@@ -2,7 +2,7 @@ import { runProtocolDiagnostic, turnAddress } from '../runner-channel.js';
 import { pendingDeep } from '../environment-deep.js';
 import type { DeepResult } from '../environment-deep.js';
 import { randomUUID } from 'node:crypto';
-import type { Cli } from '@weave/core';
+import type { Cli } from '@knotu/core';
 import { cliIds } from '../runner.js';
 import { HttpError } from '../store.js';
 import type { EngineRuntime } from './runtime.js';
@@ -25,7 +25,7 @@ export class Diagnostics {
     if(this.ctx.active.size>=this.ctx.maxCli)throw new HttpError(409,'CLI 槽位已满，请等当前回合结束。');
     if(!this.ctx.runner.available(cli))throw new HttpError(422,'没有找到该 CLI，请先安装。');
     if(this.ctx.store.db.prepare('SELECT process_json FROM environment_deep WHERE cli=?').get(cli)?.process_json)
-      throw new HttpError(409,'上次检测进程未能确认退出，清理后重启 Weave。');
+      throw new HttpError(409,'上次检测进程未能确认退出，清理后重启 Knotu。');
     const initial=pendingDeep(cli);
     const save=(result:DeepResult)=>{
       if(this.ctx.crashing)return;

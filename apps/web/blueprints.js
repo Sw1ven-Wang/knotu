@@ -77,7 +77,7 @@ function updateWorkflowActivity(id,status,waiting={},hasRuns=true){
  entry.activeRunStatus=status;
  Object.assign(entry,{waitingApprovals:0,waitingAnswers:0},waiting);
  updatePendingTitle();
- window.dispatchEvent(new CustomEvent('weave:history-change',{detail:{id}}));
+ window.dispatchEvent(new CustomEvent('knotu:history-change',{detail:{id}}));
 }
 async function refreshDesigns(){
  const clock=activityClock;
@@ -86,7 +86,7 @@ async function refreshDesigns(){
   return update?.clock>clock?{...entry,activeRunStatus:update.status,...update.waiting,hasRuns:update.hasRuns}:entry;
  });
  updatePendingTitle();
- window.dispatchEvent(new CustomEvent('weave:history-change',{detail:{indexChanged:true}}));
+ window.dispatchEvent(new CustomEvent('knotu:history-change',{detail:{indexChanged:true}}));
 }
 let saveChain=Promise.resolve(), pendingSave, saveTimer, saveConflict;
 async function resolveSaveConflict(keepDraft){
@@ -125,7 +125,7 @@ function save(){
   if(entry){
    const changed=entry.name!==data.name;
    entry.name=data.name;entry.goal=data.goal;
-   window.dispatchEvent(new CustomEvent('weave:history-change',{detail:{id:data.uid,indexChanged:changed}}));
+   window.dispatchEvent(new CustomEvent('knotu:history-change',{detail:{id:data.uid,indexChanged:changed}}));
   }
  });
  saveChain.catch(error=>report(error.message));
@@ -148,7 +148,7 @@ async function activateDesign(flow){
  try{
   await flushWorkflow();
   const created=await cliApi('workflows','POST',{graph:flow});
-  if(flow.starterId)sessionStorage.setItem('weave.panel.'+created.id,'chat');
+  if(flow.starterId)sessionStorage.setItem('knotu.panel.'+created.id,'chat');
   sessionStorage.setItem(selectedWorkflowKey,created.id);
   location.reload();
  }catch(error){report(error.message)}

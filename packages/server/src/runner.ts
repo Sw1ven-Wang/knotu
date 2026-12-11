@@ -1,5 +1,5 @@
 import { promptText, type PromptSection } from './turn-prompt.js';
-import { CLI_IDS } from '@weave/core';
+import { CLI_IDS } from '@knotu/core';
 import { adapters } from './adapters/index.js';
 import type { CliAdapterSpec } from './adapters/types.js';
 import { json, object, resultLimit } from './adapters/protocol.js';
@@ -12,12 +12,12 @@ import { fileURLToPath } from 'node:url';
 import { identifyProcess, stopRecordedProcess } from './process-tree.js';
 import type { ProcessIdentity, TurnRequest } from './execution-runner.js';
 import { StringDecoder } from 'node:string_decoder';
-import type { Cli, Data, Permission, WeaveEvent } from '@weave/core';
+import type { Cli, Data, Permission, KnotuEvent } from '@knotu/core';
 import { cliEnvironment, redactSecrets } from './cli-environment.js';
 import { streamEvents } from './cli-events.js';
 import { normalizeStructuredPlan } from './planning-schema.js';
 import { providerLaunch } from './providers.js';
-export type { WeaveEvent } from '@weave/core';
+export type { KnotuEvent } from '@knotu/core';
 
 export const cliIds = CLI_IDS;
 export const commands = Object.fromEntries(cliIds.map(id=>[id,adapters[id].command])) as Record<Cli,string>;
@@ -46,7 +46,7 @@ export interface CliAdapter<Id extends string = Cli> {
   id: Id;
   detect(): Promise<{ installed: boolean; version?: string; path?: string }>;
   capabilities(): { resume: boolean; mcp: boolean; streamJson: boolean; providerOverride: boolean };
-  startTurn(options: TurnOptions): AsyncIterable<WeaveEvent>;
+  startTurn(options: TurnOptions): AsyncIterable<KnotuEvent>;
   interrupt(): Promise<void>;
 }
 
@@ -55,7 +55,7 @@ export function resolveCommand(id: Cli, workspace: string, env: NodeJS.ProcessEn
 }
 
 function commandFor(id:string,adapter:CliAdapterSpec,workspace:string,env:NodeJS.ProcessEnv=process.env):string[]|undefined {
-  const mock = env['WEAVE_TEST_CLI_' + id.toUpperCase()];
+  const mock = env['KNOTU_TEST_CLI_' + id.toUpperCase()];
   if (env.NODE_ENV==='test'||env.VITEST||mock!==undefined)
     return env.NODE_ENV==='test'&&mock&&isAbsolute(mock)&&file(mock)?[process.execPath,mock]:undefined;
   const name = adapter.command, windows = process.platform === 'win32';
@@ -175,7 +175,7 @@ export function makeAdapter<Id extends string = Cli>(id:Id, workspace:string, ti
   };
   return adapter;
 
-  async function* run(options:TurnOptions,native:boolean):AsyncIterable<WeaveEvent> {
+  async function* run(options:TurnOptions,native:boolean):AsyncIterable<KnotuEvent> {
       const controller = new AbortController(), signal = AbortSignal.any([options.signal, controller.signal]);
       turns.add(controller);
       let temp: string | undefined;
@@ -183,7 +183,7 @@ export function makeAdapter<Id extends string = Cli>(id:Id, workspace:string, ti
         signal.throwIfAborted();
         const command = commandFor(id,spec,workspace);
         if (!command) throw Error('项目电脑找不到 ' + spec.label + '（' + spec.command + '）。');
-        temp = await mkdtemp(join(tmpdir(), 'weave-step-'));
+        temp = await mkdtemp(join(tmpdir(), 'knotu-step-'));
         const output = join(temp, 'last-message'), planning = options.planning ?? false;
         const restricted=options.projectConfigRestricted&&spec.restrictedProject!=='settings';
         const neutral=planning||restricted||options.trustedReview&&!spec.reviewInCheckout;
@@ -199,7 +199,7 @@ export function makeAdapter<Id extends string = Cli>(id:Id, workspace:string, ti
         if(options.boundedWrite){
           writable.push('--bind',temp,temp);
           const fixture=process.env.NODE_ENV==='test'&&process.env.FAKE_CLI_SESSION_ROOT;
-          if(fixture&&isAbsolute(fixture)&&dirname(fixture)===tmpdir()&&basename(fixture).startsWith('weave-fake-cli-'))
+          if(fixture&&isAbsolute(fixture)&&dirname(fixture)===tmpdir()&&basename(fixture).startsWith('knotu-fake-cli-'))
             writable.push('--bind',fixture,fixture);
         }
         const launcher=options.launcher?[...options.launcher.slice(0,-1),...writable,...(state?.mounts??[]),'--']:[];
@@ -248,7 +248,7 @@ export function makeAdapter<Id extends string = Cli>(id:Id, workspace:string, ti
           if (!cleanup && identity) cleanup = stopRecordedProcess(identity, true);
           return cleanup;
         };
-        const events: WeaveEvent[]=[];
+        const events: KnotuEvent[]=[];
         let lastStdoutLine='', planningResult='';
         let answer: unknown, turnFailure: string | undefined;
         let closed = false, failure: Error | undefined, stderr = '', wake: (() => void) | undefined;
@@ -424,7 +424,7 @@ export function makeAdapter<Id extends string = Cli>(id:Id, workspace:string, ti
             if(native&&rejectedSchema(detail))throw new SchemaRejected(detail);
             const failed=new TurnFailure(detail);
             if(options.boundedWrite&&(failed.kind==='authentication'||/credential|auth|login|token/i.test(detail)&&/read.only|EROFS|EACCES/i.test(detail)))
-              throw new TurnFailure(detail+' HOME 中的认证材料只读。请在 Weave 回合外重新登录。',failed.kind);
+              throw new TurnFailure(detail+' HOME 中的认证材料只读。请在 Knotu 回合外重新登录。',failed.kind);
             throw failed;
           }
           try {

@@ -1,5 +1,5 @@
-import { CLI_IDS } from '@weave/core';
-import type { Cli, Data, Json, Permission, WeaveEvent } from '@weave/core';
+import { CLI_IDS } from '@knotu/core';
+import type { Cli, Data, Json, Permission, KnotuEvent } from '@knotu/core';
 import type { ProcessIdentity, TurnIsolation } from './execution-runner.js';
 import type { DeepResult } from './environment-deep.js';
 import type { PromptSection } from './turn-prompt.js';
@@ -22,7 +22,7 @@ export type TerminationReason=
   | {kind:'http';message:string;status:number}
   | {kind:'other'|'cancelled'|'planning_answer';message:string};
 export type RunnerEvent=TurnAddress&{seq:number}&(
-  {type:'event';event:WeaveEvent}|{type:'prompt';sections:PromptSection[];isolated:boolean}|
+  {type:'event';event:KnotuEvent}|{type:'prompt';sections:PromptSection[];isolated:boolean}|
   {type:'diagnosticUpdate';result:DeepResult}|{type:'planningAnswer';text:string}|
   {type:'processReady';identity:ProcessIdentity}|{type:'cleanup';clean:boolean}|
   {type:'terminated';reason:TerminationReason});

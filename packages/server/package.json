@@ -1,5 +1,5 @@
 {
-  "name": "@weave/server",
+  "name": "@knotu/server",
   "version": "0.0.0",
   "private": true,
   "type": "module",
@@ -10,13 +10,13 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
-    "@weave/core": "^0.0.0",
+    "@knotu/core": "^0.0.0",
     "ws": "^8.23.1"
   },
   "devDependencies": {
     "@types/ws": "^8.18.2"
   },
   "bin": {
-    "weave": "./bin/weave.mjs"
+    "knotu": "./bin/knotu.mjs"
   }
 }

@@ -1,5 +1,5 @@
-import { CLI_CATALOG, CLI_IDS } from '@weave/core';
-import type { Cli, Permission } from '@weave/core';
+import { CLI_CATALOG, CLI_IDS } from '@knotu/core';
+import type { Cli, Permission } from '@knotu/core';
 import { adapters } from './adapters/index.js';
 import type { cliCapabilities } from './runner.js';
 

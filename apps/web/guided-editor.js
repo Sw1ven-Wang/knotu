@@ -167,15 +167,15 @@ function paintDiscussion(node){
  }).join('');
 }
 function editPool(node){
- const limits=WeaveCore.poolLimits;
+ const limits=KnotuCore.poolLimits;
  const workers={'':'请选择静态只读 Agent',...Object.fromEntries(graph.nodes
-  .filter(item=>item.type==='agent'&&WeaveCore.validPoolWorker(item)).map(agent=>[agent.id,agent.name]))};
+  .filter(item=>item.type==='agent'&&KnotuCore.validPoolWorker(item)).map(agent=>[agent.id,agent.name]))};
  const sources={'':'静态清单',...Object.fromEntries([...inputSources(node)]
   .filter(([,output])=>output.type==='array').map(([id,output])=>[id,output.label]))};
  const apply=values=>{
    let items,issue='';
    if(!values.source){
-    try{items=JSON.parse(values.items);issue=WeaveCore.poolItemsIssue(items)||''}
+    try{items=JSON.parse(values.items);issue=KnotuCore.poolItemsIssue(items)||''}
     catch{issue='请输入有效的 JSON 清单。'}
    }
    const maxConcurrent=Number(values.maxConcurrent),maxRetries=Number(values.maxRetries);

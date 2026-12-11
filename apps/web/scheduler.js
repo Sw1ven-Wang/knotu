@@ -1,5 +1,5 @@
 let currentRun=null,runSocket=null,runAction=false;
-const pinnedRunKey=()=> 'weave.pendingRun.'+graph.uid;
+const pinnedRunKey=()=> 'knotu.pendingRun.'+graph.uid;
 function pinnedRun(){return sessionStorage.getItem(pinnedRunKey());}
 async function openPendingRequest(runId,requestId){
  const workflowId=graph.uid,run=await cliApi('runs/'+runId);
@@ -106,7 +106,7 @@ function applyRun(run,show=false){
   :run.terminatedAt||run.reviewRejected?run.reason:run.outputs.length?(run.missing?'已收到部分交付 · '+run.missing:'已达成目标 · '+run.count+' 步')
   :run.missing?'本次输入已结束 · '+run.missing:'流程已结束 · 尚未到达目标';
  view.classList.toggle('running',running);
- if(changed||show||previousCanvasVersion!==canvasRunVersion){shell();window.dispatchEvent(new Event('weave:session-refresh'))}
+ if(changed||show||previousCanvasVersion!==canvasRunVersion){shell();window.dispatchEvent(new Event('knotu:session-refresh'))}
  report(run.projectConfigWarning?[label,run.projectConfigWarning].join(' · '):label);renderAutoResumeStatus();draw();if(rosterChanged&&run.members?.length&&canvasMode==='map')fit();paintPlannerRun();updatePlannerControls();
  const discussion=$('#discussionHistory');
  if(discussion&&find(discussion.dataset.node)){
@@ -321,8 +321,8 @@ const runFeed=createRunFeed(id=>cliApi('run-stream/'+encodeURIComponent(id)),{
   const selected=pinned||runs.find(item=>item.status==='running')||runs[0];
   if(!document.hidden){
    if(selected)queueStreamDetail(selected.id,scope.workflowId);
-   window.dispatchEvent(new Event('weave:session-refresh'));
-   window.dispatchEvent(new Event('weave:session-catchup'));
+   window.dispatchEvent(new Event('knotu:session-refresh'));
+   window.dispatchEvent(new Event('knotu:session-catchup'));
   }
  },
  invalidate:queueStreamDetail,
@@ -339,15 +339,15 @@ function syncRunSubscription(){
  };
  runFeed.subscribe({scope,key:JSON.stringify(scope)});
 }
-window.addEventListener('weave:workspace-render',syncRunSubscription);
-window.addEventListener('weave:stream-scope',syncRunSubscription);
+window.addEventListener('knotu:workspace-render',syncRunSubscription);
+window.addEventListener('knotu:stream-scope',syncRunSubscription);
 document.addEventListener('visibilitychange',syncRunSubscription);
 dlg.addEventListener('close',syncRunSubscription);
 new MutationObserver(syncRunSubscription).observe(dlg,{childList:true});
 function listenRuns(){
  if(runSocket)return;
  const streaming=webState.status?.runStreamVersion===1;
- const socket=new WebSocket(location.origin.replace(/^http/,'ws')+'/api/events'+(streaming?'?stream=1':''),['weave','session.'+managementKey()]);
+ const socket=new WebSocket(location.origin.replace(/^http/,'ws')+'/api/events'+(streaming?'?stream=1':''),['knotu','session.'+managementKey()]);
  runSocket=socket;
  socket.onmessage=event=>{
   if(runSocket!==socket)return;
@@ -363,7 +363,7 @@ function listenRuns(){
   if(update.type==='dispatch'||update.type==='output'){
    const runId=update.runId??update.dispatch?.run_id;
    if(update.workflowId?update.workflowId===graph.uid:!runId||runId===currentRun?.id)
-    window.dispatchEvent(new CustomEvent('weave:turn-event',{detail:update}));
+    window.dispatchEvent(new CustomEvent('knotu:turn-event',{detail:update}));
   }
   if(update.type==='error'&&update.runId===currentRun?.id)report(update.message);
  };
@@ -381,7 +381,7 @@ function listenRuns(){
    if(!pinned)sessionStorage.removeItem(pinnedRunKey());
    const run=pinned||runs.find(item=>item.status==='running')||runs[0];
    if(run)applyRun(await cliApi('runs/'+run.id));
-   window.dispatchEvent(new Event('weave:session-refresh'));
+   window.dispatchEvent(new Event('knotu:session-refresh'));
   }catch(error){report(error.message)}
  };
  socket.onclose=()=>{

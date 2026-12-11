@@ -1,8 +1,8 @@
 import { eventSummary } from '../event-log.js';
 import { classifyFailure, manualReplayNotice, manualReplayRequired } from '../turn-failure.js';
-import { summarize } from '@weave/core';
+import { summarize } from '@knotu/core';
 import type { DiscussionState } from '../discussions.js';
-import type { WeaveEvent } from '@weave/core';
+import type { KnotuEvent } from '@knotu/core';
 import type { DispatchRow, RunRow } from '../store.js';
 import type { EngineRuntime } from './runtime.js';
 
@@ -45,7 +45,7 @@ export class RunView {
       const dispatch = latest.get(node.id);
       const cached=dispatch&&recorded.get(dispatch.id);
       const event=dispatch&&cached?.last_summary_seq==null?eventFor.get(dispatch.id):undefined;
-      const summary=cached?.last_summary??(event?eventSummary(JSON.parse(String(event.payload_json)) as WeaveEvent):'');
+      const summary=cached?.last_summary??(event?eventSummary(JSON.parse(String(event.payload_json)) as KnotuEvent):'');
       return { id:node.id,name:node.name,status:dispatch?.status,
         isolationWarning:node.type==='agent'&&node.permission!=='full'?this.ctx.runner.isolationWarning(node.cli,node.permission,this.ctx.staticIsolation):undefined,dispatchId:dispatch?.id,seq:cached?.last_summary_seq??event?.seq??0,
         summary:summary??'' };

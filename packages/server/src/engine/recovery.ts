@@ -1,6 +1,6 @@
 import { reconcileConfigWrites } from '../config-review.js';
 import type { DeepResult } from '../environment-deep.js';
-import { resume } from '@weave/core';
+import { resume } from '@knotu/core';
 import type { ProcessIdentity } from '../execution-runner.js';
 import { HttpError } from '../store.js';
 import type { EngineRuntime } from './runtime.js';

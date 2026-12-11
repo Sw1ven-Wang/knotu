@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { Cli, Permission } from '@weave/core';
+import type { Cli, Permission } from '@knotu/core';
 import { adapters } from './adapters/index.js';
 import { encodeToolArguments, fallbackCommand } from './agent-tools.js';
 import type { AgentTools, Tool } from './agent-tools.js';
@@ -16,7 +16,7 @@ import { stateReadPaths } from './state-read-paths.js';
 import type { TurnFiles } from './turn-files.js';
 
 type ToolTransport = {path:string;token:string;rule?:string};
-const entry=fileURLToPath(new URL('../bin/weave.mjs',import.meta.url));
+const entry=fileURLToPath(new URL('../bin/knotu.mjs',import.meta.url));
 const installation=fileURLToPath(new URL('../../../',import.meta.url));
 
 export type LocalExecutionRunnerOptions = {
@@ -131,7 +131,7 @@ export class LocalExecutionRunner implements ExecutionRunner {
       boundedWrite,homeConfigRoot:home?.configRoot,
       isolatedStateRoot:launcher&&stateDirectory&&home?.configRoot?join(worktreeRoot,stateDirectory):undefined,
       mcp:useMcp&&transport?{command:process.execPath,args:[entry,'mcp','--credential-file',transport.path]}:undefined,
-      env:transport&&!useMcp&&!transport.rule?{WEAVE_TURN_FILE:transport.path}:{},
+      env:transport&&!useMcp&&!transport.rule?{KNOTU_TURN_FILE:transport.path}:{},
       toolRule:transport?.rule,secrets:[transport?.token??'',...(request.secrets??[])],
     });
   }

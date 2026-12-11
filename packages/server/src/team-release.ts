@@ -1,5 +1,5 @@
-import { ancestors, artifactDeliverySources, gitDeliveryProducers, gitDeliverySources, phaseRule, schema, worktreeDefaults } from '@weave/core';
-import type { Graph } from '@weave/core';
+import { ancestors, artifactDeliverySources, gitDeliveryProducers, gitDeliverySources, phaseRule, schema, worktreeDefaults } from '@knotu/core';
+import type { Graph } from '@knotu/core';
 import { memberIsolationCommand, memberIsolationIssue } from './member-isolation.js';
 
 export function teamReleaseIssues(graph:Graph,hasBase:boolean){

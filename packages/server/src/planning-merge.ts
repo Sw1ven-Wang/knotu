@@ -1,5 +1,5 @@
-import { diffGraphs } from '@weave/core';
-import type { Graph, GraphDiff } from '@weave/core';
+import { diffGraphs } from '@knotu/core';
+import type { Graph, GraphDiff } from '@knotu/core';
 
 const touched = (value: GraphDiff['nodes']) => new Set([...value.added, ...value.removed, ...value.changed]);
 const overlaps = (a: Iterable<string>, b: Set<string>) => [...a].some(id => b.has(id));

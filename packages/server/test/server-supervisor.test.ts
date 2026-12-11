@@ -1,7 +1,7 @@
 import { readFile,writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect,test,vi } from 'vitest';
-import type { AgentNode, Graph, TeamPolicy } from '@weave/core';
+import type { AgentNode, Graph, TeamPolicy } from '@knotu/core';
 import { startServer } from '../src/server.js';
 import { agent,api,app,directory,fixtureRoot,linear,link,replaceApp,runStatus,tool } from './server-fixture.js';
 
@@ -12,7 +12,7 @@ const supervisor=(id:string,prompt:string,team=policy)=>agent(id,'codex',{team,p
 const receipt=(id:string)=>join(fixtureRoot,id+'.json');
 const recruit=(requestKey:string,extra:Record<string,unknown>={})=>{
   const {resultFile,expectError,afterDelegation,allowEither,roundOnly,...overrides}=extra;
-  return tool('weave_spawn',{resultFile,expectError,afterDelegation,allowEither,roundOnly,toolArguments:{
+  return tool('knotu_spawn',{resultFile,expectError,afterDelegation,allowEither,roundOnly,toolArguments:{
     requestKey,name:'只读助手',cli:'codex',prompt:'[node='+requestKey+']',task:'检查资料并给出摘要',...overrides,
   }});
 };
@@ -22,7 +22,7 @@ const attempts=()=>app.store.db.prepare('SELECT * FROM team_attempts ORDER BY id
 const waitFor=()=>({timeout:8000,interval:25});
 
 async function restart() {
-  replaceApp(await startServer({workspace:directory,database:join(directory,'weave.sqlite'),port:0,maxCli:1}));
+  replaceApp(await startServer({workspace:directory,database:join(directory,'knotu.sqlite'),port:0,maxCli:1}));
 }
 async function singleSlot() {await app.close();await restart()}
 async function launchTeam(graph:Graph) {
@@ -44,8 +44,8 @@ test('dispatches two read-only members under one slot and resumes the same froze
     recruit('alpha',{resultFile:receipt('replay')}),
     recruit('alpha',{task:'不同任务',expectError:'已绑定'}),
     recruit('beta',{cli:'claude',prompt:'[node=beta] [team-data]'}),
-    tool('weave_send',{referenceFile:receipt('alpha'),body:'附加信息'}),
-    tool('weave_delegate',{referenceFile:receipt('alpha'),task:'再补一份只读摘要'}),
+    tool('knotu_send',{referenceFile:receipt('alpha'),body:'附加信息'}),
+    tool('knotu_delegate',{referenceFile:receipt('alpha'),task:'再补一份只读摘要'}),
   ].join(' '))));
   const frozen=app.store.workflow(saved.id).graph_json;
   const finished=await runStatus(run.id,'done');
@@ -75,11 +75,11 @@ test('rejects disallowed requests, member escalation and cross-supervisor access
     recruit('empty',{task:'',expectError:'需要'}),
     recruit('large',{prompt:'x'.repeat(12001),expectError:'上限'}),
     recruit('child',{prompt:'[node=child] '+recruit('nested',{expectError:'不允许调用'})+' '+
-      tool('weave_submit',{fields:{summary:'摘要',approved:true},expectError:'成员只可提交'}),resultFile:receipt('owned')}),
+      tool('knotu_submit',{fields:{summary:'摘要',approved:true},expectError:'成员只可提交'}),resultFile:receipt('owned')}),
   ].join(' ')),supervisor('second',[
-    tool('weave_delegate',{referenceFile:receipt('owned'),task:'检查',expectError:'不是本次主管'}),
-    tool('weave_send',{referenceFile:receipt('owned'),body:'检查',expectError:'不是本次主管'}),
-    tool('weave_dismiss',{referenceFile:receipt('owned'),referenceParam:'memberId',expectError:'不是本次主管'}),
+    tool('knotu_delegate',{referenceFile:receipt('owned'),task:'检查',expectError:'不是本次主管'}),
+    tool('knotu_send',{referenceFile:receipt('owned'),body:'检查',expectError:'不是本次主管'}),
+    tool('knotu_dismiss',{referenceFile:receipt('owned'),referenceParam:'memberId',expectError:'不是本次主管'}),
   ].join(' '))));
   await runStatus(run.id,'done');
   expect(memberRows(run.id)).toHaveLength(1);
@@ -92,8 +92,8 @@ test('rejects busy dismissal and counts dismissed members toward the run total',
   await singleSlot();
   const {run}=await launchTeam(linear('累计',supervisor('lead',[
     recruit('only',{resultFile:receipt('only')}),
-    tool('weave_dismiss',{referenceFile:receipt('only'),referenceParam:'memberId',expectError:'在途'}),
-    tool('weave_dismiss',{referenceFile:receipt('only'),referenceParam:'memberId',afterDelegation:true}),
+    tool('knotu_dismiss',{referenceFile:receipt('only'),referenceParam:'memberId',expectError:'在途'}),
+    tool('knotu_dismiss',{referenceFile:receipt('only'),referenceParam:'memberId',afterDelegation:true}),
     recruit('next',{afterDelegation:true,expectError:'累计招募上限'}),
   ].join(' '),{...policy,maxAgents:1})));
   await runStatus(run.id,'done');
@@ -178,7 +178,7 @@ test('pauses active work when its active time is exhausted and rejects invalid t
 test('accounts for a message wake on the existing dynamic member session',async()=>{
   const after=receipt('mail-delivered');
   const prompt=[recruit('mail',{resultFile:receipt('mail')}),
-    tool('weave_send',{referenceFile:receipt('mail'),body:'记录这条跟进信息',afterDelegation:true}),
+    tool('knotu_send',{referenceFile:receipt('mail'),body:'记录这条跟进信息',afterDelegation:true}),
     '[after-resume-tools='+after+']'].join(' ');
   const {run}=await launchTeam(linear('消息唤醒',supervisor('lead',prompt)));
   await vi.waitFor(()=>expect(app.store.dispatches(run.id).filter(d=>d.turn_kind==='message'))
@@ -213,7 +213,7 @@ test('a second loop activation cannot use the first team and receives its own ro
   const memberId=receipt('previous-round');
   const node={...supervisor('lead',[
     recruit('same',{resultFile:memberId,roundOnly:1}),
-    tool('weave_delegate',{referenceFile:memberId,task:'查看资料',roundOnly:2,expectError:'不是本次主管'}),
+    tool('knotu_delegate',{referenceFile:memberId,task:'查看资料',roundOnly:2,expectError:'不是本次主管'}),
     recruit('same',{roundOnly:2}),
   ].join(' '),{...policy,maxAgents:1}),fields:[{name:'result',type:'string'},{name:'ready',type:'boolean'}] as AgentNode['fields']};
   const design=linear('按轮隔离',node);

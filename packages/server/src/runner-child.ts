@@ -4,7 +4,7 @@ import type { IncomingMessage } from 'node:http';
 import { access, lstat, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { dirname, isAbsolute, join } from 'node:path';
-import type { Data } from '@weave/core';
+import type { Data } from '@knotu/core';
 import { AgentTools } from './agent-tools.js';
 import type { Tool } from './agent-tools.js';
 import { redactSecrets } from './cli-environment.js';

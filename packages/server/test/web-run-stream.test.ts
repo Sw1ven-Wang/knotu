@@ -49,7 +49,7 @@ test('refreshes the pinned run across a server epoch and keeps idle tabs list-on
   const ack=(socket:typeof web.socket)=>{
     socket.receive({type:'subscribed',generation:socket.sent.at(-1)!.generation,epoch});
   };
-  web.window.sessionStorage.setItem('weave.pendingRun.a','run-other');
+  web.window.sessionStorage.setItem('knotu.pendingRun.a','run-other');
   await web.socket.open();ack(web.socket);
   await vi.waitFor(()=>expect(web.evaluate('currentRun?.id')).toBe('run-other'));
   expect(web.document.title).toMatch(/^\(3\)/);
@@ -70,7 +70,7 @@ test('refreshes the pinned run across a server epoch and keeps idle tabs list-on
   await vi.waitFor(()=>expect(web.connections).toHaveLength(2),{timeout:2500});
   await web.connections[1].open();ack(web.connections[1]);
   await vi.waitFor(()=>expect(web.evaluate('currentRun?.revision')).toBe(7));
-  expect(web.window.sessionStorage.getItem('weave.pendingRun.a')).toBe('run-other');
+  expect(web.window.sessionStorage.getItem('knotu.pendingRun.a')).toBe('run-other');
 });
 
 test('fills multiple logs across reconnect without moving a historical page or repainting a switched session',async()=>{

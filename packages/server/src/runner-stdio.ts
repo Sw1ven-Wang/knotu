@@ -68,10 +68,10 @@ const baseKeys=['PATH','HOME','USERPROFILE','LOCALAPPDATA','APPDATA','SystemRoot
   'TEMP','TMP','TMPDIR','LANG','LANGUAGE','LC_ALL','LC_CTYPE','TZ','TERM','XDG_CONFIG_HOME','XDG_CACHE_HOME',
   'XDG_DATA_HOME','XDG_STATE_HOME','CODEX_HOME','CLAUDE_CONFIG_DIR'];
 const fixtureKeys=['FAKE_CLI_SESSION_ROOT','FAKE_DEEP','FAKE_PROBE_LOGIN_EXIT_ZERO','FAKE_PLANNING_REPAIR_GATE','FAKE_RUNNER_BEFORE_READY','FAKE_RUNNER_TOOL_REPLY','FAKE_RUNNER_CLEANUP'];
-const fakeCliKeys=['WEAVE_TEST_CLI_CODEX','WEAVE_TEST_CLI_CLAUDE','WEAVE_TEST_CLI_ANTIGRAVITY'];
+const fakeCliKeys=['KNOTU_TEST_CLI_CODEX','KNOTU_TEST_CLI_CLAUDE','KNOTU_TEST_CLI_ANTIGRAVITY'];
 export function runnerEnvironment(source:NodeJS.ProcessEnv){
   const test=source.NODE_ENV==='test';
-  const hasFake=Object.keys(source).some(key=>key.startsWith('WEAVE_TEST_CLI_'));
+  const hasFake=Object.keys(source).some(key=>key.startsWith('KNOTU_TEST_CLI_'));
   if((source.VITEST||hasFake)&&!test||test&&!fakeCliKeys.some(key=>source[key]))
     throw Error('测试 Runner 必须设置 NODE_ENV=test 并显式提供假 CLI。');
   const allowed=new Set((test?[...baseKeys,...fakeCliKeys,...fixtureKeys]:baseKeys).map(key=>key.toUpperCase()));

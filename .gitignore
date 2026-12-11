@@ -6,4 +6,4 @@ __pycache__/
 .vite/
 *.log
 .DS_Store
-/apps/web/vendor/weave-core.js
+/apps/web/vendor/knotu-core.js

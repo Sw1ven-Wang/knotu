@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, expect, vi } from 'vitest';
 import { WebSocket } from 'ws';
-import type { AgentNode, Cli, Edge, Graph, Node } from '@weave/core';
+import type { AgentNode, Cli, Edge, Graph, Node } from '@knotu/core';
 import { startServer } from '../src/server.js';
 import { hasClaudeSandbox } from './platform-skips.js';
 
@@ -20,11 +20,11 @@ export let messages: Record<string, any>[];
 
 beforeEach(async () => {
   if(process.env.NODE_ENV!=='test')throw Error('服务测试要求 NODE_ENV=test。');
-  directory = await mkdtemp(join(tmpdir(), 'weave-test-'));
-  fixtureRoot=await mkdtemp(join(tmpdir(),'weave-fake-cli-'));
+  directory = await mkdtemp(join(tmpdir(), 'knotu-test-'));
+  fixtureRoot=await mkdtemp(join(tmpdir(),'knotu-fake-cli-'));
   vi.stubEnv('FAKE_CLI_SESSION_ROOT',fixtureRoot);
   if(process.platform==='linux'){
-    fixtureHome=await mkdtemp(join(tmpdir(),'weave-test-home-'));
+    fixtureHome=await mkdtemp(join(tmpdir(),'knotu-test-home-'));
     vi.stubEnv('HOME',fixtureHome);
     vi.stubEnv('CODEX_HOME',undefined);
     vi.stubEnv('CLAUDE_CONFIG_DIR',undefined);
@@ -34,10 +34,10 @@ beforeEach(async () => {
     vi.stubEnv('PATH', directory+':'+process.env.PATH);
     for(const binary of ['bwrap','socat'])await writeFile(join(directory,binary),'#!/bin/sh\nexit 0\n',{mode:0o700});
   }
-  vi.stubEnv('WEAVE_TEST_CLI_CODEX', fake);
-  vi.stubEnv('WEAVE_TEST_CLI_CLAUDE', fake);
-  vi.stubEnv('WEAVE_TEST_CLI_ANTIGRAVITY', fake);
-  app = await startServer({ workspace: directory, database: join(directory, 'weave.sqlite'), port: 0 });
+  vi.stubEnv('KNOTU_TEST_CLI_CODEX', fake);
+  vi.stubEnv('KNOTU_TEST_CLI_CLAUDE', fake);
+  vi.stubEnv('KNOTU_TEST_CLI_ANTIGRAVITY', fake);
+  app = await startServer({ workspace: directory, database: join(directory, 'knotu.sqlite'), port: 0 });
   messages = [];
 });
 afterEach(async () => {
@@ -53,11 +53,11 @@ afterEach(async () => {
 });
 
 type TestServer=Awaited<ReturnType<typeof startServer>>;
-type BrowserAuth={Cookie:string;'X-Weave-Session':string};
+type BrowserAuth={Cookie:string;'X-Knotu-Session':string};
 const browserSessions=new WeakMap<TestServer,Promise<BrowserAuth>>();
 export function exchangeBootstrap(server:TestServer,nonce=new URLSearchParams(new URL(server.bootstrapUrl).hash.slice(1)).get('bootstrap')){
   return fetch(server.url+'bootstrap',{method:'POST',headers:{Origin:new URL(server.url).origin,
-    'X-Weave-Request':'1','Content-Type':'application/json'},body:JSON.stringify({nonce})});
+    'X-Knotu-Request':'1','Content-Type':'application/json'},body:JSON.stringify({nonce})});
 }
 export function browserAuth(server=app){
   let auth=browserSessions.get(server);
@@ -65,7 +65,7 @@ export function browserAuth(server=app){
     auth=exchangeBootstrap(server).then(async response=>{
       expect(response.status).toBe(200);
       const data=await response.json();
-      return {Cookie:response.headers.get('set-cookie')!.split(';',1)[0],'X-Weave-Session':data.sessionKey};
+      return {Cookie:response.headers.get('set-cookie')!.split(';',1)[0],'X-Knotu-Session':data.sessionKey};
     });
     browserSessions.set(server,auth);
   }
@@ -74,7 +74,7 @@ export function browserAuth(server=app){
 
 export async function api(path: string, method = 'GET', data?: unknown, expected = 200) {
   const response = await fetch(app.url + 'api/' + path, {
-    method, headers: { Origin: new URL(app.url).origin, ...await browserAuth(), 'X-Weave-Request':'1',
+    method, headers: { Origin: new URL(app.url).origin, ...await browserAuth(), 'X-Knotu-Request':'1',
       ...(data === undefined ? {} : { 'Content-Type': 'application/json' }) },
     body: data === undefined ? undefined : JSON.stringify(data),
   });
@@ -84,7 +84,7 @@ export async function api(path: string, method = 'GET', data?: unknown, expected
 }
 export async function connect() {
   const auth=await browserAuth();
-  socket = new WebSocket(app.url.replace('http', 'ws') + 'api/events', ['weave','session.'+auth['X-Weave-Session']], {
+  socket = new WebSocket(app.url.replace('http', 'ws') + 'api/events', ['knotu','session.'+auth['X-Knotu-Session']], {
     origin: new URL(app.url).origin, headers:{Cookie:auth.Cookie},
   });
   socket.on('message', packet => messages.push(JSON.parse(packet.toString())));
@@ -139,7 +139,7 @@ export async function initArtifactRepo(autocrlf=false) {
   if(autocrlf)git(directory,['config','core.autocrlf','true']);
   git(directory,['config','user.name','Test']);
   git(directory,['config','user.email','test@localhost']);
-  await writeFile(join(directory,'.gitignore'),'weave.sqlite*\n.fake-sessions/\nbwrap\nsocat\n');
+  await writeFile(join(directory,'.gitignore'),'knotu.sqlite*\n.fake-sessions/\nbwrap\nsocat\n');
   await writeFile(join(directory,'common.txt'),'base\n');
   git(directory,['add','.']);
   git(directory,['-c','user.name=Test','-c','user.email=test@localhost','commit','-m','base']);

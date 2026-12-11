@@ -4,7 +4,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 // Review changes to this list alongside any new public Web asset.
 const assets = [
   'index.html', 'bootstrap.js',
-  'vendor/weave-core.js',
+  'vendor/knotu-core.js',
   'agent-connections.js', 'agent-editor.js', 'agents.js', 'blueprints.js', 'cli-catalog.js', 'cli-design.js',
   'cli-workspace.js', 'contracts.js', 'editor.js', 'expressions.js', 'field-map-canvas.js',
   'field-map-editor.js', 'field-map.js', 'field-search.js', 'guided-editor.js', 'handoff.js',

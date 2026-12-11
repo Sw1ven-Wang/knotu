@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { preflightAgent } from '../consultation.js';
-import { createRun, resume, validateGraph, worktreeDefaults } from '@weave/core';
+import { createRun, resume, validateGraph, worktreeDefaults } from '@knotu/core';
 import { cliIds } from '../runner.js';
 import { HttpError } from '../store.js';
 import { teamReleaseIssues } from '../team-release.js';
@@ -220,7 +220,7 @@ export class RunLifecycle {
       this.ctx.maintenance.assertWorkflowAvailable(row.workflow_id);
       if(retryId)throw new HttpError(409,'请先继续处理待对账的 Git 发布。');
       return this.withPublicationControl(id,async()=>{
-        if(this.ctx.closed)throw new HttpError(409,'Weave 正在关闭。');
+        if(this.ctx.closed)throw new HttpError(409,'Knotu 正在关闭。');
         this.ctx.quota.consume(id,scheduledAt);
         this.ctx.quota.disarm(id);
         await this.ctx.artifactFlow.retryPublication(row,intent);
@@ -257,7 +257,7 @@ export class RunLifecycle {
       this.ctx.store.db.prepare("DELETE FROM discussions WHERE run_id=? AND status='abstained'").run(id);
       if(teamBudget!==undefined)this.ctx.supervisors.extendBudget(id,teamBudget);
       if (limit !== undefined) this.ctx.store.db.prepare('UPDATE runs SET budget_json=? WHERE id=?').run(JSON.stringify({ limit }), id);
-      if(this.ctx.closed)throw new HttpError(409,'Weave 正在关闭。');
+      if(this.ctx.closed)throw new HttpError(409,'Knotu 正在关闭。');
       this.ctx.quota.consume(id,scheduledAt);
       this.ctx.store.db.prepare("UPDATE runs SET manual_replay=0 WHERE id=?").run(id);
       this.ctx.pool.resumeQuota(id);

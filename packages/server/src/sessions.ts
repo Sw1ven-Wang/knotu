@@ -1,7 +1,7 @@
 import { adapters } from './adapters/index.js';
 import { existsSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
-import type { AgentNode, Cli } from '@weave/core';
+import type { AgentNode, Cli } from '@knotu/core';
 import type { EventLogStore } from './event-log.js';
 import { HttpError, Store } from './store.js';
 import type { RunRow } from './store.js';

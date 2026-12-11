@@ -6,7 +6,7 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { cliEnvironment, localDependencies } from './cli-environment.js';
 import { adapters } from './adapters/index.js';
-import type { Cli } from '@weave/core';
+import type { Cli } from '@knotu/core';
 import { HttpError } from './store.js';
 
 const execute=promisify(execFile);
@@ -70,7 +70,7 @@ export class MissingSocatLibrary extends HttpError {
 
 export async function installSocat(run:RunCommand=execute, destination=localDependencies()){
   const env=cliEnvironment(process.env);
-  const temp=await realpath(await mkdtemp(join(tmpdir(),'weave-deps-')));
+  const temp=await realpath(await mkdtemp(join(tmpdir(),'knotu-deps-')));
   try{
     const options={cwd:temp,env,shell:false as const,timeout:45000,maxBuffer:128*1024,killSignal:'SIGKILL' as const};
     await run('/usr/bin/apt-get',['download','socat'],options);

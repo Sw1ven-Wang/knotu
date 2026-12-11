@@ -11,7 +11,7 @@ import { streamEvents } from '../src/cli-events.js';
 import { agent, app, channel, launch, linear, runStatus, tool } from './server-fixture.js';
 
 test.skipIf(!hasPosixToolLauncher)('round trips Unicode, apostrophes and newlines in all fallback tools from a spaced path',async()=>{
-  const dir=await mkdtemp(join(tmpdir(),'weave 工具 空格 '));
+  const dir=await mkdtemp(join(tmpdir(),'knotu 工具 空格 '));
   const messages:unknown[]=[];
   const receiver=createServer(async(request,response)=>{
     const chunks=[];
@@ -25,7 +25,7 @@ test.skipIf(!hasPosixToolLauncher)('round trips Unicode, apostrophes and newline
     const origin='http://127.0.0.1:'+(receiver.address() as {port:number}).port;
     const credential=join(dir,'credential.json');
     await writeFile(credential,JSON.stringify({origin,token:'a'.repeat(43)}),{mode:0o600});
-    const names=['weave_submit','weave_delegate','weave_send'];
+    const names=['knotu_submit','knotu_delegate','knotu_send'];
     const launcher=fallbackCommand(credential,names)!;
     const matcher=new RegExp(launcher.rule.slice('command(regex:'.length,-1));
     const text="don't\n中文";
@@ -65,11 +65,11 @@ test('keeps native Antigravity step indices and ignores empty lifecycle frames i
   expect(stream.flush()).toEqual([{kind:'reasoning',text:'再核对'}]);
 });
 
-test.skipIf(!hasPosixToolLauncher)('uses the fallback for real Weave submit, delegate and message calls carrying exact Unicode data',async()=>{
+test.skipIf(!hasPosixToolLauncher)('uses the fallback for real Knotu submit, delegate and message calls carrying exact Unicode data',async()=>{
   const text="don't\n中文";
   const design=linear('Antigravity tools',agent('lead','antigravity',{prompt:'[node=lead] [fallback-submit] '+
-    tool('weave_send',{to:'child',body:text})+' '+tool('weave_delegate',{to:'child',task:text})+' '+
-    tool('weave_submit',{fields:{result:text},afterDelegation:true})}));
+    tool('knotu_send',{to:'child',body:text})+' '+tool('knotu_delegate',{to:'child',task:text})+' '+
+    tool('knotu_submit',{fields:{result:text},afterDelegation:true})}));
   design.nodes.push(agent('child','codex'));
   design.channels=[channel('lead','child',['delegate','message'])];
   const run=await launch(design);
@@ -80,7 +80,7 @@ test.skipIf(!hasPosixToolLauncher)('uses the fallback for real Weave submit, del
   expect(app.store.db.prepare('SELECT body FROM mailbox WHERE run_id=?').get(run.id)?.body).toBe(text);
   const lead=app.store.dispatches(run.id).find(item=>item.node_key==='lead')!;
   const calls=app.engine.sessions.events(lead.id,0);
-  expect(calls.some(item=>item.event.kind==='tool_result'&&item.event.id==='weave_submit')).toBe(true);
+  expect(calls.some(item=>item.event.kind==='tool_result'&&item.event.id==='knotu_submit')).toBe(true);
   const records=app.store.logs(run.id);
   expect(records.some(item=>item.nodeId==='lead'&&item.output.includes(JSON.stringify(text)))).toBe(true);
 },22000);

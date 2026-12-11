@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import type { Cli, WeaveEvent } from '@weave/core';
+import type { Cli, KnotuEvent } from '@knotu/core';
 import { AgentTools, encodeToolArguments, fallbackCommand, submitTool } from './agent-tools.js';
 import { cliCapabilities, parseFinal } from './runner.js';
 import type { CliAdapter, TurnOptions } from './runner.js';
@@ -15,7 +15,7 @@ import { checkPermission } from './environment.js';
 const stages=[
   {id:'start',label:'CLI 启动'},
   {id:'model',label:'模型响应'},
-  {id:'tool',label:'Weave 工具调用'},
+  {id:'tool',label:'Knotu 工具调用'},
   {id:'verify',label:'提交校验'},
 ];
 type Stage=typeof stages[number]&{status:'pending'|'ok'|'fail'|'skip';summary:string};
@@ -35,10 +35,10 @@ function errorSummary(error:unknown) {
 export async function deepTurn(options:{
   cli:Cli;adapter:CliAdapter;tools:AgentTools;turns:TurnFiles;denyRead:string[];secrets:string[];signal:AbortSignal;
   update:(result:DeepResult)=>void;onProcess:NonNullable<TurnOptions['onProcess']>;onCleanup:NonNullable<TurnOptions['onCleanup']>;
-  observe?:(event:WeaveEvent)=>void|Promise<void>;
+  observe?:(event:KnotuEvent)=>void|Promise<void>;
 }){
   const {cli,adapter,tools,turns}=options, result=pendingDeep(cli), started=performance.now();
-  const challenge='weave-'+randomUUID().slice(0,8);
+  const challenge='knotu-'+randomUUID().slice(0,8);
   const mcp=cliCapabilities(cli).mcp;
   const permission=checkPermission(cli,'workspace-write').status==='ok'?'workspace-write':'read-only';
   let identity:ProcessIdentity|undefined, toolCalled=false, verified=false, json=false, model=false, launch=false;
@@ -49,28 +49,28 @@ export async function deepTurn(options:{
   };
   let cwd:string|undefined, directory:string|undefined, credential:ReturnType<AgentTools['open']>|undefined;
   try{
-    cwd=await mkdtemp(join(tmpdir(),'weave-environment-'));
+    cwd=await mkdtemp(join(tmpdir(),'knotu-environment-'));
     directory=turns.create();
     credential=tools.open(directory,[submitTool],(_name,args)=>{
       model=true;
       if(result.stages[1].status==='pending')set('model','ok','模型已响应。');
       toolCalled=true;
-      set('tool','ok','已收到 weave_submit 调用。');
+      set('tool','ok','已收到 knotu_submit 调用。');
       const fields=args.fields as Record<string,unknown>|undefined;
       if(fields?.code===challenge){verified=true;set('verify','ok','校验码一致。');return {message:'校验通过，请结束回合。'};}
       set('verify','fail','提交的校验码与请求不一致。');
       return {error:'校验码不一致。'};
     },(client,server)=>ownsTurnConnection(identity,client,server));
-    const entry=fileURLToPath(new URL('../bin/weave.mjs',import.meta.url));
-    const fallback=mcp?undefined:fallbackCommand(credential.path,['weave_submit']);
+    const entry=fileURLToPath(new URL('../bin/knotu.mjs',import.meta.url));
+    const fallback=mcp?undefined:fallbackCommand(credential.path,['knotu_submit']);
     const args=JSON.stringify({fields:{code:challenge}});
     const helper=fallback?.command??(JSON.stringify(process.execPath)+' '+JSON.stringify(entry)+' tool');
-    const prompt='这是 Weave 环境验证。请勿读写文件或执行其它命令。请只调用一次 weave_submit，提交 '+args+' 并立即结束。'+
-      (mcp?' MCP 工具名为 mcp__weave__weave_submit。':
-        ' 使用获准命令 '+helper+(fallback?' weave_submit --base64 '+encodeToolArguments({fields:{code:challenge}}):" weave_submit --json '"+args+"'")+'。若命令不可用，直接返回最终 JSON '+JSON.stringify({code:challenge})+'。');
+    const prompt='这是 Knotu 环境验证。请勿读写文件或执行其它命令。请只调用一次 knotu_submit，提交 '+args+' 并立即结束。'+
+      (mcp?' MCP 工具名为 mcp__knotu__knotu_submit。':
+        ' 使用获准命令 '+helper+(fallback?' knotu_submit --base64 '+encodeToolArguments({fields:{code:challenge}}):" knotu_submit --json '"+args+"'")+'。若命令不可用，直接返回最终 JSON '+JSON.stringify({code:challenge})+'。');
     const delay=AbortSignal.timeout(120000);
     for await(const event of adapter.startTurn({
-      prompt,cwd,env:{WEAVE_TURN_FILE:credential.path},secrets:[credential.token,...options.secrets],turnDirectory:directory,permission,denyRead:options.denyRead,structured:false,
+      prompt,cwd,env:{KNOTU_TURN_FILE:credential.path},secrets:[credential.token,...options.secrets],turnDirectory:directory,permission,denyRead:options.denyRead,structured:false,
       signal:AbortSignal.any([options.signal,delay]),
       mcp:mcp?{command:process.execPath,args:[entry,'mcp','--credential-file',credential.path]}:undefined,
       toolRule:fallback?.rule,
@@ -98,7 +98,7 @@ export async function deepTurn(options:{
   if(!launch)set('start','fail',technicalFailure||'CLI 未能启动，请检查安装。');
   if(!model)set('model',launch?'fail':'skip',launch?(technicalFailure||'启动后未收到模型响应。'):'CLI 没有启动。');
   if(!toolCalled)set('tool',model?(json?'skip':'fail'):'skip',json?'命令工具未提交，已回退到最终 JSON。':model?
-    (mcp?'模型已响应，但没有调用 weave_submit，请检查 CLI 的 MCP 加载状态。':'模型没有通过命令工具提交。'):'模型没有响应。');
+    (mcp?'模型已响应，但没有调用 knotu_submit，请检查 CLI 的 MCP 加载状态。':'模型没有通过命令工具提交。'):'模型没有响应。');
   if(!verified){
     if(json)set('verify','ok','最终 JSON 的校验码一致。');
     else if(!toolCalled)set('verify',model?'fail':'skip',model?'未收到可校验的提交。':'没有可校验的提交。');

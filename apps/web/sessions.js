@@ -10,7 +10,7 @@ function eventMarkup(event){
  if(event.kind==='turn_end')return '<small>'+(event.ok?'回合完成':'回合失败')+'</small>';
  if(event.kind==='usage')return '<small>输入 '+esc(event.input??'—')+' · 输出 '+esc(event.output??'—')+' token'+(event.cached!==undefined?' · 缓存读取 '+esc(event.cached):'')+(event.cacheWrite!==undefined?' · 缓存创建 '+esc(event.cacheWrite):'')+'</small>';
  const value=event.text??event.value??event.output??event.input??event.changes??event;
- const detail=event.name??event.command??(event.kind==='tool_result'&&event.id?.startsWith('weave_')?event.id:'');
+ const detail=event.name??event.command??(event.kind==='tool_result'&&event.id?.startsWith('knotu_')?event.id:'');
  const content=event.kind==='command'?event.command+(event.output?'\n'+event.output:'')+(event.exitCode!==undefined?'\n退出码 '+event.exitCode:''):
   typeof value==='string'?value:JSON.stringify(value,null,2);
  return '<details class="sessionEvent"><summary>'+esc(label)+(detail?' · '+esc(String(detail).slice(0,90)):'')+'</summary><pre>'+esc(content)+'</pre></details>';
@@ -228,7 +228,7 @@ function sessionRound(panel,id){
    row.events.clear();row.container.replaceChildren();
    prompt.open=false;body.replaceChildren();
   }
-  window.dispatchEvent(new Event('weave:stream-scope'));
+  window.dispatchEvent(new Event('knotu:stream-scope'));
  };
  return row;
 }
@@ -307,7 +307,7 @@ async function refreshSessionPanel(){
      turn.status==='waiting'&&turn.wait_reason==='ask'?'等待咨询答复':({running:'执行中',waiting:'等待委托结果',done:'已完成',failed:'失败',cancelled:'已取消',interrupted:'已中断',retrying:'待重试',retried:'已重试'})[turn.status]);
 
   }
-  window.dispatchEvent(new Event('weave:stream-scope'));
+  window.dispatchEvent(new Event('knotu:stream-scope'));
  }catch(error){if(current())errorLine.textContent=error.message}
 }
 
@@ -318,17 +318,17 @@ function openNodeSession(node,selected){
  const root=dlg.querySelector('.sessionPanel');
  const panel={root,node,selected,workflowId:graph.uid,rows:new Map(),drafts:new Map(),request:0,olderSessions:[],olderTurns:[]};
  sessionPanel=panel;
- window.dispatchEvent(new Event('weave:stream-scope'));
+ window.dispatchEvent(new Event('knotu:stream-scope'));
  root.querySelector('.sessionMenu').onchange=event=>{panel.selected=event.target.value;void refreshSessionPanel()};
  void refreshSessionPanel();
 }
-window.addEventListener('weave:session-refresh',()=>void refreshSessionPanel());
-window.addEventListener('weave:session-catchup',()=>{
+window.addEventListener('knotu:session-refresh',()=>void refreshSessionPanel());
+window.addEventListener('knotu:session-catchup',()=>{
  const panel=sessionPanel;
  if(!panel?.root.isConnected||!dlg.open)return;
  for(const [id,row] of panel.rows)if(row.card.open)void catchUpSession(panel,id,row);
 });
-window.addEventListener('weave:turn-event',event=>{
+window.addEventListener('knotu:turn-event',event=>{
  const panel=sessionPanel,update=event.detail;
  if(!panel?.root.isConnected||!dlg.open)return;
  if(update.type==='output'&&panel.showing===update.sessionId)appendSessionEvent(panel,update.dispatchId,update.seq,update.event);

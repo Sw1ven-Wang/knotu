@@ -1,11 +1,11 @@
-import { isCli } from '@weave/core';
-import type { Cli, WeaveEvent } from '@weave/core';
+import { isCli } from '@knotu/core';
+import type { Cli, KnotuEvent } from '@knotu/core';
 import { HttpError,type Store } from './store.js';
 
 const buckets=['uncached','cache_read','cache_write','output','thinking'] as const;
 const billable=buckets.slice(0,4);
 type Counters=Partial<Record<typeof buckets[number],number>>;
-type Usage=Extract<WeaveEvent,{kind:'usage'}>;
+type Usage=Extract<KnotuEvent,{kind:'usage'}>;
 type Rule={cli:Cli;provider?:string;model?:string;rates:Counters};
 type Context={id:string;cli:Cli;scope:string;session?:string;resumed:boolean;model?:string;provider?:string;
   workflowId?:string;runId?:string;node?:string;source:'dispatch'|'planning'|'deep'};

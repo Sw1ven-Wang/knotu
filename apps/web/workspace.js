@@ -1,5 +1,5 @@
 const compactScreen=()=>matchMedia('(max-width: 800px)').matches;
-const viewKey='weave.workspaceView.'+graph.uid+(compactScreen()?'.mobile':'.desktop');
+const viewKey='knotu.workspaceView.'+graph.uid+(compactScreen()?'.mobile':'.desktop');
 let savedView={};
 if(openingDesign?.resumeView&&openingDesign.id===graph.uid){
   try{savedView=JSON.parse(sessionStorage.getItem(viewKey))||{}}catch{}
@@ -58,7 +58,7 @@ function paintQuickRoles(){
   $('#quickRoles').innerHTML='<small>执行工具</small>'+enabledCliEntries().map(([id,t])=>'<button class="paletteRole cliChip" data-kind="cli:'+id+'" title="拖动或添加 '+t.title+'" '+(running?'disabled':'')+'>'+roleBadge(cliBadge(id))+'<span>'+t.title+'</span></button>').join('');
 }
 function renderWorkspace(){
-  $('.logo').innerHTML='<span class="appMark">'+I.layers+'</span><span>Weave</span>';
+  $('.logo').innerHTML='<span class="appMark">'+I.layers+'</span><span>Knotu</span>';
   $('#tabs').innerHTML='<button class="navTab current" id="workspaceTab">'+I.workflow+'工作台</button><button class="navTab" data-view-logs>'+I.history+'运行记录</button>';
   $('#headerTools').innerHTML='<button class="quiet" aria-label="我的工作流" id="workspaceLibrary">'+I['folder-open']+'<span>我的工作流</span></button><button class="quiet" aria-label="设置" id="workspaceSettings">'+I['sliders-horizontal']+'<span>设置</span></button>';
   const team=graph.nodes.filter(isTaskNode);
@@ -92,7 +92,7 @@ function renderWorkspace(){
   renderAutoResumeStatus();
   if(typeof refreshRecovery==='function')refreshRecovery();
   paintPlanningBanner();transform();renderRunner();updateMobile();
-  window.dispatchEvent(new Event('weave:workspace-render'));
+  window.dispatchEvent(new Event('knotu:workspace-render'));
 }
 function closeAndDesign(){if(dlg.open)dlg.close();mobilePane='design';updateMobile()}
 function switchCanvas(next){canvasMode=next;renderWorkspace();draw();requestAnimationFrame(refitViewport)}

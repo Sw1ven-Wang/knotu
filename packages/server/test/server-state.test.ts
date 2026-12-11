@@ -11,9 +11,9 @@ import { expect, test, vi } from 'vitest';
 import { databasePath } from '../src/store.js';
 
 test('computes the database path without creating a file or the state directory',async()=>{
-  const root=await mkdtemp(join(tmpdir(),'weave-state-path-'));
+  const root=await mkdtemp(join(tmpdir(),'knotu-state-path-'));
   const state=join(root,'never-created');
-  vi.stubEnv('WEAVE_STATE_DIR',state);
+  vi.stubEnv('KNOTU_STATE_DIR',state);
   try{
     expect(dirname(databasePath(root))).toBe(state);
     expect(existsSync(state)).toBe(false);
@@ -25,8 +25,8 @@ test('computes the database path without creating a file or the state directory'
 });
 
 test('state audit only reports demonstrable orphan candidates and preserves every source file',async()=>{
-  const temp=await realpath(tmpdir()), state=await mkdtemp(join(temp,'weave-state-fixture-'));
-  const workspace=join(temp,'weave-test-'+randomBytes(3).toString('hex'));
+  const temp=await realpath(tmpdir()), state=await mkdtemp(join(temp,'knotu-state-fixture-'));
+  const workspace=join(temp,'knotu-test-'+randomBytes(3).toString('hex'));
   const identity=process.platform==='win32'?workspace.toLowerCase():workspace;
   const filename=createHash('sha256').update(identity).digest('hex')+'.sqlite';
   const file=join(state,filename), unknown='0'.repeat(64)+'.sqlite', paired='f'.repeat(64)+'.sqlite';
@@ -39,7 +39,7 @@ test('state audit only reports demonstrable orphan candidates and preserves ever
     await writeFile(join(state,unknown),'');
     await writeFile(join(state,paired),'');
     await writeFile(join(state,paired+'.owner'),'mock companion');
-    const script=fileURLToPath(new URL('../../../scripts/weave-state-audit.mjs',import.meta.url));
+    const script=fileURLToPath(new URL('../../../scripts/knotu-state-audit.mjs',import.meta.url));
     const {stdout}=await promisify(execFile)(process.execPath,[script,'--dry-run','--state-dir',state]);
     expect(JSON.parse(stdout)).toMatchObject({
       dryRun:true,scanned:3,unproven:1,candidates:1,files:2,

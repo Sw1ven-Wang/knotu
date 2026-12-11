@@ -67,7 +67,7 @@ const cases: [string, Graph][] = [
   ['exam-batch', exam],
   ['parallel', parallel('并行分析后汇总', true)],
   ['revision', reviewGraph('检查并返工', revision, 'result')],
-  ['weave', linear('三步 CLI 协作', [agent('plan'), agent('work', { cli: 'antigravity' }), agent('check', { cli: 'claude' })])],
+  ['knotu', linear('三步 CLI 协作', [agent('plan'), agent('work', { cli: 'antigravity' }), agent('check', { cli: 'claude' })])],
   ['rework phases', workflow([start, revision, approver, loop, end], [
     edge('start', 'writer'), edge('writer', 'review'),
     edge('review', 'loop', { phases: { first: { op: 'always' }, rework: { op: 'never' } } }),

@@ -22,7 +22,7 @@ const cliStarters={
     request:'让 Codex 分析成本、Antigravity 评估风险，两路并行，最后由 Claude Code 收集两边的结论并汇总。'},
   revision:{category:'more',title:'检查并返工',description:'提交初稿，按复核意见修订。',icon:'repeat',color:'rose',
     request:'请让 Codex 完成任务，Claude Code 独立复核。不通过时把本轮原稿和意见返回给 Codex，通过后交付已复核的成果。'},
-  weave:{category:'more',title:'三步 CLI 协作',description:'拆解任务、按计划执行并核对成果。',icon:'workflow',color:'blue',
+  knotu:{category:'more',title:'三步 CLI 协作',description:'拆解任务、按计划执行并核对成果。',icon:'workflow',color:'blue',
     request:'用 Codex 拆解任务、Antigravity 执行计划、Claude Code 核对并交付成果。请设计各自所需的输入和输出。'}
 };
 function readyTemplateClis(host=currentCliHost()){
@@ -72,7 +72,7 @@ function createCliDesign(){
 function createLeaderDesign(available=readyTemplateClis()){
  const [driver,implementation,risks]=pickRoleClis(available,3);
  const flow=createCliDesign(), [start,end]=flow.nodes;
- const lead=cliStep(driver,'指导者','分别调用 weave_delegate，将实现分析和风险核对委托给对应节点。收到两项结果后提交汇总。');
+ const lead=cliStep(driver,'指导者','分别调用 knotu_delegate，将实现分析和风险核对委托给对应节点。收到两项结果后提交汇总。');
  const claude=cliStep(implementation,'实现分析','检查项目入口，说明实现思路及涉及文件。');
  const agy=cliStep(risks,'风险核对','核对改动风险与可运行的测试。');
  for(const node of [lead,claude,agy])node.permission='read-only';
@@ -110,11 +110,11 @@ function createCodeReviewDesign(parallel,available=readyTemplateClis()){
   workspace:'worktree',inputs:[goalInput(),input('material','string','var.material')],fields:[artifact]
  });
  const first=makeWriter(writer,parallel?'实现主要改动':'实现改动',
-  '按任务目标和材料实现代码改动，补充并运行可用的测试。未指定具体问题时先报告缺失信息，不改动代码。若终端不可用，说明未运行的测试。提交 artifact:null，Weave 会将本次 Git 改动填入该字段。');
+  '按任务目标和材料实现代码改动，补充并运行可用的测试。未指定具体问题时先报告缺失信息，不改动代码。若终端不可用，说明未运行的测试。提交 artifact:null，Knotu 会将本次 Git 改动填入该字段。');
  const producers=[first],edges=[edge(start.id,first.id)];
  let source=first;
  if(parallel){
-  const second=makeWriter(tester,'补充独立测试','根据任务材料补充测试，修改与实现节点不同的文件。提交 artifact:null，由 Weave 填入 Git 改动。');
+  const second=makeWriter(tester,'补充独立测试','根据任务材料补充测试，修改与实现节点不同的文件。提交 artifact:null，由 Knotu 填入 Git 改动。');
   source=Object.assign(control('join','combine'),{mergeArtifacts:true});
   producers.push(second,source);
   edges.push(edge(start.id,second.id),edge(first.id,source.id),edge(second.id,source.id));

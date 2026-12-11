@@ -8,8 +8,8 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { expect, test, vi } from 'vitest';
 import { WebSocket } from 'ws';
-import { commit, createRun, prepare, reserveDispatches, schema } from '@weave/core';
-import type { Data, Graph, Node } from '@weave/core';
+import { commit, createRun, prepare, reserveDispatches, schema } from '@knotu/core';
+import type { Data, Graph, Node } from '@knotu/core';
 import { startServer } from '../src/server.js';
 import { Store } from '../src/store.js';
 import { app, directory, messages, api, connect, event, rawStatus, browserAuth, exchangeBootstrap, start, end, link, agent, graph, linear, replaceApp } from './server-fixture.js';
@@ -65,7 +65,7 @@ test('creates and reopens the versioned SQLite schema with all architecture tabl
   expect(tables).toEqual(expect.arrayContaining(['workflows','workflow_versions','provider_profiles','agent_sessions','runs','dispatches',
     'events','submissions','delegations','mailbox','discussions','orchestration_log','planning_sessions','planning_turns','turn_prompts','turn_usage','usage_watermarks',
     'project_config_write_windows','session_config_decisions','project_config_confirmations']));
-  const second = new Store(join(directory, 'weave.sqlite'));
+  const second = new Store(join(directory, 'knotu.sqlite'));
   expect(second.db.prepare('PRAGMA user_version').get()?.user_version).toBe(40);
   second.db.close();
 });
@@ -106,8 +106,8 @@ test('validates API and WebSocket credentials, origin and loopback host', async 
   const origin=new URL(app.url).origin, auth=await browserAuth();
   expect(await rawStatus({Origin:origin})).toBe(401);
   expect(await rawStatus({Origin:origin,Cookie:auth.Cookie})).toBe(401);
-  expect(await rawStatus({Origin:origin,'X-Weave-Session':auth['X-Weave-Session']})).toBe(401);
-  expect(await rawStatus({Origin:origin,...auth,'X-Weave-Session':'invalid'})).toBe(401);
+  expect(await rawStatus({Origin:origin,'X-Knotu-Session':auth['X-Knotu-Session']})).toBe(401);
+  expect(await rawStatus({Origin:origin,...auth,'X-Knotu-Session':'invalid'})).toBe(401);
   expect(await rawStatus({Origin:'http://other.test',...auth})).toBe(403);
   expect(await rawStatus({Host:'other.test',Origin:origin,...auth})).toBe(403);
   expect(await rawStatus(auth)).toBe(403);
@@ -116,9 +116,9 @@ test('validates API and WebSocket credentials, origin and loopback host', async 
     headers:{Origin:origin,...auth,'Content-Type':'application/json'},body:'{}'});
   expect(write.status).toBe(403);
   const events=app.url.replace('http','ws')+'api/events';
-  const protocols=['weave','session.'+auth['X-Weave-Session']];
+  const protocols=['knotu','session.'+auth['X-Knotu-Session']];
   for(const [protocol,headers,suppliedOrigin] of [
-    [['weave'],{Cookie:auth.Cookie},origin],
+    [['knotu'],{Cookie:auth.Cookie},origin],
     [protocols,{},origin],
     [protocols,{Cookie:auth.Cookie},'http://other.test'],
   ] as [string[],Record<string,string>,string][]){
@@ -180,7 +180,7 @@ test('recovers interrupted dispatches after reopening and only retries on reques
   const run = await api('workflows/' + id + '/runs', 'POST', undefined, 201);
   const started = await event(item => item.type === 'dispatch' && item.dispatch.status === 'running');
   await app.close({ crash: true });
-  replaceApp(await startServer({ workspace: directory, database: join(directory, 'weave.sqlite'), port: 0 }));
+  replaceApp(await startServer({ workspace: directory, database: join(directory, 'knotu.sqlite'), port: 0 }));
   messages.length = 0;
   await connect();
   const recovered = await api('runs/' + run.id);
@@ -220,7 +220,7 @@ test('plans with isolated CLI options and returns connection-test output', async
 
 test.each([['[failure]', '退出'], ['[invalid]', 'JSON'], ['[delay=1500]', '等候时间']])('records %s as a resumable failure', async (marker, reason) => {
   await app.close();
-  replaceApp(await startServer({ workspace: directory, database: join(directory, 'weave.sqlite'), port: 0, timeoutOverride: 550 }));
+  replaceApp(await startServer({ workspace: directory, database: join(directory, 'knotu.sqlite'), port: 0, timeoutOverride: 550 }));
   await connect();
   const workflow = await api('workflows', 'POST', { graph: linear('错误', agent('a', 'codex', { prompt: '[node=a] ' + marker })) }, 201);
   const run = await api('workflows/' + workflow.id + '/runs', 'POST', undefined, 201);
@@ -250,8 +250,8 @@ test('enforces one shared two-process limit across workflow dispatch and plannin
 });
 
 test('rejects a second server for the same database while the first is open', async () => {
-  await expect(startServer({ workspace: directory, database: join(directory, 'weave.sqlite'), port: 0 }))
-    .rejects.toThrow('已有 Weave 服务');
+  await expect(startServer({ workspace: directory, database: join(directory, 'knotu.sqlite'), port: 0 }))
+    .rejects.toThrow('已有 Knotu 服务');
   expect((await api('status')).workspace).toBe(await realpath(directory));
 });
 
@@ -271,7 +271,7 @@ test.skipIf(!hasLinuxProcSocket)('stops a recorded orphan before allowing an int
   const workflow = await api('workflows', 'POST', { graph: fixture }, 201);
   const run = await api('workflows/' + workflow.id + '/runs', 'POST', undefined, 201);
   await app.close({ crash: true });
-  const database = join(directory, 'weave.sqlite');
+  const database = join(directory, 'knotu.sqlite');
   const store = new Store(database);
   const orphan = spawn(process.execPath, ['-e','setTimeout(()=>{},30000)'], {detached:true,stdio:'ignore'});
   try {
@@ -292,7 +292,7 @@ test('prohibits retry if the previous process identity cannot be verified', asyn
   const workflow = await api('workflows','POST',{graph:linear('禁止重试',agent('a','codex'))},201);
   const run = await api('workflows/'+workflow.id+'/runs','POST',undefined,201);
   await app.close({crash:true});
-  const database=join(directory,'weave.sqlite'), store=new Store(database);
+  const database=join(directory,'knotu.sqlite'), store=new Store(database);
   store.db.prepare("UPDATE runs SET status='running' WHERE id=?").run(run.id);
   store.db.prepare("INSERT INTO dispatches(id,run_id,token_id,node_key,attempt,status,started_at,process_json,process_clean) VALUES (?,?,?,?,?,'running',?,?,0)")
     .run('unknown',run.id,'999','a',1,new Date().toISOString(),JSON.stringify({pid:1,platform:'other'}));
@@ -322,7 +322,7 @@ test('uses one-time browser bootstrap and replaces legacy disk credentials on re
   const previous=await browserAuth(), port=app.port;
   expect((await exchangeBootstrap(app)).status).toBe(401);
   await app.close();
-  const database=join(directory,'weave.sqlite');
+  const database=join(directory,'knotu.sqlite');
   await writeFile(database+'.token','obsolete-fixture');
   replaceApp(await startServer({workspace:directory,database,port}));
   await expect(stat(database+'.token')).rejects.toMatchObject({code:'ENOENT'});
@@ -335,14 +335,14 @@ test('uses one-time browser bootstrap and replaces legacy disk credentials on re
   const {sessionKey}=await bootstrap.json();
   expect(sessionKey).toMatch(/^[A-Za-z0-9_-]{43}$/);
   const cookie=setCookie.split(';',1)[0];
-  expect(await rawStatus({Origin:origin,Cookie:cookie,'X-Weave-Session':previous['X-Weave-Session']})).toBe(401);
-  expect(await rawStatus({Origin:origin,Cookie:cookie,'X-Weave-Session':sessionKey})).toBe(200);
+  expect(await rawStatus({Origin:origin,Cookie:cookie,'X-Knotu-Session':previous['X-Knotu-Session']})).toBe(401);
+  expect(await rawStatus({Origin:origin,Cookie:cookie,'X-Knotu-Session':sessionKey})).toBe(200);
   expect((await exchangeBootstrap(app)).status).toBe(401);
 });
 
 test('expires the unused bootstrap nonce',async()=>{
   await app.close();
-  replaceApp(await startServer({workspace:directory,database:join(directory,'weave.sqlite'),port:0,bootstrapTtlMs:0}));
+  replaceApp(await startServer({workspace:directory,database:join(directory,'knotu.sqlite'),port:0,bootstrapTtlMs:0}));
   expect((await exchangeBootstrap(app)).status).toBe(401);
 });
 

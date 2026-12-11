@@ -1,4 +1,4 @@
-import type { Json } from '@weave/core';
+import type { Json } from '@knotu/core';
 import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -43,15 +43,15 @@ export const codex: CliAdapterSpec = {
     if(result.code===0&&/logged in/i.test(output))return loginOk('已登录（'+(/chatgpt/i.test(output)?'ChatGPT':/api key/i.test(output)?'API 密钥':'本机认证')+'）。',detail);
   }},
   providerArgs(profile,_model,_secretPath,{args,env}){
-    args.push('-c', 'model_provider="weave"', '-c', 'model_providers.weave.name="Weave provider"',
-      '-c', 'model_providers.weave.base_url=' + JSON.stringify(profile.baseUrl), '-c', 'model_providers.weave.wire_api="responses"',
-      '-c', 'model_providers.weave.requires_openai_auth=false');
+    args.push('-c', 'model_provider="knotu"', '-c', 'model_providers.knotu.name="Knotu provider"',
+      '-c', 'model_providers.knotu.base_url=' + JSON.stringify(profile.baseUrl), '-c', 'model_providers.knotu.wire_api="responses"',
+      '-c', 'model_providers.knotu.requires_openai_auth=false');
     env.OPENAI_API_KEY = undefined;
     env.CODEX_API_KEY = undefined;
     if (profile.secret) {
-      env.WEAVE_PROVIDER_API_KEY = profile.secret;
-      args.push('-c', 'model_providers.weave.env_key="WEAVE_PROVIDER_API_KEY"',
-        '-c', 'shell_environment_policy.exclude=["WEAVE_PROVIDER_API_KEY"]');
+      env.KNOTU_PROVIDER_API_KEY = profile.secret;
+      args.push('-c', 'model_providers.knotu.env_key="KNOTU_PROVIDER_API_KEY"',
+        '-c', 'shell_environment_policy.exclude=["KNOTU_PROVIDER_API_KEY"]');
     }
   },
   async prepareLaunch(options,_temp,_planning,provider){
@@ -62,9 +62,9 @@ export const codex: CliAdapterSpec = {
     }
     if(options.reviewTests&&!options.projectConfigRestricted)mcpArgs.push('--add-dir',options.cwd);
     if(options.mcp){
-      mcpArgs.push('-c','mcp_servers.weave.command='+JSON.stringify(options.mcp.command),
-        '-c','mcp_servers.weave.args='+JSON.stringify(options.mcp.args),
-        '-c','mcp_servers.weave.default_tools_approval_mode="approve"');
+      mcpArgs.push('-c','mcp_servers.knotu.command='+JSON.stringify(options.mcp.command),
+        '-c','mcp_servers.knotu.args='+JSON.stringify(options.mcp.args),
+        '-c','mcp_servers.knotu.default_tools_approval_mode="approve"');
     }
     return {launch,mcpArgs};
   },

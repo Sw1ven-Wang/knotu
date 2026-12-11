@@ -1,4 +1,4 @@
-const onboardingKey='weave.onboarding.v1.'+(webState.status?.workspace??location.origin);
+const onboardingKey='knotu.onboarding.v1.'+(webState.status?.workspace??location.origin);
 let onboardingPhase='environment',onboardingChecks, onboardingBusy=false,onboardingError='',onboardingExample;
 let onboardingForced=false;
 
@@ -48,7 +48,7 @@ async function runOnboarding(cli){
   const run=await cliApi(request.path,'POST',request.payload);
   setOnboarding({status:'completed',workflowId:id,runId:run.id});
   sessionStorage.setItem(selectedWorkflowKey,id);
-  sessionStorage.setItem('weave.panel.'+id,'chat');
+  sessionStorage.setItem('knotu.panel.'+id,'chat');
   location.reload();
  }catch(error){onboardingError=error.message;onboardingBusy=false;paintPlannerMessages();}
 }

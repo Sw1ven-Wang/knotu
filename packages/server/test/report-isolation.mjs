@@ -4,7 +4,7 @@ import { adapters } from '../dist/adapters/index.js';
 const { outer, nested } = probeBwrap();
 const claude = adapters.claude.sandbox();
 console.log(JSON.stringify({platform:process.platform,bubblewrap:Boolean(outer),nested,claudeSandbox:claude},null,2));
-if(process.env.WEAVE_CI_REQUIRE_BWRAP==='1'&&(!outer||!nested||!claude.available)){
+if(process.env.KNOTU_CI_REQUIRE_BWRAP==='1'&&(!outer||!nested||!claude.available)){
   console.error('Linux CI requires outer and nested Bubblewrap namespaces and the Claude shell sandbox.');
   process.exit(1);
 }

@@ -1,5 +1,5 @@
-import { commit, fail } from '@weave/core';
-import type { Graph, Transition } from '@weave/core';
+import { commit, fail } from '@knotu/core';
+import type { Graph, Transition } from '@knotu/core';
 import { HttpError } from '../store.js';
 import type { DispatchRow } from '../store.js';
 import type { EngineRuntime } from './runtime.js';

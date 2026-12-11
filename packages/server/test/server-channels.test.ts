@@ -5,8 +5,8 @@ import { request } from 'node:http';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { expect, test, vi } from 'vitest';
-import { assertPlanPermissions, prepare, schema } from '@weave/core';
-import type { AgentNode, Graph, Node } from '@weave/core';
+import { assertPlanPermissions, prepare, schema } from '@knotu/core';
+import type { AgentNode, Graph, Node } from '@knotu/core';
 import { startServer } from '../src/server.js';
 import { app, directory, fixtureRoot, messages, api, event, start, end, link, agent, graph, linear, tool, channel, launch, runStatus, replaceApp } from './server-fixture.js';
 
@@ -25,8 +25,8 @@ test('validates MCP submissions, resumes reminders and invalidates the private c
 },14000);
 
 test('resumes the leader in the same session after both delegate outcomes arrive',async()=>{
-  const lead=agent('leader','codex',{prompt:'[node=leader] '+tool('weave_delegate',{to:'claude',task:'Inspect'})+
-    tool('weave_delegate',{to:'agy',task:'Check'})});
+  const lead=agent('leader','codex',{prompt:'[node=leader] '+tool('knotu_delegate',{to:'claude',task:'Inspect'})+
+    tool('knotu_delegate',{to:'agy',task:'Check'})});
   const design=linear('Multiple delegates',lead);
   design.nodes.push(agent('claude','claude',{prompt:'[node=claude] [delay=100]'}),agent('agy','antigravity',{prompt:'[failure]'}));
   design.channels=[channel('leader','claude'),channel('leader','agy')];
@@ -43,7 +43,7 @@ test('resumes the leader in the same session after both delegate outcomes arrive
 },14000);
 
 test('rejects cyclic, undeclared and over-budget delegate calls through the stdio client',async()=>{
-  const call=(to:string,expectError?:string)=>tool('weave_delegate',{to,task:'Review',expectError});
+  const call=(to:string,expectError?:string)=>tool('knotu_delegate',{to,task:'Review',expectError});
   const design=linear('Delegation guards',agent('a','codex',{prompt:'[node=a] '+call('b')+call('b','上限')+call('unknown','未声明')}));
   design.nodes.push(agent('b','claude',{prompt:'[node=b] '+call('a','委托环')+call('c')}),
     agent('c','codex',{prompt:'[node=c] '+call('a','委托环')}));
@@ -56,8 +56,8 @@ test('rejects cyclic, undeclared and over-budget delegate calls through the stdi
 },30000);
 
 test('queues messages for a fresh node and wakes a previous session without consuming a flow token',async()=>{
-  const first=agent('first','codex',{prompt:'[node=first] '+tool('weave_send',{to:'second',body:'hello second'})});
-  const second=agent('second','claude',{prompt:'[node=second] '+tool('weave_send',{to:'first',body:'hello first'})});
+  const first=agent('first','codex',{prompt:'[node=first] '+tool('knotu_send',{to:'second',body:'hello second'})});
+  const second=agent('second','claude',{prompt:'[node=second] '+tool('knotu_send',{to:'first',body:'hello first'})});
   const gate=join(directory,'release-mail-tail');
   const design=linear('Mail delivery',first,second,agent('tail','antigravity',{
     permission:'read-only',prompt:'[node=tail] [wait-for='+gate+']',
@@ -93,7 +93,7 @@ test.skipIf(!hasLinuxProcSocket)('accepts a legitimate command helper descended 
 },15000);
 
 test('rejects a fourth level of delegation and accepts a scoped reply',async()=>{
-  const delegate=(to:string,expectError?:string)=>tool('weave_delegate',{to,task:'Review',expectError});
+  const delegate=(to:string,expectError?:string)=>tool('knotu_delegate',{to,task:'Review',expectError});
   const design=linear('Delegate depth',agent('one','codex',{prompt:'[node=one] '+delegate('two')}));
   design.nodes.push(agent('two','codex',{prompt:'[node=two] '+delegate('three')}),
     agent('three','claude',{prompt:'[node=three] '+delegate('four')}),
@@ -103,13 +103,13 @@ test('rejects a fourth level of delegation and accepts a scoped reply',async()=>
   const run=await launch(design);
   await runStatus(run.id,'done');
   expect(app.store.db.prepare('SELECT depth FROM delegations ORDER BY depth').all().map(row=>row.depth)).toEqual([1,2,3]);
-  expect(app.store.db.prepare("SELECT count(*) n FROM events WHERE kind='tool_result' AND json_extract(payload_json,'$.id')='weave_reply'").get()?.n).toBe(1);
+  expect(app.store.db.prepare("SELECT count(*) n FROM events WHERE kind='tool_result' AND json_extract(payload_json,'$.id')='knotu_reply'").get()?.n).toBe(1);
 },14000);
 
 test('returns subordinate failures to the parent and opens the fuse after three in the same run',async()=>{
-  const delegate=()=>tool('weave_delegate',{to:'sub',task:'Run failure probe'});
+  const delegate=()=>tool('knotu_delegate',{to:'sub',task:'Run failure probe'});
   const plan=agent('lead','codex',{prompt:'[node=lead] '+delegate()+delegate()+delegate()+
-    tool('weave_delegate',{to:'sub',task:'Reject this call',expectError:'已熔断',afterDelegation:true})});
+    tool('knotu_delegate',{to:'sub',task:'Reject this call',expectError:'已熔断',afterDelegation:true})});
   const design=linear('Delegation fuse',plan);
   design.nodes.push(agent('sub','claude',{prompt:'[node=sub] [failure]'}));
   design.channels=[channel('lead','sub',['delegate'],8)];
@@ -129,20 +129,20 @@ test.skipIf(!hasLinuxProcSocket)('rejects a credential presented outside its ass
     return JSON.parse(await readFile(join(String(row!.turn_directory),'capability.json'),'utf8')) as { token: string };
   });
   const response=await fetch(app.url+'turn-tools',{method:'POST',headers:{Authorization:'Bearer '+capability.token,'Content-Type':'application/json'},
-    body:JSON.stringify({action:'call',name:'weave_submit',arguments:{fields:{result:'must be rejected'}}})});
+    body:JSON.stringify({action:'call',name:'knotu_submit',arguments:{fields:{result:'must be rejected'}}})});
   expect(response.status).toBe(403);
   await runStatus(run.id,'done');
   expect(JSON.stringify(await api('runs/'+run.id+'/logs'))).toContain('疑似冒用');
 },14000);
 
 test.skipIf(!hasClaudeSandbox)("Claude sandbox also denies file tool reads of private state",async()=>{
-  await writeFile(join(process.env.WEAVE_STATE_DIR!,'state-root-sentinel'),'inert fixture');
-  const run=await launch(linear("Sandbox deny",agent("write","claude",{prompt:"[node=write] [sandbox-deny] [sandbox-state="+process.env.WEAVE_STATE_DIR+"]"})));
+  await writeFile(join(process.env.KNOTU_STATE_DIR!,'state-root-sentinel'),'inert fixture');
+  const run=await launch(linear("Sandbox deny",agent("write","claude",{prompt:"[node=write] [sandbox-deny] [sandbox-state="+process.env.KNOTU_STATE_DIR+"]"})));
   await runStatus(run.id,"done");
 });
 
 test('preflights unavailable Claude sandbox and offers explicit restricted modes',async()=>{
-  vi.stubEnv('PATH','/nonexistent-weave-test');
+  vi.stubEnv('PATH','/nonexistent-knotu-test');
   const status=await api('status');
   expect(status.capabilities.claude.sandbox).toMatchObject({available:false,reason:expect.any(String)});
   const flow=await api('workflows','POST',{graph:linear('Sandbox missing',agent('write','claude',{permission:'workspace-write'}))},201);
@@ -155,8 +155,8 @@ test('preflights unavailable Claude sandbox and offers explicit restricted modes
 },12000);
 
 test('keeps a waiting leader session reserved and queues the subordinate message',async()=>{
-  const design=linear('Waiting mailbox',agent('lead','codex',{sessionPolicy:'persistent',prompt:'[node=lead] '+tool('weave_delegate',{to:'sub',task:'Send update'})}));
-  design.nodes.push(agent('sub','claude',{prompt:'[node=sub] '+tool('weave_send',{to:'lead',body:'update'})}));
+  const design=linear('Waiting mailbox',agent('lead','codex',{sessionPolicy:'persistent',prompt:'[node=lead] '+tool('knotu_delegate',{to:'sub',task:'Send update'})}));
+  design.nodes.push(agent('sub','claude',{prompt:'[node=sub] '+tool('knotu_send',{to:'lead',body:'update'})}));
   design.channels=[channel('lead','sub'),channel('sub','lead',['message'])];
   const run=await launch(design);
   await runStatus(run.id,'done');
@@ -168,7 +168,7 @@ test('keeps a waiting leader session reserved and queues the subordinate message
 test.each([['ask','pause'],['ask','restart'],['delegate','pause'],['delegate','restart']] as const)(
   'matrix %s parent × %s keeps the original waiting dispatch, session, and assignment',async(kind,reason)=>{
   const hold=join(fixtureRoot,kind+'-'+reason);
-  const marker=kind==='ask'?tool('weave_ask',{to:'sub',question:'Check'}):tool('weave_delegate',{to:'sub',task:'Check'});
+  const marker=kind==='ask'?tool('knotu_ask',{to:'sub',question:'Check'}):tool('knotu_delegate',{to:'sub',task:'Check'});
   const design=linear('Waiting parent',agent('lead','codex',{permission:'read-only',sessionPolicy:'fresh',prompt:'[node=lead] '+marker}));
   design.nodes.push(agent('sub','codex',{permission:'read-only',prompt:'[node=sub] '+(kind==='ask'?'[consult-hold=':'[wait-for=')+hold+']'}));
   design.channels=[channel('lead','sub',[kind],1)];
@@ -182,7 +182,7 @@ test.each([['ask','pause'],['ask','restart'],['delegate','pause'],['delegate','r
   const native=app.engine.sessions.get(parent.session_id!).cli_session_id;
   if(reason==='restart'){
     await app.close({crash:true});
-    replaceApp(await startServer({workspace:directory,port:0,database:join(directory,'weave.sqlite')}));
+    replaceApp(await startServer({workspace:directory,port:0,database:join(directory,'knotu.sqlite')}));
   }else await api('runs/'+run.id+'/pause','POST',{});
   await vi.waitFor(()=>expect(app.store.dispatch(child.id)?.status).toBe('retried'),{timeout:6500});
   expect(app.store.dispatch(parent.id)).toMatchObject({status:'waiting',session_id:parent.session_id});
@@ -195,7 +195,7 @@ test.each([['ask','pause'],['ask','restart'],['delegate','pause'],['delegate','r
 },17000);
 
 test('resumes a leader once when both successful children finish at the same scheduling boundary',async()=>{
-  const parent=agent('lead','codex',{prompt:'[node=lead] '+tool('weave_delegate',{to:'one',task:'Check'})+tool('weave_delegate',{to:'two',task:'Check'})});
+  const parent=agent('lead','codex',{prompt:'[node=lead] '+tool('knotu_delegate',{to:'one',task:'Check'})+tool('knotu_delegate',{to:'two',task:'Check'})});
   const design=linear('Concurrent delegates',parent);
   design.nodes.push(...['one','two'].map(id=>agent(id,'claude',{prompt:'[node='+id+'] [delay=150]'})));
   design.channels=[channel('lead','one'),channel('lead','two')];
@@ -232,7 +232,7 @@ test.each([
   ['a 429 response',' [rate-limit]',/429/],
 ])('pauses a discussion on %s and retries the same speaker on continue',async(_name,flag,reason)=>{
   await app.close();
-  replaceApp(await startServer({workspace:directory,database:join(directory,'weave.sqlite'),port:0,rateRetries:0}));
+  replaceApp(await startServer({workspace:directory,database:join(directory,'knotu.sqlite'),port:0,rateRetries:0}));
   const gate=join(directory,'recover-discussion');
   const run=await launch(debate([
     agent('one','codex'),
@@ -297,7 +297,7 @@ test('discussion recovers the next speaker after restart and reaches the maximum
     expect(app.store.dispatches(run.id).some(item=>item.node_key==='two'&&item.status==='running')).toBe(true);
   });
   await app.close({crash:true});
-  replaceApp(await startServer({workspace:directory,port:0,database:join(directory,'weave.sqlite')}));
+  replaceApp(await startServer({workspace:directory,port:0,database:join(directory,'knotu.sqlite')}));
   const paused=await api('runs/'+run.id);
   expect(paused.status).toBe('paused');
   expect(paused.interrupted[0].node_key).toBe('two');
@@ -315,7 +315,7 @@ test('discussion recovers the next speaker after restart and reaches the maximum
 },16000);
 
 test('includes a delegate context summary only in the parent continuation',async()=>{
-  const design=linear('Delegate summary',agent('lead','codex',{prompt:'[node=lead] '+tool('weave_delegate',{to:'child',task:'Check'})}));
+  const design=linear('Delegate summary',agent('lead','codex',{prompt:'[node=lead] '+tool('knotu_delegate',{to:'child',task:'Check'})}));
   design.nodes.push(agent('child','claude',{shareContext:'summary',summaryLimit:20}));
   design.channels=[channel('lead','child')];
   const run=await launch(design);
@@ -402,7 +402,7 @@ test.each([['ask','terminate'],['ask','first'],['delegate','terminate'],['delega
   'matrix %s parent × %s closes the waiting assignment without resuming the parent',async(kind,reason)=>{
   const hold=join(fixtureRoot,kind+'-'+reason+'-blocked');
   const release=join(fixtureRoot,kind+'-'+reason+'-winner');
-  const marker=kind==='ask'?tool('weave_ask',{to:'sub',question:'Check'}):tool('weave_delegate',{to:'sub',task:'Check'});
+  const marker=kind==='ask'?tool('knotu_ask',{to:'sub',question:'Check'}):tool('knotu_delegate',{to:'sub',task:'Check'});
   const design=linear('等待后结束',agent('lead','codex',{permission:'read-only',prompt:marker}));
   design.nodes.push(agent('sub','codex',{permission:'read-only',prompt:(kind==='ask'?'[consult-hold=':'[wait-for=')+hold+']'}));
   design.channels=[channel('lead','sub',[kind],1)];

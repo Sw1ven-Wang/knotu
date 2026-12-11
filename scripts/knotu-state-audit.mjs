@@ -8,9 +8,9 @@ import { parseArgs } from 'node:util';
 
 const {values}=parseArgs({options:{'state-dir':{type:'string'},'dry-run':{type:'boolean'}}});
 const state=resolve(values['state-dir']??(process.platform==='win32'?
-  join(process.env.LOCALAPPDATA??join(homedir(),'AppData','Local'),'Weave'):join(homedir(),'.local','state','weave')));
+  join(process.env.LOCALAPPDATA??join(homedir(),'AppData','Local'),'Knotu'):join(homedir(),'.local','state','knotu')));
 const temp=realpathSync(tmpdir());
-const reader=mkdtempSync(join(temp,'weave-state-audit-'));
+const reader=mkdtempSync(join(temp,'knotu-state-audit-'));
 const companions=['.token','.owner','.turns','.secrets','.work','-wal','-shm','-journal'];
 const candidates=[], emptyUnattributed=[];
 const entries=existsSync(state)?readdirSync(state,{withFileTypes:true}):[];
@@ -40,7 +40,7 @@ try{
       try{
         for(const row of db.prepare("SELECT DISTINCT cwd FROM agent_sessions WHERE cwd IS NOT NULL").all()){
           const cwd=String(row.cwd);
-          if(dirname(cwd)!==temp||!/^weave-test-[A-Za-z0-9]{6}$/.test(basename(cwd))||existsSync(cwd))continue;
+          if(dirname(cwd)!==temp||!/^knotu-test-[A-Za-z0-9]{6}$/.test(basename(cwd))||existsSync(cwd))continue;
           const identity=process.platform==='win32'?cwd.toLowerCase():cwd;
           if(createHash('sha256').update(identity).digest('hex')+'.sqlite'===entry.name){workspace=cwd;break;}
         }

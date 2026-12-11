@@ -1,4 +1,4 @@
-import type { Data, DiscussionNode, Json } from '@weave/core';
+import type { Data, DiscussionNode, Json } from '@knotu/core';
 
 export type Speech = {round:number;node:string;position:string;reasoning:string;agree:boolean;abstained?:boolean};
 type Briefing = {round:number;summary:string;decision:string};
@@ -16,7 +16,7 @@ export function discussionTool(phase:DiscussionPhase,team=false) {
     properties.abstain={type:'boolean',description:'弃权。position、reasoning 和 agree 可省略。'};
     properties.withdraw={type:'boolean',description:'退出本次讨论。position、reasoning 和 agree 可省略。'};
   }
-  return {name:phase==='say'?'weave_discuss_say':phase==='moderate'?'weave_moderate':'weave_conclude',
+  return {name:phase==='say'?'knotu_discuss_say':phase==='moderate'?'knotu_moderate':'knotu_conclude',
     description:'提交本次讨论回合的结构化结果。',inputSchema:{type:'object' as const,properties,
       required:team&&phase==='say'?[]:required}};
 }

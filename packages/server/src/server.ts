@@ -10,7 +10,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { fileURLToPath } from 'node:url';
 import { WebSocket, WebSocketServer } from 'ws';
 import { adapters } from './adapters/index.js';
-import type { Cli, Data, Field } from '@weave/core';
+import type { Cli, Data, Field } from '@knotu/core';
 import { Providers } from './providers.js';
 import { TurnFiles } from './turn-files.js';
 import { ProcessExecutionRunner } from './process-runner.js';
@@ -73,16 +73,16 @@ function checkHost(request:IncomingMessage,port:number):string {
   return new URL('http://'+host).origin;
 }
 
-const cookieName=(port:number)=>'weave_session_'+port;
-const loginRequired='请重新打开终端提供的 Weave 引导地址。';
+const cookieName=(port:number)=>'knotu_session_'+port;
+const loginRequired='请重新打开终端提供的 Knotu 引导地址。';
 
 function checkBrowser(request:IncomingMessage,origin:string,websocket=false){
   if(request.socket.remoteAddress!=='127.0.0.1')throw new HttpError(403,'管理连接必须来自 127.0.0.1。');
   const read=['GET','HEAD'].includes(request.method??'');
   const sameOriginRead=!websocket&&read&&!request.headers.origin&&request.headers['sec-fetch-site']==='same-origin';
   if(request.headers.origin!==origin&&!sameOriginRead)throw new HttpError(403,'Origin 无效。');
-  if(!websocket&&!read&&request.headers['x-weave-request']!=='1')
-    throw new HttpError(403,'缺少 Weave 请求头。');
+  if(!websocket&&!read&&request.headers['x-knotu-request']!=='1')
+    throw new HttpError(403,'缺少 Knotu 请求头。');
 }
 
 type BrowserSession={cookie:string;key:string};
@@ -91,7 +91,7 @@ function authorize(request:IncomingMessage,port:number,session:BrowserSession|un
   const cookies=(request.headers.cookie??'').split(';').map(value=>value.trim()).filter(value=>value.startsWith(name));
   const key=websocket
     ? request.headers['sec-websocket-protocol']?.split(',').map(value=>value.trim()).find(value=>value.startsWith('session.'))?.slice(8)
-    : request.headers['x-weave-session'];
+    : request.headers['x-knotu-session'];
   if(!session||cookies.length!==1||typeof key!=='string'||!matchesToken(key,session.key)||
     !matchesToken(cookies[0].slice(name.length),session.cookie))throw new HttpError(401,loginRequired);
 }
@@ -108,11 +108,11 @@ async function existingPath(path: string): Promise<string | undefined> {
   }
 }
 
-const unsafeWebRoot = 'Weave 界面目录和构建产物必须位于工作区与隔离 worktree 之外。请从另一个可信安装目录启动 Weave。';
+const unsafeWebRoot = 'Knotu 界面目录和构建产物必须位于工作区与隔离 worktree 之外。请从另一个可信安装目录启动 Knotu。';
 
 export async function startServer(options: ServerOptions) {
-  if(process.env.NODE_ENV!=='test'&&(process.env.VITEST||Object.keys(process.env).some(key=>key.startsWith('WEAVE_TEST_CLI_'))))
-    throw Error('测试服务必须设置 NODE_ENV=test 并使用 WEAVE_TEST_CLI_* 假 CLI。');
+  if(process.env.NODE_ENV!=='test'&&(process.env.VITEST||Object.keys(process.env).some(key=>key.startsWith('KNOTU_TEST_CLI_'))))
+    throw Error('测试服务必须设置 NODE_ENV=test 并使用 KNOTU_TEST_CLI_* 假 CLI。');
   const workspace = await realpath(options.workspace);
   if (!(await stat(workspace)).isDirectory()) throw Error('请选择存在的工作区目录。');
   const requestedSlots=options.maxCli??2;
@@ -124,7 +124,7 @@ export async function startServer(options: ServerOptions) {
   if (!Number.isSafeInteger(requestedSlots) || requestedSlots < 1) throw Error('并发上限必须为正整数。');
   const webRoot = await realpath(resolve(options.webRoot ?? defaultWeb));
   const defaultDatabase=databasePath(workspace);
-  const staticPaths = [webRoot, join(webRoot, 'vendor'), join(webRoot, 'vendor', 'weave-core.js'), webManifestPath];
+  const staticPaths = [webRoot, join(webRoot, 'vendor'), join(webRoot, 'vendor', 'knotu-core.js'), webManifestPath];
   const staticLocations = (await Promise.all(staticPaths.map(existingPath))).filter(path => path !== undefined);
   await mkdir(dirname(defaultDatabase),{recursive:true,mode:0o700});
   const stateDirectory = await realpath(dirname(defaultDatabase));
@@ -157,8 +157,8 @@ export async function startServer(options: ServerOptions) {
   const sessions=new Map<string,BrowserSession>();
   let nonce=randomBytes(32).toString('base64url'), expires=0;
   const sockets = new WebSocketServer({ noServer: true, maxPayload: 1024,
-    handleProtocols: protocols => protocols.has('weave') ? 'weave' : false });
-  const providers = new Providers(store, database === ':memory:' ? join(workspace,'.weave-secrets') : database+'.secrets');
+    handleProtocols: protocols => protocols.has('knotu') ? 'knotu' : false });
+  const providers = new Providers(store, database === ':memory:' ? join(workspace,'.knotu-secrets') : database+'.secrets');
   const turnFiles = new TurnFiles(database===':memory:'?join(dirname(defaultDatabase),randomUUID()+'.turns'):database+'.turns');
   const protectedPaths:string[]=[];
   if(database!==':memory:'&&resolve(database)!==defaultDatabase)
@@ -528,7 +528,7 @@ export async function startServer(options: ServerOptions) {
     } catch (error) {
       if (response.headersSent) { response.destroy(); return; }
       if (error instanceof HttpError) send(response, error.status, { error: error.message });
-      else send(response, 500, { error: 'Weave 无法完成此请求。' });
+      else send(response, 500, { error: 'Knotu 无法完成此请求。' });
     }
   });
 

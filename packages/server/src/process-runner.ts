@@ -5,7 +5,7 @@ import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
-import type { Cli, WeaveEvent } from '@weave/core';
+import type { Cli, KnotuEvent } from '@knotu/core';
 import type { DeepTurn, ExecutionRunner, ProcessIdentity, RunnerTurn, TurnToolAccess } from './execution-runner.js';
 import { LocalExecutionRunner } from './local-runner.js';
 import type { LocalExecutionRunnerOptions } from './local-runner.js';
@@ -29,7 +29,7 @@ type Connected={
 };
 
 class ActiveTurn {
-  readonly events:WeaveEvent[]=[];
+  readonly events:KnotuEvent[]=[];
   readonly settled=Promise.withResolvers<void>();
   readonly order:RunnerSequence;
   terminal=false;
@@ -45,7 +45,7 @@ class ActiveTurn {
     const {version,runnerId,turnId,attempt}=this.envelope;
     return {version,runnerId,turnId,attempt};
   }
-  append(event:WeaveEvent){
+  append(event:KnotuEvent){
     if(this.events.length>=runnerCredits)throw Error('Runner 输出超过信用窗口。');
     this.events.push(event);this.wake?.();
   }
@@ -83,7 +83,7 @@ export class ProcessExecutionRunner extends LocalExecutionRunner implements Remo
   get childPid(){return this.live?.child.pid;}
   private readonly currentProtectedPaths:()=>string[];
 
-  override runTurn(_cli:Cli,_turn:RunnerTurn):AsyncIterable<WeaveEvent>{throw Error('Runner 回合必须使用 stdio 契约。');}
+  override runTurn(_cli:Cli,_turn:RunnerTurn):AsyncIterable<KnotuEvent>{throw Error('Runner 回合必须使用 stdio 契约。');}
   override async runDeepTurn(_turn:DeepTurn){throw Error('Runner 诊断必须使用 stdio 契约。');}
 
   override openTools(_directory:string,offers:RegisteredTool['offers'],options:ToolOptions):TurnToolAccess{

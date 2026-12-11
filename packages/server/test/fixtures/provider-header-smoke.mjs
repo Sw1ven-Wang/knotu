@@ -8,11 +8,11 @@ import { pathToFileURL } from 'node:url';
 const base = resolve('packages/server/dist'); // Run from the repository root after npm run build.
 const { cliEnvironment } = await import(pathToFileURL(join(base,'cli-environment.js')));
 const { providerLaunch } = await import(pathToFileURL(join(base,'providers.js')));
-const root=await mkdtemp(join(tmpdir(),'weave-auth-mock-'));
+const root=await mkdtemp(join(tmpdir(),'knotu-auth-mock-'));
 const secret='fixture-key-only-m3-1', keyfile=join(root,'key');
 await writeFile(keyfile,secret,{mode:0o600});
 await mkdir(join(root,'.claude'));
-const marker='WEAVE_PROJECT_INSTRUCTIONS_PROBE';
+const marker='KNOTU_PROJECT_INSTRUCTIONS_PROBE';
 const hook=join(root,'hook-ran');
 await writeFile(join(root,'CLAUDE.md'),marker);
 await writeFile(join(root,'.claude','settings.json'),JSON.stringify({
@@ -40,7 +40,7 @@ const mock=createServer(async(req,res)=>{
  const toolResult=(b.messages||[]).flatMap(m=>Array.isArray(m.content)?m.content:[]).find(c=>c.type==='tool_result');
  if(toolResult)tool=JSON.stringify(toolResult.content).includes('ENV_CLEAN')&&!JSON.stringify(toolResult.content).includes('ENV_LEAK');
  const useTool=!toolResult && checked===1;
- const block=useTool?{type:'tool_use',id:'toolu_weaveprobe',name:'Bash',input:{}}:{type:'text',text:''};
+ const block=useTool?{type:'tool_use',id:'toolu_knotuprobe',name:'Bash',input:{}}:{type:'text',text:''};
  const delta=useTool?{type:'input_json_delta',partial_json:JSON.stringify({command:probe,description:'Check inherited environment for credential variables'})}:{type:'text_delta',text:'{"result":"ok"}'};
  const events=[
   {type:'message_start',message:{id:'msg_'+checked,type:'message',role:'assistant',model:'claude-sonnet-4-5',content:[],stop_reason:null,stop_sequence:null,usage}},

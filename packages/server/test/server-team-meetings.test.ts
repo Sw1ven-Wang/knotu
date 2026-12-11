@@ -2,19 +2,19 @@ import { hasBwrapIsolation } from './platform-skips.js';
 import { join } from 'node:path';
 import { writeFile } from 'node:fs/promises';
 import { expect,test,vi } from 'vitest';
-import { dynamicTeamGraph } from '@weave/core';
+import { dynamicTeamGraph } from '@knotu/core';
 import { startServer } from '../src/server.js';
 import { agent,api,app,directory,fixtureRoot,initArtifactRepo,linear,replaceApp,runStatus,tool } from './server-fixture.js';
 
 const receipt=(id:string)=>join(fixtureRoot,id+'.json');
 function spawn(id:string,flags=''){
-  return tool('weave_spawn',{resultFile:receipt(id),toolArguments:{
+  return tool('knotu_spawn',{resultFile:receipt(id),toolArguments:{
     requestKey:id,cli:'codex',name:'历史角色 '+id,prompt:'[node='+id+'] 原始任务敏感材料 '+flags,task:'历史委托不应复制',
   }});
 }
 const wait={timeout:8000,interval:30};
 async function start(){
-  replaceApp(await startServer({workspace:directory,database:join(directory,'weave.sqlite'),port:0,maxCli:1}));
+  replaceApp(await startServer({workspace:directory,database:join(directory,'knotu.sqlite'),port:0,maxCli:1}));
 }
 async function launch(actions:string[],maxDispatches=18,maxWallTimeSeconds=45){
   const design=linear('团队会议',agent('lead','codex',{permission:'read-only',prompt:'[node=lead] '+actions.join(' '),
@@ -24,7 +24,7 @@ async function launch(actions:string[],maxDispatches=18,maxWallTimeSeconds=45){
   const run=await api('workflows/'+saved.id+'/runs','POST',undefined,201);
   return {run,saved};
 }
-const convene=(ids:string[],maxRounds=2)=>tool('weave_convene',{
+const convene=(ids:string[],maxRounds=2)=>tool('knotu_convene',{
   referenceFiles:ids.map(receipt),topic:'比较当前任务的解决方案',maxRounds,afterMeeting:false,
 });
 const versions=(id:string)=>app.store.db.prepare('SELECT count(*) AS n FROM workflow_versions WHERE workflow_id=?').get(id)?.n;
@@ -34,8 +34,8 @@ test('maxCli=1 recruits three, discusses two rounds, delegates again and extract
   await start();
   const {run,saved}=await launch([
     spawn('one'),spawn('two'),spawn('three'),convene(['one','two','three']),
-    tool('weave_dismiss',{referenceFile:receipt('one'),referenceParam:'memberId',expectError:'正在参与讨论'}),
-    tool('weave_delegate',{referenceFile:receipt('one'),task:'补充建议',afterDelegation:true,afterMeeting:true,resultCount:3}),
+    tool('knotu_dismiss',{referenceFile:receipt('one'),referenceParam:'memberId',expectError:'正在参与讨论'}),
+    tool('knotu_delegate',{referenceFile:receipt('one'),task:'补充建议',afterDelegation:true,afterMeeting:true,resultCount:3}),
   ]);
   const finished=await runStatus(run.id,'done',15000);
   expect(finished.count).toBe(3);

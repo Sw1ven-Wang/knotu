@@ -1,5 +1,5 @@
-import { dynamicTeamGraph } from '@weave/core';
-import type { AgentNode, Cli, Graph } from '@weave/core';
+import { dynamicTeamGraph } from '@knotu/core';
+import type { AgentNode, Cli, Graph } from '@knotu/core';
 import { HttpError } from './store.js';
 import type { Store } from './store.js';
 import type { Intent, Restatement } from './planning-protocol.js';
@@ -47,8 +47,8 @@ export function staticTeamDraft(intent:Intent):Graph{
   owner.name='指导者';
   owner.y=175;
   const targets=roles.filter(role=>role.id!==leader.id);
-  owner.prompt='用 weave_delegate 分别向固定成员 '+targets.map(role=>role.id).join('、')+
-    ' 委托具体任务。等结果返回后，用 weave_submit 汇总。'+(writable?'原样转交拟发布的 artifact 引用，供独立静态审核。':'');
+  owner.prompt='用 knotu_delegate 分别向固定成员 '+targets.map(role=>role.id).join('、')+
+    ' 委托具体任务。等结果返回后，用 knotu_submit 汇总。'+(writable?'原样转交拟发布的 artifact 引用，供独立静态审核。':'');
   const members:AgentNode[]=targets.map((role,i)=>({
     id:role.id,name:role.name,type:'agent',cli:role.cli,permission:role.permission,
     prompt:role.responsibility,sessionPolicy:'run',workspace:role.permission==='read-only'?'shared':'worktree',

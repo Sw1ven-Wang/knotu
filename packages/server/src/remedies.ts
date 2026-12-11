@@ -3,7 +3,7 @@ import { cliForProvider } from './providers.js';
 import { randomUUID } from 'node:crypto';
 import { lstatSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import type { Cli } from '@weave/core';
+import type { Cli } from '@knotu/core';
 import { localDependencies, redactSecrets } from './cli-environment.js';
 import type { Engine } from './engine.js';
 import type { Check, CheckEvent, Environment } from './environment.js';
@@ -86,7 +86,7 @@ export class Remedies {
       try{count=condition();}catch{count=1;}
       if(count)tasks.push({check:{id:'host.'+id,label:title,status:'warn',summary:effect,durationMs:0},target,remedy:auto(id,title,effect),run});
     };
-    add(()=>this.expiredTurns().length,'clear-expired-turns','清理过期回合文件','清除闲置超过一小时的 Weave 回合目录及其中临时密钥和授权文件。',this.engine.turnFiles.root,()=>{
+    add(()=>this.expiredTurns().length,'clear-expired-turns','清理过期回合文件','清除闲置超过一小时的 Knotu 回合目录及其中临时密钥和授权文件。',this.engine.turnFiles.root,()=>{
       const paths=this.expiredTurns();
       for(const path of paths)this.engine.turnFiles.remove(path);
       return '已清理 '+paths.length+' 个过期回合目录。';
@@ -100,7 +100,7 @@ export class Remedies {
         target:path,remedy:auto('collect-worktrees',title,effect),manualCommand:'git worktree list',
         run:async()=>{await this.engine.worktrees.cleanupOne(path);return '已回收隔离工作区。';}});
     }
-    add(()=>this.modes().length,'fix-state-permissions','修正 Weave 状态权限','将 Weave 所有的状态目录设为 0700，状态文件和密钥设为 0600。',resolve(this.database),()=>{
+    add(()=>this.modes().length,'fix-state-permissions','修正 Knotu 状态权限','将 Knotu 所有的状态目录设为 0700，状态文件和密钥设为 0600。',resolve(this.database),()=>{
       const changed=this.modes().filter(fixMode);
       if(this.modes().length)throw new HttpError(409,'有状态目录或文件无法安全修复，请在终端核对文件归属和链接。');
       return '已修正 '+changed.length+' 个状态路径：'+changed.map(item=>item.path).slice(0,8).join('、')+(changed.length>8?' 等。':'。');
@@ -146,7 +146,7 @@ export class Remedies {
       if(adapters[cli].npm&&await npmCommand()){
         const pkg=pinnedPackage(cli);
         tasks.push(make(confirm('install-cli','安装已验证的 '+cli+' 版本',
-          'npm 将 '+pkg+' 安装到 ~/.local。若期间出现 PATH 优先级更高的安装，Weave 会使用该路径，并在重测中显示。',
+          'npm 将 '+pkg+' 安装到 ~/.local。若期间出现 PATH 优先级更高的安装，Knotu 会使用该路径，并在重测中显示。',
           '在终端运行 npm uninstall -g --prefix ~/.local '+adapters[cli].npm!.name+'。'),async()=>{
           if(resolveCommand(cli,this.engine.workspace))
             throw new NoRepairNeeded('已找到 CLI，无需安装。');
@@ -161,7 +161,7 @@ export class Remedies {
     }else if(cli&&checkId===cli+'.permission.workspace-write'&&adapters[cli].sandbox&&check.status==='fail'){
       const sandbox=adapters[cli].sandbox!;
       const missing=sandbox().missing;
-      if(missing.includes('socat')&&canInstallSocat())tasks.push(make(confirm('install-socat','在用户目录安装 socat','下载发行版软件包并解包到 ~/.local/opt/weave-deps。此目录只加入 Weave 启动的 Claude 的 PATH。','删除 ~/.local/opt/weave-deps/bin/socat，即恢复使用系统依赖。'),async()=>{
+      if(missing.includes('socat')&&canInstallSocat())tasks.push(make(confirm('install-socat','在用户目录安装 socat','下载发行版软件包并解包到 ~/.local/opt/knotu-deps。此目录只加入 Knotu 启动的 Claude 的 PATH。','删除 ~/.local/opt/knotu-deps/bin/socat，即恢复使用系统依赖。'),async()=>{
         if(!sandbox().missing.includes('socat'))throw new HttpError(409,'socat 已可用，请重新检测。');
         await installSocat();return '已安装用户目录中的 socat。';
       },[checkId],join(localDependencies(),'socat')));
@@ -346,7 +346,7 @@ export class Remedies {
       const source='nodeId' in task.check?checkId.slice(String(task.check.nodeId).length+1):checkId;
       after=checks.find(check=>check.id===source);
       if(id==='install-cli'&&after?.detail&&after.status==='ok')
-        after={...after,summary:'Weave 实际使用：'+after.detail.split('\n').join(' ')};
+        after={...after,summary:'Knotu 实际使用：'+after.detail.split('\n').join(' ')};
     }
     if(task.scope){
       const updated=await this.preflight(task.scope.id);

@@ -1,4 +1,4 @@
-import { createRun } from '@weave/core';
+import { createRun } from '@knotu/core';
 import { expect,test,vi } from 'vitest';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';

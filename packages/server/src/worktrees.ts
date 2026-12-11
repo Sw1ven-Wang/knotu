@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { lstat, opendir } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import type { AgentNode } from '@weave/core';
+import type { AgentNode } from '@knotu/core';
 import { cliEnvironment } from './cli-environment.js';
 import { HttpError, Store } from './store.js';
 import type { RunRow } from './store.js';
@@ -94,7 +94,7 @@ export class Worktrees {
     for(const row of rows){
       const path=String(row.path);
       if(path===this.root||!inside(this.root,path))continue;
-      // A replaced worktree root must never redirect a size scan outside Weave's state.
+      // A replaced worktree root must never redirect a size scan outside Knotu's state.
       try{if(realpathSync(path)!==path){partial=true;continue;}}
       catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')partial=true;continue;}
       trees.push({path,bytes:await bytes(path),reclaimable:reclaimable.has(path),
@@ -239,8 +239,8 @@ export class Worktrees {
     const repo=await this.repoRoot();
     const rel=relative(repo,path);
     if(!rel || (!rel.startsWith('..'+sep) && rel!=='..' && !isAbsolute(rel)))
-      throw new HttpError(422,'Weave 状态目录必须在 Git 工作区之外。');
-    const branch='refs/weave/runs/'+row.id+'/'+(/^[a-zA-Z0-9_-]{1,70}$/.test(node.id)?node.id:hash(node.id));
+      throw new HttpError(422,'Knotu 状态目录必须在 Git 工作区之外。');
+    const branch='refs/knotu/runs/'+row.id+'/'+(/^[a-zA-Z0-9_-]{1,70}$/.test(node.id)?node.id:hash(node.id));
     const previous=this.tree(path);
     if(previous?.run_id===row.id&&existsSync(path)&&(!requested||previous.base===requested)){
       checkedWorktree(path);
@@ -296,7 +296,7 @@ export class Worktrees {
   pendingCleanup(){return this.completedTrees().map(row=>row.path);}
   private async removeCompleted(row:Tree) {
     if(row.path===this.root||!inside(this.root,row.path))
-      throw new HttpError(409,'路径不在 Weave 登记的工作区根目录中。');
+      throw new HttpError(409,'路径不在 Knotu 登记的工作区根目录中。');
     if(existsSync(row.path)){
       let owned=false;
       try{owned=await this.owns(row);}catch{ /* No authority to remove this path. */ }

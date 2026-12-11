@@ -41,7 +41,7 @@ function cliDescriptors(host = currentCliHost()) {
       enabled: host?.enabledClis?.includes(id) ?? false,
       available: Boolean(host?.tools?.[id]),
       defaultPermission: write ? 'workspace-write' : 'workspace-write-no-shell',
-      providerKind: WeaveCore.CLI_CATALOG?.[id]?.providerKind,
+      providerKind: KnotuCore.CLI_CATALOG?.[id]?.providerKind,
       capabilities,
       permissions: [
         { id: 'read-only', available: true },

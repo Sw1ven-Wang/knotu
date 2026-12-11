@@ -3,8 +3,8 @@ import { access, readFile, symlink, writeFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { expect, test, vi } from 'vitest';
-import { dynamicTeamGraph } from '@weave/core';
-import type { AgentNode, Cli, Graph, TeamPolicy } from '@weave/core';
+import { dynamicTeamGraph } from '@knotu/core';
+import type { AgentNode, Cli, Graph, TeamPolicy } from '@knotu/core';
 import { agent,api,app,connect,directory,fixtureRoot,event,initArtifactRepo,linear,link,runStatus,tool } from './server-fixture.js';
 import { git } from './git-fixture.js';
 
@@ -15,7 +15,7 @@ const approved={name:'approved' as const,type:'boolean' as const};
 const owner=(actions:string)=>agent('owner','codex',{team,permission:'read-only',
   prompt:'[node=owner] [relay-member-artifact] '+actions,fields:[artifact,approved]});
 const recruit=(cli:Cli,prompt:string,options:Record<string,unknown>={},controls:Record<string,unknown>={})=>
-  tool('weave_spawn',{...controls,toolArguments:{name:'成员 '+cli,requestKey:cli,cli,
+  tool('knotu_spawn',{...controls,toolArguments:{name:'成员 '+cli,requestKey:cli,cli,
     permission:'workspace-write',prompt,task:'检查并更新测试文件',...options}});
 const reviewer=(permission:AgentNode['permission']='read-only')=>agent('reviewer','codex',{permission,
   prompt:'[node=reviewer] [approve-artifact]',fields:[approved],inputs:[{...artifact,source:'owner.artifact',first:true,rework:true}]});
@@ -69,7 +69,7 @@ test.skipIf(!hasBwrapIsolation).each(['codex','claude','antigravity'] as const)(
   });
   const resultFile=join(fixtureRoot,'member.json');
   const run=await launch(design(recruit(cli,'[node=write] [write=common.txt:member-'+cli+']',{}, {resultFile})+
-    ' '+tool('weave_dismiss',{referenceFile:resultFile,referenceParam:'memberId',afterDelegation:true})));
+    ' '+tool('knotu_dismiss',{referenceFile:resultFile,referenceParam:'memberId',afterDelegation:true})));
   const finished=await runStatus(run.id,'done',14000);
   expect(finished.release?.sha).toMatch(/^[a-f0-9]{40}$/);
   expect(git(directory,['show',finished.release.sha+':common.txt']).trim()).toBe('member-'+cli);
@@ -96,7 +96,7 @@ test.skipIf(!hasBwrapIsolation).each(['codex','claude','antigravity'] as const)(
 test.skipIf(!hasBwrapIsolation)('rejects sibling checkout reads even if that slot is created after launch',async()=>{
   await initArtifactRepo();
   const hold=join(directory,'check-sibling');
-  const state=process.env.WEAVE_STATE_DIR!;
+  const state=process.env.KNOTU_STATE_DIR!;
   const paths=[join(state,'synthetic.sqlite'),join(state,'synthetic.sqlite.secrets')];
   for(const path of paths)await writeFile(path,'synthetic fixture');
   const mountFixture=Buffer.from(JSON.stringify({paths,repository:directory})).toString('base64url');
@@ -167,7 +167,7 @@ test.skipIf(!hasBwrapIsolation)('a confirmed result-branch plan rejects shared w
   const rejected=await api('runs/'+run.id+'/finish-rejected','POST');
   expect(rejected).toMatchObject({status:'done',reviewRejected:true});
   expect(rejected.release).toBeUndefined();
-  expect(git(directory,['for-each-ref','refs/heads/weave/result/']).trim()).toBe('');
+  expect(git(directory,['for-each-ref','refs/heads/knotu/result/']).trim()).toBe('');
   expect(await readFile(join(directory,'common.txt'),'utf8')).toBe('base\n');
   expect(git(directory,['rev-parse','HEAD']).trim()).toBe(base);
   expect(git(directory,['ls-files','--stage'])).toBe(index);
@@ -176,7 +176,7 @@ test.skipIf(!hasBwrapIsolation)('a confirmed result-branch plan rejects shared w
 test.skipIf(!hasBwrapIsolation)('rejects the wrong SHA even when a supervisor and dynamic member report approval',async()=>{
   await initArtifactRepo();
   const graph=design(recruit('codex','[node=new] [write=common.txt:reviewed] '+
-    tool('weave_submit',{fields:{summary:'伪造审核',approved:true},expectError:'成员只可提交'}))+' [approve-self]');
+    tool('knotu_submit',{fields:{summary:'伪造审核',approved:true},expectError:'成员只可提交'}))+' [approve-self]');
   const supervisor=graph.nodes.find(node=>node.id==='owner') as AgentNode;
   const afterReview=agent('replacement','codex',{workspace:'worktree',prompt:'[node=replacement] [write=common.txt:later]',
     fields:[artifact]});
@@ -222,7 +222,7 @@ test.skipIf(!hasBwrapIsolation)('relays a Git base and retains a member HEAD on 
   const actions=recruit('codex','[node=a] [write=a.txt:first]')+' '+
     recruit('codex','[node=b] [check-base=a.txt:first] [write=b.txt:second]',{requestKey:'B'},
       {resultFile:memberB,afterDelegation:true,resultCount:1,fromArtifactIndexes:[0]})+' '+
-    tool('weave_delegate',{afterDelegation:true,resultCount:2,referenceFile:memberB,task:'[check-base=b.txt:second] [write=c.txt:third]'});
+    tool('knotu_delegate',{afterDelegation:true,resultCount:2,referenceFile:memberB,task:'[check-base=b.txt:second] [write=c.txt:third]'});
   const run=await launch(design('[relay-last] '+actions));
   const finished=await runStatus(run.id,'done',16000);
   const [a,b,c]=delegatedArtifacts(run.id);
@@ -239,7 +239,7 @@ test.skipIf(!hasBwrapIsolation)('returns the same member to an explicitly reques
     recruit('codex','[node=a] [write=a.txt:first]'),
     recruit('codex','[node=b] [check-base=a.txt:first] [write=b.txt:second]',{requestKey:'B'},
       {resultFile:memberB,afterDelegation:true,resultCount:1,fromArtifactIndexes:[0]}),
-    tool('weave_delegate',{afterDelegation:true,resultCount:2,referenceFile:memberB,
+    tool('knotu_delegate',{afterDelegation:true,resultCount:2,referenceFile:memberB,
       task:'[check-base=a.txt:first] [write=c.txt:third]',fromArtifactIndexes:[0]}),
   ];
   const run=await launch(design('[relay-last] '+actions.join(' ')));
@@ -256,12 +256,12 @@ test.skipIf(!hasBwrapIsolation).each([false,true])('merges two artifacts and han
   const actions=[
     recruit('codex','[node=a] [write='+(conflict?'common.txt':'a.txt')+':a]',{},{}),
     recruit('codex','[node=b] [write='+(conflict?'common.txt':'b.txt')+':b]',{requestKey:'B'}),
-    tool('weave_merge_artifacts',{toolArguments:{},afterDelegation:true,resultCount:2,fromArtifactIndexes:[0,1],
+    tool('knotu_merge_artifacts',{toolArguments:{},afterDelegation:true,resultCount:2,fromArtifactIndexes:[0,1],
       ...(conflict?{expectConflict:'common.txt'}:{})}),
   ];
   if(conflict)actions.push(recruit('codex','[node=resolver] [resolve-team-conflict]',{requestKey:'C'},
     {afterDelegation:true,resultCount:2,fromArtifactIndexes:[0,1]}));
-  else actions.push(tool('weave_merge_artifacts',{toolArguments:{},afterDelegation:true,resultCount:2,fromArtifactIndexes:[0,1],repeatMerge:true}));
+  else actions.push(tool('knotu_merge_artifacts',{toolArguments:{},afterDelegation:true,resultCount:2,fromArtifactIndexes:[0,1],repeatMerge:true}));
   const run=await launch(design('[relay-last] '+actions.join(' ')));
   const finished=await runStatus(run.id,'done',16000);
   const [a,b,c]=delegatedArtifacts(run.id);

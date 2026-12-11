@@ -1,7 +1,7 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, test, vi } from 'vitest';
-import { compilePlan } from '@weave/core';
+import { compilePlan } from '@knotu/core';
 import { startServer } from '../src/server.js';
 import { agent, api, app, connect, directory, fixtureRoot, initArtifactRepo, event, linear, replaceApp, runStatus } from './server-fixture.js';
 
@@ -253,7 +253,7 @@ test('discards a stale job and preserves manual draft edits, including across re
   const active = await api(url+'/turns','POST',{...revision(edited),requestKey:key2,text:'重启中的作业'},202);
   await vi.waitFor(() => expect(app.engine.planning.processes().map(row => row.id)).toContain(active.turn.id));
   await app.close({crash:true});
-  replaceApp(await startServer({workspace:directory,database:join(directory,'weave.sqlite'),port:0}));
+  replaceApp(await startServer({workspace:directory,database:join(directory,'knotu.sqlite'),port:0}));
   const restored: Session = await finished(url,key2,'interrupted');
   expect(restored.activeTurnId).toBeNull();
   expect(restored.draft).toEqual(edited.draft);

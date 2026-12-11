@@ -1,5 +1,5 @@
-const {fieldTypes:types}=WeaveCore;
-const bindings=e=>WeaveCore.bindings(graph,e);
+const {fieldTypes:types}=KnotuCore;
+const bindings=e=>KnotuCore.bindings(graph,e);
 function example(f,input){
  switch(f.type){case 'number':return input.score;case 'boolean':return true;case 'array':return ['演示条目'];case 'object':return {example:'示例'};default:return '演示 · '+(f.note||f.name)}
 }

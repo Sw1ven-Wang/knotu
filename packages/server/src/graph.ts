@@ -1,6 +1,6 @@
-import { CLI_CATALOG, isCli } from '@weave/core';
-import { fieldTypes, validFieldName, validateGraph } from '@weave/core';
-import type { Graph } from '@weave/core';
+import { CLI_CATALOG, isCli } from '@knotu/core';
+import { fieldTypes, validFieldName, validateGraph } from '@knotu/core';
+import type { Graph } from '@knotu/core';
 import { validModelId } from './model-id.js';
 import { HttpError } from './store.js';
 

@@ -1,5 +1,5 @@
 {
-  "name": "weave",
+  "name": "knotu",
   "private": true,
   "version": "0.0.0",
   "workspaces": [
@@ -14,7 +14,7 @@
     "pretest": "npm run lint && npm run format:check && npm run build",
     "build": "npm run build --workspaces --if-present",
     "typecheck": "npm run typecheck --workspaces --if-present",
-    "start": "node packages/server/bin/weave.mjs start",
+    "start": "node packages/server/bin/knotu.mjs start",
     "prestart": "npm run build",
     "smoke:cli": "npm run build && node packages/server/test/fixtures/provider-header-smoke.mjs",
     "lint": "eslint apps/web",

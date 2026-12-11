@@ -9,7 +9,7 @@ import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { expect, test, vi } from 'vitest';
-import { prepare } from '@weave/core';
+import { prepare } from '@knotu/core';
 import { startServer } from '../src/server.js';
 import { app, directory, api, browserAuth, event, end, agent, graph, linear, launch, runStatus, initArtifactRepo, replaceApp } from './server-fixture.js';
 
@@ -18,7 +18,7 @@ function checkMap(result:{checks:{id:string;status:string;summary:string;detail?
 }
 
 test('free environment probes report known versions, sanitized login, missing sandbox and Git executable',async()=>{
-  vi.stubEnv('PATH','/nonexistent-weave-test');
+  vi.stubEnv('PATH','/nonexistent-knotu-test');
   vi.stubEnv('FAKE_PROBE_VERSION','0.172.0');
   vi.stubEnv('FAKE_STATUS_SECRET','never-return-this-login-token');
   const initial=await api('environment');
@@ -44,7 +44,7 @@ test('free environment probes report known versions, sanitized login, missing sa
 
 test('reports missing CLI and skips dependent checks',async()=>{
   isolateCliLookup(directory);
-  vi.stubEnv('WEAVE_TEST_CLI_CODEX',undefined);
+  vi.stubEnv('KNOTU_TEST_CLI_CODEX',undefined);
   await api('settings/clis','PUT',{cli:'codex',enabled:true});
   const checks=checkMap(await api('environment'));
   expect(checks['codex.install'].status).toBe('fail');
@@ -86,9 +86,9 @@ test('provider list probes distinguish authentication from reachability and disc
 test('streams completed checks before an independent probe times out',async()=>{
   await app.close();
   vi.stubEnv('FAKE_PROBE_SLOW','1');
-  replaceApp(await startServer({workspace:directory,database:join(directory,'weave.sqlite'),port:0,environmentTimeout:800}));
+  replaceApp(await startServer({workspace:directory,database:join(directory,'knotu.sqlite'),port:0,environmentTimeout:800}));
   const res=await fetch(app.url+'api/environment?stream=1',{headers:{
-    ...await browserAuth(),'X-Weave-Request':'1',Origin:new URL(app.url).origin,
+    ...await browserAuth(),'X-Knotu-Request':'1',Origin:new URL(app.url).origin,
   }});
   const reader=res.body!.getReader(), decoder=new TextDecoder();
   let accumulated='';
@@ -112,7 +112,7 @@ test('preflight identifies node failures, blocks checked launch, and allows warn
   await api('workflows/'+flow.id+'/runs?preflight='+result.versionId,'POST',undefined,422);
   vi.unstubAllEnvs();
   const fake=fileURLToPath(new URL('./fixtures/fake-cli.mjs',import.meta.url));
-  vi.stubEnv('WEAVE_TEST_CLI_CODEX',fake);
+  vi.stubEnv('KNOTU_TEST_CLI_CODEX',fake);
   await api('environment?refresh=1');
   result=await api('workflows/'+flow.id+'/preflight','POST');
   expect(result.blocked).toBe(false);
@@ -165,7 +165,7 @@ test('preflight ties missing Git and incompatible provider to the configured nod
 test('free detection and checked starts proceed while another workflow owns the only CLI slot',async()=>{
   await initArtifactRepo();
   await app.close();
-  replaceApp(await startServer({workspace:directory,database:join(directory,'weave.sqlite'),port:0,maxCli:1,environmentTimeout:2200}));
+  replaceApp(await startServer({workspace:directory,database:join(directory,'knotu.sqlite'),port:0,maxCli:1,environmentTimeout:2200}));
   const busy=await api('workflows','POST',{graph:linear('Busy',agent('a','codex',{permission:'read-only',prompt:'[node=a] [delay=30000]'}))},201);
   const next=await api('workflows','POST',{graph:linear('Second',agent('b','codex',{workspace:'worktree'}))},201);
   const a=await api('workflows/'+busy.id+'/runs','POST',undefined,201);
@@ -186,7 +186,7 @@ test.skipIf(!hasLinuxProbeShim)('cannot turn an unconfirmed HEAD or queued login
   await initArtifactRepo();
   await writeFile(join(directory,'git'),'#!/bin/sh\nexec "'+process.execPath+'" -e "setTimeout(()=>{},2000)"\n',{mode:0o700});
   await app.close();
-  replaceApp(await startServer({workspace:directory,database:join(directory,'weave.sqlite'),port:0,environmentTimeout:250}));
+  replaceApp(await startServer({workspace:directory,database:join(directory,'knotu.sqlite'),port:0,environmentTimeout:250}));
   const flow=await api('workflows','POST',{graph:linear('Unconfirmed HEAD',agent('a','codex',{workspace:'worktree'}))},201);
   const result=await api('workflows/'+flow.id+'/preflight','POST');
   expect(result.blocked).toBe(false);
@@ -209,7 +209,7 @@ test.skipIf(!hasLinuxProbeShim)('force stops timed-out probes that ignore SIGTER
   await writeFile(executable,'#!/bin/sh\nexec "'+process.execPath+'" "'+fixture+'"\n',{mode:0o700});
   vi.stubEnv('PATH',[directory,path].join(delimiter));
   await app.close();
-  replaceApp(await startServer({workspace:directory,database:join(directory,'weave.sqlite'),port:0,environmentTimeout:900}));
+  replaceApp(await startServer({workspace:directory,database:join(directory,'knotu.sqlite'),port:0,environmentTimeout:900}));
   const starts=async()=>(await readFile(marker,'utf8').catch(()=>'')).trim().split('\n');
   const pids=async()=>(await starts()).filter(line=>/^\d+$/.test(line)).map(Number);
   try{
@@ -379,9 +379,9 @@ test('shows skipped repair outcomes as no repair needed in the notice and histor
     notice:(entry:unknown)=>string;badge:(status:string,done:string,fail:string)=>string;
   };
   const result=notice({outcome:{status:'skipped',title:'CLI',summary:'已找到 CLI，无需安装。'},
-    before:{summary:'找不到 CLI'},after:{summary:'Weave 实际使用：/tmp/codex'}});
+    before:{summary:'找不到 CLI'},after:{summary:'Knotu 实际使用：/tmp/codex'}});
   expect(result).toContain('无需修复');
-  expect(result).toContain('Weave 实际使用：/tmp/codex');
+  expect(result).toContain('Knotu 实际使用：/tmp/codex');
   expect(result).not.toContain('修复失败');
   expect(badge('skipped','完成','失败')).toContain('data-state="skip"');
 });
@@ -413,7 +413,7 @@ test('reports a non-repository even with working Git installed',async()=>{
 
 test('rejects a missing installed CLI when starting without checked preflight',async()=>{
   isolateCliLookup(directory);
-  vi.stubEnv('WEAVE_TEST_CLI_CODEX',undefined);
+  vi.stubEnv('KNOTU_TEST_CLI_CODEX',undefined);
   await api('settings/clis','PUT',{cli:'codex',enabled:true});
   const flow=await api('workflows','POST',{graph:linear('Uninstalled',agent('a','codex'))},201);
   const result=await api('workflows/'+flow.id+'/runs','POST',undefined,422);
@@ -432,7 +432,7 @@ test('distinguishes untested versions under the same major from a major version 
 
 test('the public CLI directory distinguishes disabled binaries from missing ones',async()=>{
   await api('settings/clis','PUT',{cli:'codex',enabled:false});
-  vi.stubEnv('WEAVE_TEST_CLI_CLAUDE',undefined);
+  vi.stubEnv('KNOTU_TEST_CLI_CLAUDE',undefined);
   const {cliDirectory}=await api('status');
   expect(cliDirectory.map((entry:{id:string})=>entry.id)).toEqual(['codex','claude','antigravity']);
   expect(cliDirectory[0]).toMatchObject({id:'codex',label:'Codex CLI',command:'codex',enabled:false,available:true,reason:'已停用'});

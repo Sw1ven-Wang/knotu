@@ -28,15 +28,15 @@ export async function collectHistory(store:Store,workspace:string,workflowId?:st
   for(const run of runs){
     if(!run.base_sha)continue;
     const id=String(run.id);
-    deletable.push(...await refs(workspace,'refs/weave/runs/'+id+'/'));
+    deletable.push(...await refs(workspace,'refs/knotu/runs/'+id+'/'));
     for(const artifact of store.db.prepare("SELECT id,sha FROM artifacts WHERE run_id=? AND kind='git-commit'").all(id)){
-      const name='refs/weave/artifacts/'+artifact.id;
+      const name='refs/knotu/artifacts/'+artifact.id;
       const current=(await refs(workspace,name)).find(ref=>ref.name===name);
       if(current?.sha===artifact.sha)deletable.push(current);
       else if(current)skipped.push(name);
     }
     const release=store.db.prepare('SELECT sha,branch FROM releases WHERE run_id=?').get(id);
-    if(includeResults&&release?.branch==='weave/result/'+shortRun(id)){
+    if(includeResults&&release?.branch==='knotu/result/'+shortRun(id)){
       const name='refs/heads/'+release.branch;
       const current=(await refs(workspace,name)).find(ref=>ref.name===name);
       if(current?.sha===release.sha&&!worktreeBranches.has(name))deletable.push(current);
@@ -47,7 +47,7 @@ export async function collectHistory(store:Store,workspace:string,workflowId?:st
     try{
       await git(workspace,['update-ref','-d',name,sha]);
       removed.push(name);
-      if(name.startsWith('refs/heads/weave/result/'))
+      if(name.startsWith('refs/heads/knotu/result/'))
         store.db.prepare('DELETE FROM releases WHERE branch=? AND sha=?').run(name.slice('refs/heads/'.length),sha);
     }catch{skipped.push(name);}
   }

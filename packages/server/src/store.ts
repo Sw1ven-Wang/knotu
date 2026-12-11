@@ -1,11 +1,11 @@
-import { worktreeDefaults } from '@weave/core';
+import { worktreeDefaults } from '@knotu/core';
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, mkdirSync, openSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
-import type { Graph, RunLog, RunState } from '@weave/core';
+import type { Graph, RunLog, RunState } from '@knotu/core';
 import { redactObservability } from './cli-environment.js';
 
 export type RunStatus = 'running' | 'paused' | 'done';
@@ -26,9 +26,9 @@ export class HttpError extends Error {
 }
 
 export function databasePath(workspace: string): string {
-  const dir=process.env.WEAVE_STATE_DIR?resolve(process.env.WEAVE_STATE_DIR):
-    process.platform==='win32'?join(process.env.LOCALAPPDATA??join(homedir(),'AppData','Local'),'Weave'):
-    join(homedir(),'.local','state','weave');
+  const dir=process.env.KNOTU_STATE_DIR?resolve(process.env.KNOTU_STATE_DIR):
+    process.platform==='win32'?join(process.env.LOCALAPPDATA??join(homedir(),'AppData','Local'),'Knotu'):
+    join(homedir(),'.local','state','knotu');
   const identity=process.platform==='win32'?workspace.toLowerCase():workspace;
   return join(dir,createHash('sha256').update(identity).digest('hex')+'.sqlite');
 }
@@ -44,7 +44,7 @@ export function lockWorkspace(database: string): () => void {
   if (database === ':memory:') return () => {};
   const lock = new DatabaseSync(database + '.owner');
   try { lock.exec('PRAGMA busy_timeout=0; BEGIN EXCLUSIVE;'); }
-  catch { lock.close(); throw Error('此工作区已有 Weave 服务正在运行。'); }
+  catch { lock.close(); throw Error('此工作区已有 Knotu 服务正在运行。'); }
   return () => lock.close();
 }
 
@@ -77,7 +77,7 @@ export class Store {
     try {
       this.db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
       const version = Number(this.db.prepare('PRAGMA user_version').get()?.user_version);
-      if (version > 40) throw Error('此工作区数据库需要更新版本的 Weave。');
+      if (version > 40) throw Error('此工作区数据库需要更新版本的 Knotu。');
       if (version === 0) this.db.exec('PRAGMA auto_vacuum=INCREMENTAL');
       if (version === 0) this.transaction(() => this.db.exec(
         'CREATE TABLE workflows (id TEXT PRIMARY KEY, name TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);' +
@@ -400,13 +400,13 @@ export class Store {
   }
   transaction<T>(fn: () => T): T {
     const nested=this.db.isTransaction;
-    this.db.exec(nested?'SAVEPOINT weave_transaction':'BEGIN IMMEDIATE');
+    this.db.exec(nested?'SAVEPOINT knotu_transaction':'BEGIN IMMEDIATE');
     try {
       const result=fn();
-      this.db.exec(nested?'RELEASE weave_transaction':'COMMIT');
+      this.db.exec(nested?'RELEASE knotu_transaction':'COMMIT');
       return result;
     }catch(error){
-      this.db.exec(nested?'ROLLBACK TO weave_transaction; RELEASE weave_transaction':'ROLLBACK');
+      this.db.exec(nested?'ROLLBACK TO knotu_transaction; RELEASE knotu_transaction':'ROLLBACK');
       throw error;
     }
   }
@@ -668,14 +668,14 @@ export class Store {
           (team_id IS NULL AND wait_reason IN ('ask','delegation') AND process_clean=1 AND cleanup_error IS NULL) OR
           (wait_reason IN ('human','submission') AND process_clean=1 AND cleanup_error IS NULL)
         ))`).run(now);
-      this.db.exec("UPDATE pool_items SET status='interrupted',attempts=max(0,attempts-1),interruptions=interruptions+1,error='Weave 已重启。' WHERE status='running'");
+      this.db.exec("UPDATE pool_items SET status='interrupted',attempts=max(0,attempts-1),interruptions=interruptions+1,error='Knotu 已重启。' WHERE status='running'");
       this.resumeCleanPoolItems();
       this.suspendStaticChannels();
       for(const {child_dispatch_id} of this.db.prepare("SELECT child_dispatch_id FROM delegations WHERE team_id IS NULL AND status='interrupted'").all())
         if(typeof child_dispatch_id==='string')this.resumeStaticDelegate(child_dispatch_id);
       this.db.exec(`UPDATE delegations SET status='interrupted',team_reserved=0 WHERE team_id IS NOT NULL AND status='running';
         UPDATE mailbox SET status='cancelled',team_reserved=0 WHERE status='queued' AND team_id IS NULL AND NOT (${quotaPaused});`);
-      for (const id of ids) this.writeRun(id, this.restoreChannelWait(id,this.restorePoolWait(id,this.restoreHumanWait(id,reset(this.state(this.run(id)))))), 'paused', this.dispatches(id).find(dispatch=>dispatch.cleanup_error)?.cleanup_error ?? 'Weave 已重启，请确认后重试。');
+      for (const id of ids) this.writeRun(id, this.restoreChannelWait(id,this.restorePoolWait(id,this.restoreHumanWait(id,reset(this.state(this.run(id)))))), 'paused', this.dispatches(id).find(dispatch=>dispatch.cleanup_error)?.cleanup_error ?? 'Knotu 已重启，请确认后重试。');
     });
   }
 }

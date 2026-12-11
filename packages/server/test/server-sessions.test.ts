@@ -3,8 +3,8 @@ import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { expect, test, vi } from 'vitest';
-import { prepare } from '@weave/core';
-import type { AgentNode } from '@weave/core';
+import { prepare } from '@knotu/core';
+import type { AgentNode } from '@knotu/core';
 import { hasPosixFileModes } from './platform-skips.js';
 import { app, directory, fixtureRoot, messages, api, browserAuth, connect, event, start, end, link, agent, graph, linear, launch, runStatus, useProcessRunner } from './server-fixture.js';
 
@@ -85,7 +85,7 @@ test.each([['codex','openai'],['claude','anthropic']] as const)('injects %s cred
   expect(profile).toMatchObject({hasSecret:true});
   expect(JSON.stringify(await api('providers'))).not.toContain(secret);
   const row=app.store.db.prepare('SELECT secret_ref FROM provider_profiles WHERE id=?').get(profile.id);
-  if(hasPosixFileModes)expect((await stat(join(directory,'weave.sqlite.secrets',String(row?.secret_ref)))).mode&0o777).toBe(0o600);
+  if(hasPosixFileModes)expect((await stat(join(directory,'knotu.sqlite.secrets',String(row?.secret_ref)))).mode&0o777).toBe(0o600);
   const fixture=linear('密钥',agent('a',cli,{prompt:'[node=a] [env] [leak]',providerProfile:profile.id}));
   const {id}=await api('workflows','POST',{graph:fixture},201);
   const run=await api('workflows/'+id+'/runs','POST',undefined,201);
@@ -294,7 +294,7 @@ test('rechecks a legacy project snapshot on takeover without losing the native s
 test.each([false,true])('redacts management, profile and tool credentials (process Runner %s)',async remote=>{
   if(remote)await useProcessRunner();
   await connect();
-  const management=(await browserAuth())['X-Weave-Session'];
+  const management=(await browserAuth())['X-Knotu-Session'];
   const selected='selected-profile-fixture-do-not-expose',other='other-profile-fixture-do-not-expose';
   const config={kind:'openai',baseUrl:'http://127.0.0.1:1',model:'fixture'};
   await api('providers','POST',{...config,name:'Other profile',secret:other},201);

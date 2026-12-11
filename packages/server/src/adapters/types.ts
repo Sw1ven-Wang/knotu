@@ -1,9 +1,9 @@
-import type { Cli, Permission, WeaveEvent } from '@weave/core';
+import type { Cli, Permission, KnotuEvent } from '@knotu/core';
 import type { ProviderConfig } from '../providers.js';
 import type { TurnOptions } from '../runner.js';
 
 export type Launch = { args: string[]; env: NodeJS.ProcessEnv };
-export type NormalizedEvent = { events: WeaveEvent[]; answer?: unknown; failure?: string };
+export type NormalizedEvent = { events: KnotuEvent[]; answer?: unknown; failure?: string };
 export type Sandbox = { available: boolean; missing: string[]; installCommand?: string; reason: string | null };
 export type CommandResult = {stdout:string;stderr:string;code:number|string};
 export type LoginStatus = {status:'ok'|'fail'|'warn'|'skip'; summary:string; fix?:{text:string;command?:string}; detail?:string};

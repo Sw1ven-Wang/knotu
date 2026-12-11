@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { DiscussionNode } from '@weave/core';
+import type { DiscussionNode } from '@knotu/core';
 import { applyDiscussion, discussionStep, initialDiscussion } from './discussions.js';
 import type { DiscussionState } from './discussions.js';
 import type { DispatchRow, Store } from './store.js';
@@ -10,8 +10,8 @@ type Progress=DiscussionState & {withdrawn?:string[]};
 type Finish='done'|'abstained'|'withdrawn'|'budget'|'deadline'|'cancelled';
 type Row={id:string;team_id:string;args_json:string;progress_json:string;status:'queued'|'running'|Finish};
 export const conveneTool={
-  name:'weave_convene',
-  description:'召集本团队 2–6 名成员进行 1–4 轮讨论。返回会议 ID 后结束本回合，Weave 会在讨论结束后续接你。',
+  name:'knotu_convene',
+  description:'召集本团队 2–6 名成员进行 1–4 轮讨论。返回会议 ID 后结束本回合，Knotu 会在讨论结束后续接你。',
   inputSchema:{type:'object' as const, properties:{members:{type:'array',items:{type:'string'},minItems:2,maxItems:6},
     topic:{type:'string',maxLength:4000},maxRounds:{type:'integer',minimum:1,maximum:4}},required:['members','topic','maxRounds']},
 };

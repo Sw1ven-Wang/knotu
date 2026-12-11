@@ -12,7 +12,7 @@ import { agent, api, app, directory, fixtureHome, fixtureRoot, initArtifactRepo,
 test.skipIf(!hasBwrapIsolation).each(['codex','claude','antigravity'] as const)(
   'binds only the permitted HOME state for writable %s worktrees and preserves it on resume',async cli=>{
     await initArtifactRepo();
-    const outside=await mkdtemp(join(tmpdir(),'weave-external-home-'));
+    const outside=await mkdtemp(join(tmpdir(),'knotu-external-home-'));
     try{
       const stateDirectory=adapters[cli].writableHome[0];
       const auth=join(fixtureHome,stateDirectory.split('/')[0],'fixture-credential');
@@ -24,7 +24,7 @@ test.skipIf(!hasBwrapIsolation).each(['codex','claude','antigravity'] as const)(
       await writeFile(external,'external content');
       const plan=join(fixtureRoot,'home-probe.json');
       await writeFile(plan,JSON.stringify({stateDirectory,paths:{
-        auth,ordinary,external,newHome:join(fixtureHome,'unexpected'),database:join(directory,'weave.sqlite'),
+        auth,ordinary,external,newHome:join(fixtureHome,'unexpected'),database:join(directory,'knotu.sqlite'),
         gitMetadata:join(directory,'.git','HEAD')
       }}));
       const node=agent('writer',cli,{workspace:'worktree',sessionPolicy:'persistent',
@@ -39,7 +39,7 @@ test.skipIf(!hasBwrapIsolation).each(['codex','claude','antigravity'] as const)(
       const firstDispatch=app.store.dispatches(first.id).find(item=>item.node_key===node.id)!;
       const session=app.engine.sessions.get(firstDispatch.session_id!);
       expect(session.cli_session_id).toBeTruthy();
-      expect(await readFile(join(session.cwd!,'weave-fixture-output'),'utf8')).toBe('workspace writable');
+      expect(await readFile(join(session.cwd!,'knotu-fixture-output'),'utf8')).toBe('workspace writable');
       expect(await readFile(auth,'utf8')).toBe('inert credential');
       expect(await readFile(ordinary,'utf8')).toBe('ordinary home content');
       expect(await readFile(external,'utf8')).toBe('external content');
@@ -48,14 +48,14 @@ test.skipIf(!hasBwrapIsolation).each(['codex','claude','antigravity'] as const)(
       const done=await runStatus(second.id,'done');
       expect(JSON.parse(done.outputs[0]).retained).toBe(true);
       expect(app.engine.sessions.get(session.id).cli_session_id).toBe(session.cli_session_id);
-      expect(await readFile(join(fixtureHome,stateDirectory,'weave-fixture-marker'),'utf8')).toBe('retained');
+      expect(await readFile(join(fixtureHome,stateDirectory,'knotu-fixture-marker'),'utf8')).toBe('retained');
     }finally{await rm(outside,{recursive:true,force:true});}
   },22000);
 
 test.skipIf(!hasBwrapIsolation)('rebinds a shared project under HOME while protecting acknowledged configuration links',async()=>{
   const workspace=join(fixtureHome,'project');
   await mkdir(workspace);
-  const externalRoot=await mkdtemp(join(tmpdir(),'weave-linked-state-'));
+  const externalRoot=await mkdtemp(join(tmpdir(),'knotu-linked-state-'));
   try{
     const homeTarget=join(fixtureHome,'home-instructions.md'),outsideTarget=join(externalRoot,'outside-instructions.md');
     await writeFile(homeTarget,'inside HOME');
@@ -63,7 +63,7 @@ test.skipIf(!hasBwrapIsolation)('rebinds a shared project under HOME while prote
     await symlink(homeTarget,join(workspace,'AGENTS.md'));
     await symlink(outsideTarget,join(workspace,'CLAUDE.md'));
     await app.close();
-    replaceApp(await startServer({workspace,database:join(directory,'weave.sqlite'),port:0}));
+    replaceApp(await startServer({workspace,database:join(directory,'knotu.sqlite'),port:0}));
     const fixture=join(fixtureRoot,'shared-home-probe.json');
     await writeFile(fixture,JSON.stringify({stateDirectory:adapters.codex.writableHome[0],paths:{homeTarget,outsideTarget}}));
     const flow=linear('HOME 下项目',agent('writer','codex',{workspace:'shared',prompt:'[home-boundary='+fixture+']'}));
@@ -73,7 +73,7 @@ test.skipIf(!hasBwrapIsolation)('rebinds a shared project under HOME while prote
     const run=await api(endpoint+'/runs','POST',{projectConfigMode:'trust',projectConfigRevision:review.revision},201);
     const done=await runStatus(run.id,'done');
     expect(JSON.parse(done.outputs[0])).toMatchObject({homeTarget:'EROFS',outsideTarget:'EROFS'});
-    expect(await readFile(join(workspace,'weave-fixture-output'),'utf8')).toBe('workspace writable');
+    expect(await readFile(join(workspace,'knotu-fixture-output'),'utf8')).toBe('workspace writable');
     expect(await readFile(homeTarget,'utf8')).toBe('inside HOME');
     expect(await readFile(outsideTarget,'utf8')).toBe('outside HOME');
   }finally{await rm(externalRoot,{recursive:true,force:true});}
@@ -122,7 +122,7 @@ test.skipIf(!hasBwrapIsolation)('rejects an acknowledged external target inside 
 
 test.skipIf(!hasBwrapIsolation)('rejects HOME itself as a writable shared project',async()=>{
   await app.close();
-  replaceApp(await startServer({workspace:fixtureHome,database:join(directory,'weave.sqlite'),port:0}));
+  replaceApp(await startServer({workspace:fixtureHome,database:join(directory,'knotu.sqlite'),port:0}));
   const run=await launch(linear('HOME 本身',agent('writer','codex',{workspace:'shared'})));
   expect((await runStatus(run.id,'paused')).reason).toMatch(/HOME.*可写项目|配置目录与受保护路径相交/);
   expect(app.store.dispatches(run.id).find(turn=>turn.node_key==='writer')?.process_json).toBeNull();
@@ -145,7 +145,7 @@ test.skipIf(!hasBwrapIsolation)('rejects a shared project inside a different CLI
   const workspace=join(fixtureHome,'.claude','pretend-project');
   await mkdir(workspace,{recursive:true,mode:0o700});
   await app.close();
-  replaceApp(await startServer({workspace,database:join(directory,'weave.sqlite'),port:0}));
+  replaceApp(await startServer({workspace,database:join(directory,'knotu.sqlite'),port:0}));
   const run=await launch(linear('受保护的配置目录',agent('writer','codex',{workspace:'shared'})));
   expect((await runStatus(run.id,'paused')).reason).toContain('CLI 配置目录作为可写项目');
   expect(app.store.dispatches(run.id).find(turn=>turn.node_key==='writer')?.process_json).toBeNull();
@@ -159,12 +159,12 @@ test.skipIf(!hasBwrapIsolation)('retains private Codex state in the read-only re
   })));
   await runStatus(run.id,'done');
   const sqlite=join(app.engine.worktrees.root,'codex-readonly');
-  expect(await readFile(join(sqlite,'weave-fixture-fallback'),'utf8')).toBe('private');
+  expect(await readFile(join(sqlite,'knotu-fixture-fallback'),'utf8')).toBe('private');
 },14000);
 
 test.skipIf(!hasBwrapIsolation)('keeps the Git pointer and administrative directories read-only in a shared linked worktree',async()=>{
   await initArtifactRepo();
-  const root=await mkdtemp(join(tmpdir(),'weave-linked-home-boundary-'));
+  const root=await mkdtemp(join(tmpdir(),'knotu-linked-home-boundary-'));
   try{
     const workspace=join(root,'linked-workspace');
     git(directory,['worktree','add','-q','--detach',workspace,'HEAD']);
@@ -174,7 +174,7 @@ test.skipIf(!hasBwrapIsolation)('keeps the Git pointer and administrative direct
     const path=join(fixtureRoot,'linked-worktree-home.json');
     await writeFile(path,JSON.stringify({stateDirectory:adapters.codex.writableHome[0],paths:{pointer,metadata}}));
     await app.close();
-    replaceApp(await startServer({workspace,database:join(directory,'weave.sqlite'),port:0}));
+    replaceApp(await startServer({workspace,database:join(directory,'knotu.sqlite'),port:0}));
     const run=await launch(linear('保护共享 Git 工作树',agent('writer','codex',{workspace:'shared',prompt:'[home-boundary='+path+']'})));
     expect(JSON.parse((await runStatus(run.id,'done')).outputs[0])).toMatchObject({pointer:'EROFS',metadata:'EROFS'});
     expect(await readFile(pointer,'utf8')).toBe(pointerValue);

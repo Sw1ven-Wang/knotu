@@ -1,7 +1,7 @@
 import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, test, vi } from 'vitest';
-import type { AgentNode } from '@weave/core';
+import type { AgentNode } from '@knotu/core';
 import { startServer } from '../src/server.js';
 import { agent, api, app, directory, end, fixtureRoot, graph, initArtifactRepo, launch, linear, link, replaceApp, runStatus, start } from './server-fixture.js';
 
@@ -27,7 +27,7 @@ async function waiting(id:string,dispatchId:string){
 }
 async function reopen(crash=false){
   await app.close({crash});
-  replaceApp(await startServer({workspace:directory,database:join(directory,'weave.sqlite'),port:0,maxCli:1,quotaDelayMs:1000}));
+  replaceApp(await startServer({workspace:directory,database:join(directory,'knotu.sqlite'),port:0,maxCli:1,quotaDelayMs:1000}));
 }
 
 test.each([['codex','mcp'],['claude','mcp'],['antigravity','fallback'],['antigravity','json'],['codex','json']] as const)(
@@ -122,7 +122,7 @@ test('permits sequential questions and caps them at three per token even after n
 test('neither a disabled workflow node nor a delegated copy can use the question tool',async()=>{
   const disabled=await launch(linear('关闭提问',asker('codex','[ask-user=denied]',false)));
   expect((await runStatus(disabled.id,'done')).interactions).toEqual([]);
-  const delegateMarker='[tool='+Buffer.from(JSON.stringify({name:'weave_delegate',to:'asker',task:'查询'})).toString('base64url')+']';
+  const delegateMarker='[tool='+Buffer.from(JSON.stringify({name:'knotu_delegate',to:'asker',task:'查询'})).toString('base64url')+']';
   const delegator=agent('caller','codex',{permission:'read-only',prompt:'[node=caller] '+delegateMarker});
   const target=asker('codex','[ask-user=denied]');
   const run=await launch({...linear('委托禁用提问',delegator),nodes:[start,delegator,target,end],
@@ -227,7 +227,7 @@ test('quota continuation cannot answer a waiting question on a parallel branch',
 },14000);
 
 test('scrubs known credentials from persisted answers, run views and the resumed prompt',async()=>{
-  const secret='weave-inert-human-secret';
+  const secret='knotu-inert-human-secret';
   app.store.observationSecrets=()=>[secret];
   const run=await launch(linear('回答脱敏',asker()));
   const item=await question(run.id);

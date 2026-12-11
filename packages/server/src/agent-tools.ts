@@ -1,14 +1,14 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { agentOutput } from '@weave/core';
-import type { AgentNode, AgentRequest, Data } from '@weave/core';
+import { agentOutput } from '@knotu/core';
+import type { AgentNode, AgentRequest, Data } from '@knotu/core';
 import { HttpError, Store } from './store.js';
 import type { DispatchRow } from './store.js';
 
 export type Tool = { name: string; description: string; inputSchema: { type: 'object'; properties: Record<string, unknown>; required: string[] } };
 export const submitTool: Tool = {
-  name: 'weave_submit', description: '提交本回合的交付字段。收到成功回复后结束回合。',
+  name: 'knotu_submit', description: '提交本回合的交付字段。收到成功回复后结束回合。',
   inputSchema: {type:'object',properties:{fields:{type:'object'},context_summary:{type:'string'},
     done:{type:'boolean'},cursor:{type:'string'}},required:['fields']},
 };
@@ -96,8 +96,8 @@ export const encodeToolArguments=(value:unknown)=>Buffer.from(JSON.stringify(val
 
 export function fallbackCommand(path:string, names:string[]) {
   if(process.platform==='win32'||/[\r\n\0]/.test(path+process.execPath)||!names.length||
-    names.some(name=>!/^weave_[a-z_]+$/.test(name)))return;
-  const executable=join(dirname(path),'weave-tool.mjs');
+    names.some(name=>!/^knotu_[a-z_]+$/.test(name)))return;
+  const executable=join(dirname(path),'knotu-tool.mjs');
   // This narrowly approved command runs outside agy's sandbox. It has no dependency on workspace code.
   const payload=executable+'-payload.mjs';
   writeFileSync(executable,`#!/bin/sh\nexec /usr/bin/env -i ${shellQuote(process.execPath)} ${shellQuote(payload)} "$@"\n`,{flag:'wx',mode:0o700});

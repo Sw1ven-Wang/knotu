@@ -1,4 +1,4 @@
-import type { Json, WeaveEvent } from '@weave/core';
+import type { Json, KnotuEvent } from '@knotu/core';
 import { randomUUID } from 'node:crypto';
 import { accessSync, constants, existsSync, statSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
@@ -133,8 +133,8 @@ export const claude: CliAdapterSpec = {
     if(options.mcp){
       if(!options.turnDirectory)throw Error('未配置回合私有目录。');
       const config=join(options.turnDirectory,'mcp.json');
-      await writeFile(config,JSON.stringify({mcpServers:{weave:options.mcp}}),{mode:0o600,flag:'wx'});
-      mcpArgs.push('--mcp-config',config,'--allowedTools','mcp__weave__*');
+      await writeFile(config,JSON.stringify({mcpServers:{knotu:options.mcp}}),{mode:0o600,flag:'wx'});
+      mcpArgs.push('--mcp-config',config,'--allowedTools','mcp__knotu__*');
     }
     return {launch,mcpArgs};
   },
@@ -172,7 +172,7 @@ export const claude: CliAdapterSpec = {
       return { events: [{ kind: 'session', cliSessionId: text(event.session_id) }] };
     }
     if (event.type === 'assistant' || event.type === 'user') {
-      const events: WeaveEvent[] = [];
+      const events: KnotuEvent[] = [];
       let answer: string | undefined;
       for (const block of blocks(packet(event.message).content)) {
         if (block.type === 'text' && event.type === 'assistant') {

@@ -1,18 +1,18 @@
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, test, vi } from 'vitest';
-import { createRun } from '@weave/core';
-import type { AgentNode } from '@weave/core';
+import { createRun } from '@knotu/core';
+import type { AgentNode } from '@knotu/core';
 import { startServer } from '../src/server.js';
 import { agent, api, app, channel, directory, fixtureRoot, initArtifactRepo, launch, linear, replaceApp, runStatus, tool } from './server-fixture.js';
 
-const ask=(to:string,extra:Record<string,unknown>={})=>tool('weave_ask',{to,question:'检查范围？',context:{scope:'tests'},...extra});
+const ask=(to:string,extra:Record<string,unknown>={})=>tool('knotu_ask',{to,question:'检查范围？',context:{scope:'tests'},...extra});
 const asker=(prompt:string)=>agent('asker','codex',{permission:'read-only',prompt:'[node=asker] [consult-result] '+prompt});
 const consultant=(cli:AgentNode['cli'],prompt='')=>agent('target',cli,{permission:'workspace-write',sessionPolicy:'persistent',
   workspace:'worktree',prompt:'[node=target] '+prompt});
 const singleSlot=async()=>{
   await app.close();
-  replaceApp(await startServer({workspace:directory,database:join(directory,'weave.sqlite'),port:0,maxCli:1}));
+  replaceApp(await startServer({workspace:directory,database:join(directory,'knotu.sqlite'),port:0,maxCli:1}));
 };
 
 test.each([
@@ -51,7 +51,7 @@ test('consultation reads the parent worktree and an explicitly supplied file art
     fields:[{name:'artifact',type:'artifact',artifactKind:'file'}],prompt:'[write=note.txt:report] [file-artifact]'});
   const caller=agent('caller','codex',{permission:'workspace-write',workspace:'worktree',
     inputs:[{name:'report',type:'artifact',source:'source.artifact',first:true,rework:true}],
-    prompt:'[write=candidate.txt:candidate] '+tool('weave_ask',{to:'target',question:'检查候选',artifactInputs:['report']})});
+    prompt:'[write=candidate.txt:candidate] '+tool('knotu_ask',{to:'target',question:'检查候选',artifactInputs:['report']})});
   const target=consultant('codex','[consult-verify-checkout]');
   const flow=linear('检查候选',source,caller);
   flow.nodes.push(target);flow.channels=[channel('caller','target',['ask'])];
@@ -89,13 +89,13 @@ test('consultation strips test-review settings and does not read or consume a qu
 
 test('ask-only permission cannot delegate and mixed modes charge one shared channel limit',async()=>{
   const design=linear('咨询权限',asker(ask('target')+ask('elsewhere',{expectError:'未声明'})+
-    tool('weave_delegate',{to:'target',task:'执行',expectError:'不允许'})));
+    tool('knotu_delegate',{to:'target',task:'执行',expectError:'不允许'})));
   design.nodes.push(consultant('codex'));
   design.channels=[channel('asker','target',['ask'],1)];
   const first=await launch(design);
   expect((await runStatus(first.id,'done')).consultations).toHaveLength(1);
   const mixed=linear('咨询与委托共用额度',asker(ask('target')+
-    tool('weave_delegate',{to:'target',task:'执行',expectError:'上限',afterConsultation:false})));
+    tool('knotu_delegate',{to:'target',task:'执行',expectError:'上限',afterConsultation:false})));
   mixed.nodes.push(agent('target','codex',{permission:'read-only'}));
   mixed.channels=[channel('asker','target',['ask','delegate'],1)];
   const second=await launch(mixed);
@@ -104,7 +104,7 @@ test('ask-only permission cannot delegate and mixed modes charge one shared chan
 },16000);
 
 test('detects a mixed delegation/consultation cycle and the combined depth limit',async()=>{
-  const call=(to:string)=>tool('weave_delegate',{to,task:'执行'});
+  const call=(to:string)=>tool('knotu_delegate',{to,task:'执行'});
   const design=linear('混合依赖',agent('a','codex',{permission:'read-only',prompt:'[node=a] '+call('b')}));
   design.nodes.push(
     agent('b','codex',{permission:'read-only',prompt:'[node=b] '+ask('a',{expectError:'委托环'})+call('c')}),
@@ -138,9 +138,9 @@ test('a supervisor can ask its own member and spends a team attempt for the inde
   await singleSlot();
   const memberFile=join(fixtureRoot,'recruited.json');
   const owner=agent('owner','codex',{permission:'read-only',team:{allowedClis:['codex'],maxAgents:2,maxConcurrent:1,
-    budget:{maxDispatches:12,maxWallTimeSeconds:90}},prompt:'[node=owner] '+tool('weave_spawn',{
+    budget:{maxDispatches:12,maxWallTimeSeconds:90}},prompt:'[node=owner] '+tool('knotu_spawn',{
       toolArguments:{requestKey:'member',name:'成员',cli:'codex',prompt:'分析边界',task:'首个任务'},resultFile:memberFile,
-    })+tool('weave_ask',{question:'接下来建议检查什么？',referenceFile:memberFile,referenceParam:'to',
+    })+tool('knotu_ask',{question:'接下来建议检查什么？',referenceFile:memberFile,referenceParam:'to',
       afterDelegation:true,afterConsultation:false})});
   const run=await launch(linear('团队咨询',owner));
   const done=await runStatus(run.id,'done',18000);

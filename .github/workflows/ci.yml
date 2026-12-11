@@ -33,7 +33,7 @@ jobs:
       - run: npm run build
       - name: Report native isolation capabilities
         env:
-          WEAVE_CI_REQUIRE_BWRAP: ${{ runner.os == 'Linux' && '1' || '0' }}
+          KNOTU_CI_REQUIRE_BWRAP: ${{ runner.os == 'Linux' && '1' || '0' }}
         run: node packages/server/test/report-isolation.mjs
       - run: npm run typecheck
       - name: Check Web lint and formatting, then run tests

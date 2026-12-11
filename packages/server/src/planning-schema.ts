@@ -1,5 +1,5 @@
-import { CLI_IDS } from '@weave/core';
-import type { Data, Json } from '@weave/core';
+import { CLI_IDS } from '@knotu/core';
+import type { Data, Json } from '@knotu/core';
 import type { OutputStage } from './planning-protocol.js';
 
 type Schema = Record<string, unknown>;

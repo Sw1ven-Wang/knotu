@@ -6,8 +6,8 @@
   drawer.id='historyDrawer';drawer.setAttribute('aria-labelledby','historyTitle');
   const narrow=matchMedia('(max-width: 800px)');
   const reducedMotion=matchMedia('(prefers-reduced-motion: reduce)');
-  const preference='weave.history.expanded.v1';
-  const pinPreference='weave.sidebar.pinned.v1';
+  const preference='knotu.history.expanded.v1';
+  const pinPreference='knotu.sidebar.pinned.v1';
   const defaultExpanded=()=>matchMedia('(min-width: 1101px)').matches;
   let expanded=(localStorage.getItem(preference)??String(defaultExpanded()))==='true';
   let pinned=localStorage.getItem(pinPreference)!=='false';
@@ -210,7 +210,7 @@
   document.addEventListener('keydown',e=>{
     if(e.key==='Escape'&&!dlg.open&&slot.classList.contains('floating')){e.preventDefault();setDesktop(false,false,opener)}
   });
-  window.addEventListener('weave:history-change',e=>{
+  window.addEventListener('knotu:history-change',e=>{
     if(e.detail.indexChanged)render();else refreshRow(e.detail.id);
   });
   window.addEventListener('storage',e=>{
@@ -219,7 +219,7 @@
       pinned=localStorage.getItem(pinPreference)!=='false';
       canvasWidth=view.clientWidth;cancelDockAnimation();syncLayout();alignCanvas();return;
     }
-    for(const prefix of ['weave.planner.v1.']){
+    for(const prefix of ['knotu.planner.v1.']){
       if(e.key.startsWith(prefix)){refreshRow(e.key.slice(prefix.length));return}
     }
   });

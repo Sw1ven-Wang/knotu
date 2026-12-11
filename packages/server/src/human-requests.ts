@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { commit, prepare } from '@weave/core';
-import type { AgentNode, ApprovalNode, Graph, RunState, Token, Transition } from '@weave/core';
+import { commit, prepare } from '@knotu/core';
+import type { AgentNode, ApprovalNode, Graph, RunState, Token, Transition } from '@knotu/core';
 import type { Artifact, Artifacts } from './artifacts.js';
 import { redactObservability } from './cli-environment.js';
 import { HttpError } from './store.js';
@@ -17,7 +17,7 @@ export function canAskUser(node:AgentNode,dispatch:DispatchRow) {
 }
 
 export const askUserTool={
-  name:'weave_ask_user',
+  name:'knotu_ask_user',
   description:'向用户提一个必要的问题。成功后结束本回合，答案会随同一会话续接。',
   inputSchema:{type:'object' as const,properties:{
     question:{type:'string',minLength:1,maxLength:2000},

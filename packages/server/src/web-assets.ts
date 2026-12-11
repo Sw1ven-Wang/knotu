@@ -27,6 +27,6 @@ export async function loadWebAssets(webRoot: string): Promise<ReadonlyMap<string
     if (!assets.has('/index.html')) throw Error('文件清单缺少入口页。');
     return assets;
   } catch (error) {
-    throw Error('无法加载 Weave 静态文件。请在可信安装目录运行 npm run build 后重试。', {cause:error});
+    throw Error('无法加载 Knotu 静态文件。请在可信安装目录运行 npm run build 后重试。', {cause:error});
   }
 }

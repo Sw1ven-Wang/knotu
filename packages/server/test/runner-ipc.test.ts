@@ -15,11 +15,11 @@ import { agent, api, app, channel, directory, end, fixtureRoot, initArtifactRepo
 
 test('forwards only explicitly allowed Runner environment and fails closed without test CLI configuration',()=>{
   const filtered=runnerEnvironment({HOME:'/fixture',PATH:'/fixture/bin',OPENAI_API_KEY:'ambient',NODE_OPTIONS:'--inspect',
-    HTTP_PROXY:'secret',WEAVE_TEST_UNKNOWN:'bad',ORCA_SECRET:'secret',VITEST:'1',NODE_ENV:'test',WEAVE_TEST_CLI_CODEX:'/fixture/codex'});
-  expect(filtered).toEqual({HOME:'/fixture',PATH:'/fixture/bin',NODE_ENV:'test',WEAVE_TEST_CLI_CODEX:'/fixture/codex'});
+    HTTP_PROXY:'secret',KNOTU_TEST_UNKNOWN:'bad',ORCA_SECRET:'secret',VITEST:'1',NODE_ENV:'test',KNOTU_TEST_CLI_CODEX:'/fixture/codex'});
+  expect(filtered).toEqual({HOME:'/fixture',PATH:'/fixture/bin',NODE_ENV:'test',KNOTU_TEST_CLI_CODEX:'/fixture/codex'});
   expect(()=>runnerEnvironment({NODE_ENV:'test'})).toThrow('显式提供假 CLI');
-  expect(()=>runnerEnvironment({VITEST:'1',WEAVE_TEST_CLI_CODEX:'/fixture/codex'})).toThrow('显式提供假 CLI');
-  expect(()=>runnerEnvironment({WEAVE_TEST_UNKNOWN:'fake'})).not.toThrow();
+  expect(()=>runnerEnvironment({VITEST:'1',KNOTU_TEST_CLI_CODEX:'/fixture/codex'})).toThrow('显式提供假 CLI');
+  expect(()=>runnerEnvironment({KNOTU_TEST_UNKNOWN:'fake'})).not.toThrow();
 });
 
 test.each([false,true])('starts a read-only workflow and records its native session (process Runner %s)',async remote=>{
@@ -58,7 +58,7 @@ test.each([false,true])('preserves writable isolated output and one-at-a-time co
 
 test.each([false,true])('completes delegation and returns to the same supervisor session (process Runner %s)',async remote=>{
   if(remote)await useProcessRunner();
-  const leader=agent('lead','codex',{permission:'read-only',sessionPolicy:'run',prompt:tool('weave_delegate',{to:'child',task:'检查'})});
+  const leader=agent('lead','codex',{permission:'read-only',sessionPolicy:'run',prompt:tool('knotu_delegate',{to:'child',task:'检查'})});
   const delegate=agent('child','claude',{permission:'read-only'});
   const run=await launch({...linear('委托',leader),nodes:[start,leader,delegate,end],channels:[channel('lead','child')]});
   await runStatus(run.id,'done');
@@ -214,12 +214,12 @@ test.skipIf(!linux)('parent SIGKILL closes private stdio, cleans the CLI subtree
     const origin=new URL(ready.url).origin;
     const nonce=new URL(ready.bootstrapUrl).hash.slice(11);
     const auth=await fetch(ready.url+'bootstrap',{method:'POST',headers:{Origin:origin,
-      'Content-Type':'application/json','X-Weave-Request':'1'},body:JSON.stringify({nonce})});
+      'Content-Type':'application/json','X-Knotu-Request':'1'},body:JSON.stringify({nonce})});
     expect(auth.status).toBe(200);
     const cookie=auth.headers.get('set-cookie')!.split(';')[0],{sessionKey}=await auth.json();
     async function post(endpoint:string,input?:unknown){
       const reply=await fetch(ready.url+'api/'+endpoint,{method:'POST',headers:{Origin:origin,
-        Cookie:cookie,'X-Weave-Session':sessionKey,'Content-Type':'application/json','X-Weave-Request':'1'},
+        Cookie:cookie,'X-Knotu-Session':sessionKey,'Content-Type':'application/json','X-Knotu-Request':'1'},
         ...(input===undefined?{}:{body:JSON.stringify(input)})});
       const value=await reply.json();
       expect(reply.status,JSON.stringify(value)).toBe(201);
@@ -239,7 +239,7 @@ test.skipIf(!linux)('parent SIGKILL closes private stdio, cleans the CLI subtree
         identity=JSON.parse(String(row!.process_json));
         for(const pid of (await readdir('/proc')).filter(name=>/^\d+$/.test(name))){
           const argv=await readFile('/proc/'+pid+'/cmdline','utf8').catch(()=> '');
-          if(argv.split('\0').includes('weave-inert-'+tag)){descendant=Number(pid);break;}
+          if(argv.split('\0').includes('knotu-inert-'+tag)){descendant=Number(pid);break;}
         }
         expect(descendant).toBeTruthy();
       },{timeout:8000});

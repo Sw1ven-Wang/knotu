@@ -7,7 +7,7 @@ import { decodeRunnerFrame, encodeRunnerFrame, RunnerSequence, wire } from '../s
 import type { RunnerEvent, TurnEnvelope } from '../src/runner-protocol.js';
 import { runProtocolTurn, turnAddress, TurnResources } from '../src/runner-channel.js';
 import { makeAdapter } from '../src/runner.js';
-import type { Cli } from '@weave/core';
+import type { Cli } from '@knotu/core';
 import type { RunnerTurn } from '../src/execution-runner.js';
 import { Store } from '../src/store.js';
 import { ToolCallJournal } from '../src/engine/tool-call-journal.js';
@@ -64,7 +64,7 @@ test('workspace and credential references are scoped, expiring, and revocable',(
 });
 
 test('renders only authorized same-run attachments with validated content',async()=>{
-  const cwd=await mkdtemp(join(tmpdir(),'weave-wire-artifact-'));
+  const cwd=await mkdtemp(join(tmpdir(),'knotu-wire-artifact-'));
   const controller=new AbortController();
   try{
     const content=Buffer.from('inert artifact');
@@ -85,7 +85,7 @@ test('renders only authorized same-run attachments with validated content',async
 });
 
 test.skipIf(process.platform!=='linux'&&process.platform!=='win32')('holds the fake CLI process gate until startAck and independently acknowledges cleanup',async()=>{
-  const cwd=await mkdtemp(join(tmpdir(),'weave-runner-gate-'));
+  const cwd=await mkdtemp(join(tmpdir(),'knotu-runner-gate-'));
   const controller=new AbortController();
   const release=Promise.withResolvers<void>(),entered=Promise.withResolvers<void>();
   try{
@@ -95,7 +95,7 @@ test.skipIf(process.platform!=='linux'&&process.platform!=='win32')('holds the f
       for await (const _ of process.stdin) {}
       console.log(JSON.stringify({type:'thread.started',thread_id:'gate-test'}));
       console.log(JSON.stringify({type:'turn.completed',usage:{}}));`);
-    vi.stubEnv('WEAVE_TEST_CLI_CODEX',executable);
+    vi.stubEnv('KNOTU_TEST_CLI_CODEX',executable);
     const adapter=makeAdapter('codex',cwd);
     const runner={runTurn:(_cli:Cli,request:RunnerTurn)=>adapter.startTurn({...request,env:{}})};
     const clean=vi.fn();
@@ -124,16 +124,16 @@ test('tool replays share a committed result, roll back failed DB effects, and fe
     store.db.exec('PRAGMA foreign_keys=OFF; CREATE TABLE effects(value TEXT);');
     const address=turnAddress(),journal=new ToolCallJournal(store,'test',address);
     const effect=vi.fn(()=>{store.db.exec("INSERT INTO effects VALUES('committed')");return {error:'business error preserved'};});
-    expect(await journal.call('once','weave_submit',{},effect,false)).toEqual({replayed:false,result:{error:'business error preserved'}});
-    expect(await journal.call('once','weave_submit',{},effect,false)).toEqual({replayed:true,result:{error:'business error preserved'}});
+    expect(await journal.call('once','knotu_submit',{},effect,false)).toEqual({replayed:false,result:{error:'business error preserved'}});
+    expect(await journal.call('once','knotu_submit',{},effect,false)).toEqual({replayed:true,result:{error:'business error preserved'}});
     expect(effect).toHaveBeenCalledOnce();
-    await expect(journal.call('once','weave_submit',{different:1},effect,false)).rejects.toMatchObject({status:409});
-    await expect(journal.call('failed','weave_submit',{},()=>{
+    await expect(journal.call('once','knotu_submit',{different:1},effect,false)).rejects.toMatchObject({status:409});
+    await expect(journal.call('failed','knotu_submit',{},()=>{
       store.db.exec("INSERT INTO effects VALUES('rollback')");throw Error('rollback');
     },false)).rejects.toThrow('rollback');
     expect(store.db.prepare('SELECT value FROM effects').all()).toEqual([{value:'committed'}]);
-    await expect(journal.call('git','weave_merge_artifacts',{},async()=>{throw Error('interrupted');},true)).rejects.toThrow('interrupted');
-    expect(await journal.call('git','weave_merge_artifacts',{},effect,true)).toMatchObject({replayed:true,result:{error:expect.stringContaining('请检查现场')}});
+    await expect(journal.call('git','knotu_merge_artifacts',{},async()=>{throw Error('interrupted');},true)).rejects.toThrow('interrupted');
+    expect(await journal.call('git','knotu_merge_artifacts',{},effect,true)).toMatchObject({replayed:true,result:{error:expect.stringContaining('请检查现场')}});
     expect(effect).toHaveBeenCalledOnce();
   }finally{store.db.close();}
 });
@@ -166,14 +166,14 @@ test('the encoded boundary carries leases and a single provider reference while 
 });
 
 test.skipIf(process.platform!=='linux'&&process.platform!=='win32')('cancellation records cleanup even while the consumer is stopped at an event',async()=>{
-  const cwd=await mkdtemp(join(tmpdir(),'weave-runner-cleanup-'));
+  const cwd=await mkdtemp(join(tmpdir(),'knotu-runner-cleanup-'));
   const controller=new AbortController();
   const cleaned=Promise.withResolvers<boolean>();
   try{
     const executable=join(cwd,'codex.mjs');
     await writeFile(executable,`console.log(JSON.stringify({type:'thread.started',thread_id:'paused-consumer'}));
       setInterval(()=>{},1000);`);
-    vi.stubEnv('WEAVE_TEST_CLI_CODEX',executable);
+    vi.stubEnv('KNOTU_TEST_CLI_CODEX',executable);
     const adapter=makeAdapter('codex',cwd);
     const runner={runTurn:(_cli:Cli,request:RunnerTurn)=>adapter.startTurn({...request,env:{}})};
     const clean=vi.fn((value:boolean)=>cleaned.resolve(value));

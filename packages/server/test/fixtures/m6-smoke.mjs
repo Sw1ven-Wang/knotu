@@ -6,17 +6,17 @@ import { fileURLToPath } from 'node:url';
 import { startServer } from '../../dist/server.js';
 import { git, head } from '../../dist/worktrees.js';
 
-const parent=await mkdtemp(join(tmpdir(),'weave-m6-smoke-'));
+const parent=await mkdtemp(join(tmpdir(),'knotu-m6-smoke-'));
 const workspace=join(parent,'project');
 await mkdir(workspace);
 process.env.NODE_ENV='test';
 process.env.FAKE_CLI_SESSION_ROOT=parent;
-for(const cli of ['CODEX','CLAUDE','ANTIGRAVITY'])process.env['WEAVE_TEST_CLI_'+cli]=fileURLToPath(new URL('fake-cli.mjs',import.meta.url));
+for(const cli of ['CODEX','CLAUDE','ANTIGRAVITY'])process.env['KNOTU_TEST_CLI_'+cli]=fileURLToPath(new URL('fake-cli.mjs',import.meta.url));
 await git(workspace,['init','-b','main']);
-await writeFile(join(workspace,'base.txt'),'Weave M6 smoke\n');
+await writeFile(join(workspace,'base.txt'),'Knotu M6 smoke\n');
 await writeFile(join(workspace,'common.txt'),'base\n');
 await git(workspace,['add','.']);
-await git(workspace,['-c','user.name=Weave Test','-c','user.email=smoke@localhost','commit','-m','base']);
+await git(workspace,['-c','user.name=Knotu Test','-c','user.email=smoke@localhost','commit','-m','base']);
 const base=await head(workspace);
 const app=await startServer({workspace,database:join(parent,'state.sqlite'),port:0,maxCli:2});
 const stateRoot=app.engine.worktrees.root;
@@ -29,13 +29,13 @@ app.engine.runner.runTurn=(cli,options)=>{
 };
 const origin=new URL(app.url).origin;
 const nonce=new URLSearchParams(new URL(app.bootstrapUrl).hash.slice(1)).get('bootstrap');
-const session=await fetch(origin+'/bootstrap',{method:'POST',headers:{Origin:origin,'X-Weave-Request':'1',
+const session=await fetch(origin+'/bootstrap',{method:'POST',headers:{Origin:origin,'X-Knotu-Request':'1',
   'Content-Type':'application/json'},body:JSON.stringify({nonce})});
-if(!session.ok)throw Error('Cannot bootstrap Weave smoke session.');
+if(!session.ok)throw Error('Cannot bootstrap Knotu smoke session.');
 const cookie=session.headers.get('set-cookie').split(';',1)[0];
 const {sessionKey}=await session.json();
 async function api(path,method='GET',data){
-  const res=await fetch(origin+'/api/'+path,{method,headers:{Origin:origin,Cookie:cookie,'X-Weave-Request':'1','X-Weave-Session':sessionKey,'Content-Type':'application/json'},
+  const res=await fetch(origin+'/api/'+path,{method,headers:{Origin:origin,Cookie:cookie,'X-Knotu-Request':'1','X-Knotu-Session':sessionKey,'Content-Type':'application/json'},
     body:data===undefined?undefined:JSON.stringify(data)});
   const result=await res.json();
   if(!res.ok)throw Error(JSON.stringify(result));
@@ -78,7 +78,7 @@ try{
   const result=await api('runs/'+snapshot.id+'/result');
   if((await head(workspace))!==base||result.sha!==snapshot.release.sha)throw Error('Release mutated the project or did not match.');
   const paused=await run(simple(true),'paused');
-  const browserFile=process.env.WEAVE_M6_BROWSER_FILE;
+  const browserFile=process.env.KNOTU_M6_BROWSER_FILE;
   if(browserFile){
     await writeFile(browserFile,JSON.stringify({url:app.issueBootstrapUrl(),workflow:flow.id,conflictWorkflow:paused.flow.id}),{mode:0o600,flag:'wx'});
     console.log(JSON.stringify({url:app.url,workflow:flow.id,conflictWorkflow:paused.flow.id}));

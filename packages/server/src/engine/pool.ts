@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { commit, fail, poolItemsIssue, poolLimits, prepare, protocolError, schema, validPoolWorker } from '@weave/core';
-import type { AgentNode, Data, Graph, Json, PoolNode, RunState, Token } from '@weave/core';
+import { commit, fail, poolItemsIssue, poolLimits, prepare, protocolError, schema, validPoolWorker } from '@knotu/core';
+import type { AgentNode, Data, Graph, Json, PoolNode, RunState, Token } from '@knotu/core';
 import { latestSubmission } from '../agent-tools.js';
 import type { Tool } from '../agent-tools.js';
 import type { DispatchRow, RunRow } from '../store.js';
@@ -17,7 +17,7 @@ type Assignment=Item & Pick<Activation,'run_id'|'node_key'|'template_json'|'poli
 const terminal=(item:Item)=>item.status==='done'||item.status==='failed'||item.status==='refused'||item.status==='cancelled';
 const atLimit=(graph:Graph,state:RunState)=>Boolean(graph.limit&&state.count+state.running.length>=graph.limit);
 export const poolTool:Tool={
-  name:'weave_pool_result',description:'只提交当前池项的字段。无法完成可用 refused 和 reason 提交拒绝。成功后结束。',
+  name:'knotu_pool_result',description:'只提交当前池项的字段。无法完成可用 refused 和 reason 提交拒绝。成功后结束。',
   inputSchema:{type:'object',properties:{itemId:{type:'string'},fields:{type:'object'},refused:{const:true},
     reason:{type:'string',maxLength:1000}},required:['itemId']},
 };

@@ -19,7 +19,7 @@ const codex=nativeExecutable('codex');
 
 // Exercise only the native sandbox subcommand; it never starts a model turn.
 test.skipIf(!outer||!codex)('native Codex creates a file through its inner sandbox with a private system tmp',async()=>{
-  const root=await mkdtemp(join(tmpdir(),'weave-native-codex-'));
+  const root=await mkdtemp(join(tmpdir(),'knotu-native-codex-'));
   try{
     const home=join(root,'home'),workspace=join(root,'workspace'),temp=join(root,'turn'),state=join(root,'state');
     await Promise.all([home,workspace,temp].map(path=>mkdir(path,{mode:0o700})));
@@ -37,7 +37,7 @@ test.skipIf(!outer||!codex)('native Codex creates a file through its inner sandb
     execFileSync(launcher[0],[
       ...launcher.slice(1,-1),'--bind',temp,temp,...prepared.mounts,'--',
       codex!,'sandbox','--permission-profile',':workspace','--cd',workspace,'--',
-      '/bin/sh','-ec','printf sandbox-ok > "$1"; test ! -e "$2"','weave-native-probe',marker,hostProbe,
+      '/bin/sh','-ec','printf sandbox-ok > "$1"; test ! -e "$2"','knotu-native-probe',marker,hostProbe,
     ],{env:{PATH:process.env.PATH,HOME:home,TMPDIR:temp,...prepared.env},timeout:10000});
     expect(await readFile(marker,'utf8')).toBe('sandbox-ok');
     expect(await readFile(hostProbe,'utf8')).toBe('host');
@@ -50,7 +50,7 @@ test.skipIf(!outer||!codex)('native Codex creates a file through its inner sandb
 const claude=nativeExecutable('claude');
 
 test.skipIf(!outer||!claude||!adapters.claude.sandbox?.().available)('native Claude accepts the generated settings on a control-only startup',async()=>{
-  const root=await mkdtemp(join(tmpdir(),'weave-native-claude-'));
+  const root=await mkdtemp(join(tmpdir(),'knotu-native-claude-'));
   try{
     const home=join(root,'home'),workspace=join(root,'workspace'),temp=join(root,'turn'),state=join(root,'state');
     await Promise.all([home,workspace,temp].map(path=>mkdir(path,{mode:0o700})));
@@ -66,7 +66,7 @@ test.skipIf(!outer||!claude||!adapters.claude.sandbox?.().available)('native Cla
       home:mounts,boundedWrite:true,
     });
     // Send only the SDK initialization handshake. There is no user message or provider credential.
-    const initialize={type:'control_request',request_id:'weave-settings',request:{subtype:'initialize'}};
+    const initialize={type:'control_request',request_id:'knotu-settings',request:{subtype:'initialize'}};
     const stdout=execFileSync(command[0],[
       ...command.slice(1,-1),'--bind',temp,temp,'--',claude!,'-p','--tools','',
       '--setting-sources','user','--no-session-persistence','--strict-mcp-config','--mcp-config','{"mcpServers":{}}',
@@ -75,7 +75,7 @@ test.skipIf(!outer||!claude||!adapters.claude.sandbox?.().available)('native Cla
       timeout:12000,encoding:'utf8',maxBuffer:2*1024*1024});
     const messages=stdout.trim().split('\n').map(line=>JSON.parse(line));
     expect(messages).toContainEqual(expect.objectContaining({type:'control_response',response:expect.objectContaining({
-      subtype:'success',request_id:'weave-settings',
+      subtype:'success',request_id:'knotu-settings',
     })}));
   }finally{
     vi.unstubAllEnvs();

@@ -18,7 +18,7 @@ export function stateReadPaths(stateDirectory:string,checkout:string,privatePath
       const directory=opendirSync(root);
       try{
         for(let entry=directory.readSync();entry;entry=directory.readSync()){
-          if(++scanned>maxEntries)throw Error('Claude Code 无法在原生规则上限内保护 Weave 状态目录。请启用外层隔离。');
+          if(++scanned>maxEntries)throw Error('Claude Code 无法在原生规则上限内保护 Knotu 状态目录。请启用外层隔离。');
           collect(join(root,entry.name));
         }
       }finally{directory.closeSync();}

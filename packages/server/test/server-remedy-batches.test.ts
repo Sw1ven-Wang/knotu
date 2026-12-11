@@ -12,7 +12,7 @@ const step=(batch:Preview,id:string)=>batch.steps.find(step=>step.checkId===id)!
 
 async function missingCodex(){
   isolateCliLookup(directory);
-  vi.stubEnv('WEAVE_TEST_CLI_CODEX',undefined);
+  vi.stubEnv('KNOTU_TEST_CLI_CODEX',undefined);
   await api('settings/clis','PUT',{cli:'codex',enabled:true});
 }
 

@@ -57,7 +57,7 @@ test('offline GC and the maintenance page apply the same limits to ended runs',a
   expect(panel.removedRuns).toEqual([seeds[0].id]);
   await api('settings/retention','PUT',{maxRuns:1});
   await app.close();
-  const cli=fileURLToPath(new URL('../bin/weave.mjs',import.meta.url));
+  const cli=fileURLToPath(new URL('../bin/knotu.mjs',import.meta.url));
   const {stdout}=await promisify(execFile)(process.execPath,[cli,'gc','--workspace',directory]);
   expect(JSON.parse(stdout).removedRuns).toEqual([seeds[1].id]);
 },20000);

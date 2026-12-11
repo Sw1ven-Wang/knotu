@@ -1,6 +1,6 @@
 import { consultationNode } from '../consultation.js';
-import { schema } from '@weave/core';
-import type { AgentNode, Data } from '@weave/core';
+import { schema } from '@knotu/core';
+import type { AgentNode, Data } from '@knotu/core';
 import { HttpError } from '../store.js';
 import type { DispatchRow } from '../store.js';
 import { head } from '../worktrees.js';

@@ -1,4 +1,4 @@
-import type { Json } from '@weave/core';
+import type { Json } from '@knotu/core';
 import { join } from 'node:path';
 import { packet, raw, text, message, usage, object, json } from './protocol.js';
 import type { CliAdapterSpec } from './types.js';

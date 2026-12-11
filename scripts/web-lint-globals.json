@@ -382,7 +382,7 @@
   "waiting": "writable",
   "waitingForMeeting": "readonly",
   "waitLabel": "readonly",
-  "WeaveCore": "readonly",
+  "KnotuCore": "readonly",
   "webState": "readonly",
   "wireExpression": "readonly",
   "wirePhasePanels": "readonly",

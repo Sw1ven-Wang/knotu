@@ -35,7 +35,7 @@ test('Claude passes large settings as a private temporary file and removes it af
   const {join}=await import('node:path');
   const {makeAdapter}=await import('../src/runner.js');
   const {vi}=await import('vitest');
-  const workspace=await mkdtemp(join(tmpdir(),'weave-claude-settings-'));
+  const workspace=await mkdtemp(join(tmpdir(),'knotu-claude-settings-'));
   try{
     const executable=join(workspace,'claude.mjs');
     await writeFile(executable,`
@@ -45,7 +45,7 @@ test('Claude passes large settings as a private temporary file and removes it af
         example:settings.permissions.deny[0]}));
       console.log(JSON.stringify({type:'result',subtype:'success',result:'{}'}));
     `);
-    vi.stubEnv('WEAVE_TEST_CLI_CLAUDE',executable);
+    vi.stubEnv('KNOTU_TEST_CLI_CLAUDE',executable);
     const denyRead=Array.from({length:1500},(_,i)=>'C:\\work\\retained\\'+i);
     for await(const _event of makeAdapter('claude',workspace).startTurn({cwd:workspace,prompt:'hello',env:{},
       permission:'workspace-write',denyRead,signal:new AbortController().signal})) { /* Drain the turn. */ }

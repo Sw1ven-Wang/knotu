@@ -29,7 +29,7 @@ test('repairs only owned state permissions and expired unreferenced turn directo
   await mkdir(outside);
   if(hasPosixFileModes){
     await symlink(outside,join(app.engine.turnFiles.root,randomUUID()));
-    await chmod(join(directory,'weave.sqlite'),0o644);
+    await chmod(join(directory,'knotu.sqlite'),0o644);
     await chmod(outside,0o755);
   }
   const snapshot=await api('environment');
@@ -39,15 +39,15 @@ test('repairs only owned state permissions and expired unreferenced turn directo
   await expect(stat(stale)).rejects.toThrow();
   if(hasPosixFileModes){
     expect(snapshot.repairs).toContainEqual(expect.objectContaining({id:'fix-state-permissions',status:'done'}));
-    expect((await stat(join(directory,'weave.sqlite'))).mode&0o777).toBe(0o600);
+    expect((await stat(join(directory,'knotu.sqlite'))).mode&0o777).toBe(0o600);
     expect((await stat(outside)).mode&0o777).toBe(0o755);
   }
   expect(await api('environment/repairs')).toContainEqual(expect.objectContaining({action:'clear-expired-turns',trigger:'auto',result:'done'}));
 });
 
 test('audits writer lock recovery only after SQLite grants an exclusive lock',async()=>{
-  const options={workspace:directory,database:join(directory,'weave.sqlite'),port:0};
-  await expect(startServer(options)).rejects.toThrow(/已有 Weave 服务/);
+  const options={workspace:directory,database:join(directory,'knotu.sqlite'),port:0};
+  await expect(startServer(options)).rejects.toThrow(/已有 Knotu 服务/);
   await app.close({crash:true});
   replaceApp(await startServer(options));
   const repaired=await api('environment');
@@ -98,7 +98,7 @@ test('deduplicates automatic PATH repair and only schedules related checks',asyn
 
 test('merges seven successful path refresh audits when a CLI stays missing',async()=>{
   isolateCliLookup(directory);
-  vi.stubEnv('WEAVE_TEST_CLI_CODEX',undefined);
+  vi.stubEnv('KNOTU_TEST_CLI_CODEX',undefined);
   await api('settings/clis','PUT',{cli:'codex',enabled:true});
   for(let attempt=0;attempt<7;attempt++){
     const scan=await api('environment?refresh=1');
@@ -155,8 +155,8 @@ test('protects the confirm endpoint from tampering, unknown actions, expiry and 
 
 test('makes an empty initial commit with local Git identity and preserves the index',async()=>{
   git(directory,['init','--initial-branch=main']);
-  git(directory,['config','user.name','Weave Fixture']);
-  git(directory,['config','user.email','weave@example.invalid']);
+  git(directory,['config','user.name','Knotu Fixture']);
+  git(directory,['config','user.email','knotu@example.invalid']);
   await writeFile(join(directory,'staged'),'keep this staged');
   git(directory,['add','staged']);
   const snapshot=await api('environment');
@@ -164,7 +164,7 @@ test('makes an empty initial commit with local Git identity and preserves the in
   const fresh=await api('environment/repair','POST',request);
   expect(fresh.outcome.status).toBe('done');
   expect(fresh.after.status).toBe('ok');
-  expect(git(directory,['show','-s','--format=%an',head(directory)]).trim()).toBe('Weave Fixture');
+  expect(git(directory,['show','-s','--format=%an',head(directory)]).trim()).toBe('Knotu Fixture');
   expect(git(directory,['ls-tree','--name-only','HEAD'])).toBe('');
   expect(git(directory,['diff','--cached','--name-only']).trim()).toBe('staged');
 });
@@ -179,7 +179,7 @@ test('declines a second initial commit and audits the failure',async()=>{
 });
 
 test('only changes the selected Claude node permission and rejects approvals for stale workflows',async()=>{
-  vi.stubEnv('PATH','/no-weave-dependencies');
+  vi.stubEnv('PATH','/no-knotu-dependencies');
   const graph=linear('权限',agent('main','claude',{permission:'workspace-write'}),agent('other','claude',{permission:'read-only'}));
   const flow=await api('workflows','POST',{graph},201), path='workflows/'+flow.id;
   const first=await api(path+'/preflight','POST');
@@ -217,14 +217,14 @@ test('offers pinned installs only for missing CLI and reports the effective path
     expect(checks.find((item:Item)=>item.id===cli+'.version')).toMatchObject({status:'warn',summary:expect.stringContaining('可运行深度检测确认')});
     expect(checks.find((item:Item)=>item.id===cli+'.version').remedies).toBeUndefined();
   }
-  const fake=process.env.WEAVE_TEST_CLI_CODEX!;
+  const fake=process.env.KNOTU_TEST_CLI_CODEX!;
   isolateCliLookup(directory);
-  vi.stubEnv('WEAVE_TEST_CLI_CODEX',undefined);
+  vi.stubEnv('KNOTU_TEST_CLI_CODEX',undefined);
   await api('settings/clis','PUT',{cli:'codex',enabled:true});
   const missing=(await api('environment?refresh=1')).checks;
   const request=approval(missing,'codex.install','install-cli');
   expect(missing.find((item:Item)=>item.id==='codex.install').remedy.effect).toContain('@openai/codex@0.172.0');
-  vi.stubEnv('WEAVE_TEST_CLI_CODEX',fake);
+  vi.stubEnv('KNOTU_TEST_CLI_CODEX',fake);
   const result=await api('environment/repair','POST',request);
   expect(result.outcome).toMatchObject({status:'skipped',summary:expect.stringContaining('无需安装')});
   expect(result.outcome.next).toBeUndefined();
@@ -232,7 +232,7 @@ test('offers pinned installs only for missing CLI and reports the effective path
     action:'install-cli',target:'@openai/codex@0.172.0',result:'skipped',
   }));
   expect(result.after.summary).toContain(fake);
-  expect(result.after.summary).toContain('Weave 实际使用');
+  expect(result.after.summary).toContain('Knotu 实际使用');
 },15000);
 
 test('npm install invokes only the fixed user-prefix package command',async()=>{
@@ -319,7 +319,7 @@ test('collects a completed registered tree and preserves a user worktree',async(
 
 
 test('backs off an unsafe worktree per path across restarts and merges repeated failures',async()=>{
-  const options={workspace:directory,database:join(directory,'weave.sqlite'),port:0};
+  const options={workspace:directory,database:join(directory,'knotu.sqlite'),port:0};
   const base=await initArtifactRepo();
   const failure=join(app.engine.worktrees.root,'first');
   const second=join(app.engine.worktrees.root,'second');
@@ -327,7 +327,7 @@ test('backs off an unsafe worktree per path across restarts and merges repeated 
     await mkdir(path,{recursive:true});
     await writeFile(join(path,'keep'),'user file');
     app.store.db.prepare('INSERT INTO worktrees(path,run_id,base,persistent,branch) VALUES(?,?,?,?,?)')
-      .run(path,'absent',base,0,'refs/weave/test');
+      .run(path,'absent',base,0,'refs/knotu/test');
   };
   await insert(failure);
   try{

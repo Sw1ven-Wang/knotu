@@ -7,7 +7,7 @@ function cliConnectionCard(){
 }
 function paintCliConnection(){
   updateCliDirectory();
-  window.dispatchEvent(new Event('weave:cli-status'));
+  window.dispatchEvent(new Event('knotu:cli-status'));
   const link=document.querySelector('.workspaceLink');
   if(link){
     link.outerHTML=cliConnectionCard();
@@ -72,7 +72,7 @@ function editCliStep(n){
     const noShell=capability?.permissions.some(option=>option.id==='workspace-write-no-shell')===true;
     const isolated=controls.workspace.querySelector('[value="worktree"]');
     isolated.disabled=cliHost?.gitWorkspace!==true;
-    const auto=WeaveCore.worktreeDefaults({...graph,nodes:graph.nodes.map(node=>node.id===n.id?
+    const auto=KnotuCore.worktreeDefaults({...graph,nodes:graph.nodes.map(node=>node.id===n.id?
       {...node,workspace:undefined,permission:permission.value}:node)},!isolated.disabled)
       .nodes.find(node=>node.id===n.id)?.workspace;
     $('#worktreeHint').textContent=isolated.disabled?'没有可用的 Git 基准，默认共享工作区。':

@@ -1,4 +1,4 @@
-let panelView=sessionStorage.getItem('weave.panel.'+graph.uid)||'chat';
+let panelView=sessionStorage.getItem('knotu.panel.'+graph.uid)||'chat';
 let planningSession=null,canvasDraft=null,plannerDriverChoice='auto',plannerText=cliStarters[graph.starterId]?.request||'';
 let plannerBusy=false,plannerError='',planningSync=0,planningDeferred=false,olderTurns=[];
 let runProgress=new Map(),runProgressTimer;
@@ -7,7 +7,7 @@ const planRevision=(session=planningSession)=>({sessionId:session.id,expectedRev
 const isOpenPlan=session=>session&&!['confirmed','abandoned'].includes(session.stage);
 
 function openPanel(name){
- panelView=name;sessionStorage.setItem('weave.panel.'+graph.uid,name);mobilePane='task';renderRunner();updateMobile();
+ panelView=name;sessionStorage.setItem('knotu.panel.'+graph.uid,name);mobilePane='task';renderRunner();updateMobile();
 }
 function updatePlannerEngine(){
  const menu=$('#plannerDriver');if(!menu)return;
@@ -67,7 +67,7 @@ function updatePlanningSession(session,{fromSave=false}={}){
   shell();draw();requestAnimationFrame(fit);
  }
  paintPlannerMessages();
- window.dispatchEvent(new CustomEvent('weave:history-change',{detail:{id:graph.uid}}));
+ window.dispatchEvent(new CustomEvent('knotu:history-change',{detail:{id:graph.uid}}));
 }
 async function refreshCommittedPlanningGraph(session){
  try{
@@ -195,7 +195,7 @@ function showCanvasDraft(){
 }
 async function reviewPlanningBase(){
  try{
-  const saved=await cliApi('workflows/'+graph.uid), diff=WeaveCore.diffGraphs(saved.graph,graph);
+  const saved=await cliApi('workflows/'+graph.uid), diff=KnotuCore.diffGraphs(saved.graph,graph);
   const counts=['added','changed','removed'].map(key=>diff.nodes[key].length+diff.edges[key].length+diff.channels[key].length);
   openDialog('对照正式版本 v'+saved.versionNumber,'<p>以当前草稿为准时，相对正式版本会新增 '+counts[0]+' 项、修改 '+counts[1]+' 项、删除 '+counts[2]+' 项。</p><footer><button type="button" id="acceptPlanningBase">使用这版草稿</button></footer>');
   $('#acceptPlanningBase').onclick=()=>changePlanning(async()=>{
@@ -234,7 +234,7 @@ function paintPlanningBanner(){
  banner.innerHTML='<div><strong>草稿预览</strong><span class="planLegend"><span class="planAdded">新增 '+counts[0]+'</span><span class="planChanged">修改 '+counts[1]+'</span><span class="planRemoved">删除 '+counts[2]+'</span></span></div>';
  for(const pool of graph.nodes.filter(node=>node.type==='pool')){
   const summary=document.createElement('p');
-  const items=pool.items?.length??WeaveCore.poolLimits.items;
+  const items=pool.items?.length??KnotuCore.poolLimits.items;
   summary.textContent=pool.name+' · 每次激活最多 '+(items*(1+pool.maxRetries))+' 次模型尝试 · 并发 '+pool.maxConcurrent;
   banner.append(summary);
  }
@@ -426,7 +426,7 @@ function newPlannerWorkspace(id){
    const cli=available.find(candidate=>candidate!==reviewer.cli)??reviewer.cli;
    const consultant=Object.assign(cliStep(cli,'咨询 Agent','提供针对审查问题的只读建议。'),{permission:'read-only'});
    flow.name=cliStarters[id].title;
-   reviewer.prompt='只读了解项目结构。用 weave_ask 向咨询 Agent 提一个与任务有关的问题，收到回答后结合证据提交报告。';
+   reviewer.prompt='只读了解项目结构。用 knotu_ask 向咨询 Agent 提一个与任务有关的问题，收到回答后结合证据提交报告。';
    flow.nodes.push(consultant);
    flow.channels=[{id:key(),from:reviewer.id,to:consultant.id,kinds:['ask'],maxCalls:3}];
    arrange(flow);
@@ -450,12 +450,12 @@ function newPlannerWorkspace(id){
    const writable=id==='dynamic-write';
    const [supervisor,reviewer]=pickRoleClis(available,2,{preferDistinctReviewer:writable});
    const goal=writable?'根据任务材料修复指定问题，通过独立审核后交付结果分支。':'只读梳理项目的入口、模块边界和测试策略，交付综合报告。';
-   return {...WeaveCore.dynamicTeamGraph({goal,supervisor,reviewer:writable?reviewer:undefined,allowedClis:available,limit:60}),uid:key()};
+   return {...KnotuCore.dynamicTeamGraph({goal,supervisor,reviewer:writable?reviewer:undefined,allowedClis:available,limit:60}),uid:key()};
   }
   const flow=createCliDesign(),starter=cliStarters[id];
   if(starter?.request)flow.starterId=id;
   if(starter?.name)flow.name=starter.name;
-  sessionStorage.setItem('weave.panel.'+flow.uid,'chat');
+  sessionStorage.setItem('knotu.panel.'+flow.uid,'chat');
   return flow;
 }
 async function openQuestionExample(){
