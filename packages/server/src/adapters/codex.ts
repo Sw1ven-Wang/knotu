@@ -33,7 +33,7 @@ export const codex: CliAdapterSpec = {
   resumeCommand:'codex resume ', mcp:true, streamJson:true, providerKind:'openai',
   providerSummary:'支持 OpenAI Responses 兼容配置。',
   extraHomeBins:['.antigravity/bin'],
-  homeConfigVariable:'CODEX_HOME',
+  homeConfigVariable:'CODEX_HOME', privateSystemTmp:true,
   writableHome:['.codex/sessions','.codex/tmp','.codex/log','.codex/cache','.codex/thread-writer-locks'],
   schema:{flag:'--output-schema',helpArgs:['exec','--help'],inline:false},
   isolatedState:{directory:'codex-readonly',prepare:prepareReadOnlyState},

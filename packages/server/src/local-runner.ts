@@ -16,6 +16,7 @@ import type { TurnFiles } from './turn-files.js';
 
 type ToolTransport = {path:string;token:string;rule?:string};
 const entry=fileURLToPath(new URL('../bin/weave.mjs',import.meta.url));
+const installation=fileURLToPath(new URL('../../../',import.meta.url));
 
 export type LocalExecutionRunnerOptions = {
   workspace:string;
@@ -113,6 +114,7 @@ export class LocalExecutionRunner implements ExecutionRunner {
     const launcher=outer&&isolation.mountState?isolateTurn(outer,{
       state,workspace,cwd:launchCwd,checkout,ownTurn:turnDirectory,readOnlyRoots,home,boundedWrite,
       externalTargets:externalConfigTargets,readOnly:permission==='read-only',
+      systemTmpResources:boundedWrite&&adapter.privateSystemTmp?[installation,process.execPath]:undefined,
       protectCheckoutMetadata:request.reviewTests||boundedWrite,blocked,privateDirs,
     }):outer&&repositoryOnly?isolateRepository(outer,launchCwd,repositoryRoots,home?.mounts):undefined;
     const stateDirectory=homeCli&&adapters[homeCli].isolatedState?.directory;

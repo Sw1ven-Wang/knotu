@@ -33,6 +33,7 @@ export interface CliAdapterSpec {
   restrictedProject?:'neutral'|'settings'|'read-only';
   writableHome: readonly string[];
   homeConfigVariable?:string;
+  privateSystemTmp?:boolean;
   channelWarning?: string;
   isolatedState?: {
     directory:string;

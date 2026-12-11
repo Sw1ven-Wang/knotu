@@ -112,9 +112,9 @@ export function homeMounts(cli:Cli|undefined,protectedRoots:string[],boundedWrit
   }
   return {home,mounts,directories,configRoot};
 }
-const namespace=(command:string,readOnlyRoots:string[],home:string[]=[],readOnlyHost=false)=>[
+const namespace=(command:string,readOnlyRoots:string[],home:string[]=[],readOnlyHost=false,temporary:string[]=[])=>[
   command,'--die-with-parent','--unshare-pid',readOnlyHost?'--ro-bind':'--bind','/','/',
-  '--dev','/dev','--proc','/proc',...home,...readOnlyRoots.flatMap(ro)
+  '--dev','/dev','--proc','/proc',...temporary,...home,...readOnlyRoots.flatMap(ro)
 ];
 const chdir=(cwd?:string)=>cwd?['--chdir',cwd]:[];
 export function isolateRepository(command:string,cwd:string|undefined,readOnlyRoots:string[],home?:string[]){
@@ -138,6 +138,7 @@ export function isolateTurn(command:string,options:{
   state:string;workspace:string;cwd?:string;checkout?:string;ownTurn?:string;
   blocked:string[];privateDirs:string[];readOnlyRoots:string[];readOnly:boolean;
   home?:ReturnType<typeof homeMounts>;boundedWrite?:boolean;externalTargets?:readonly string[];protectCheckoutMetadata?:boolean;
+  systemTmpResources?:readonly string[];
 }){
   const {workspace,cwd,checkout,ownTurn,readOnlyRoots,readOnly}=options;
   mkdirSync(options.state,{recursive:true,mode:0o700});
@@ -158,7 +159,16 @@ export function isolateTurn(command:string,options:{
     if(writableRoots.some(root=>overlaps(root,location))||(entry?.isFile()&&entry.nlink>1))
       throw Error('外部项目配置目标与可写区域重叠或带有硬链接，无法保证只读。');
   }
-  const mounts=namespace(command,readOnlyRoots,options.home?.mounts,options.boundedWrite);
+  const systemTmp=options.systemTmpResources?realpathSync('/tmp'):undefined;
+  const temporary=systemTmp?[
+    // Codex creates helper binaries and synthetic inner mount targets in the system temporary directory.
+    '--perms','01777','--tmpfs',systemTmp,
+    ...[...new Set([...options.systemTmpResources!,...(options.externalTargets??[])])].flatMap(path=>{
+      if(path===systemTmp||!containsPath(systemTmp,path)||!existsSync(path))return [];
+      return ro(path);
+    }),
+  ]:[];
+  const mounts=namespace(command,readOnlyRoots,options.home?.mounts,options.boundedWrite,temporary);
   if(writable&&!checkout)mounts.push(...rw(writable),...readOnlyRoots.flatMap(ro));
   mounts.push('--tmpfs',state);
   const covered=[state];
