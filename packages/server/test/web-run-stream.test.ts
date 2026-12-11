@@ -119,3 +119,24 @@ test('fills multiple logs across reconnect without moving a historical page or r
   expect(visible()).toEqual([35,36]);
   expect(web.select('.sessionPageNote').textContent).toContain('断线期间');
 });
+
+test('appends a live burst on an animation frame and preserves existing event nodes and selection',async()=>{
+  const web=await loadWeb({handle:({path})=>{
+    if(path==='/api/workflows/a/sessions/worker')return [{id:'first',cli:'codex',policy:'run'}];
+    if(path==='/api/sessions/first/turns')return [{id:'one',status:'running'}];
+    if(path==='/api/dispatches/one/events?tail=200')return {events:entries(1,2),before:null,discarded:0};
+  }});
+  web.evaluate("openNodeSession(find('worker'))");
+  await vi.waitFor(()=>expect(web.document.querySelectorAll('.sessionEventRow')).toHaveLength(2));
+  const first=web.select('[data-seq="1"]');
+  const text=first.querySelector('p')!.firstChild!;
+  const selection=web.window.getSelection()!;
+  selection.collapse(text,0);
+  selection.extend(text,5);
+  for(let seq=3;seq<=16;seq++)web.socket.receive({type:'output',workflowId:'a',
+    sessionId:'first',dispatchId:'one',seq,event:entries(seq)[0].event});
+  expect(web.document.querySelectorAll('.sessionEventRow')).toHaveLength(2);
+  await vi.waitFor(()=>expect(web.document.querySelectorAll('.sessionEventRow')).toHaveLength(16));
+  expect(web.select('[data-seq="1"]')).toBe(first);
+  expect(selection.toString()).toBe('event');
+});

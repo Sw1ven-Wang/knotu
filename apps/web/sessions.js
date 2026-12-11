@@ -86,8 +86,40 @@ function paintEvents(row){
    last.lastSeq=seq;
   }else groups.push({seq,lastSeq:seq,event});
  }
- row.container.innerHTML=groups.map(({seq,lastSeq,event})=>
-  '<div class="sessionEventRow" data-seq="'+seq+'" data-last-seq="'+lastSeq+'">'+eventMarkup(event)+'</div>').join('');
+ const existing=new Map(Array.from(row.container.children,element=>[Number(element.dataset.seq),element]));
+ const scroll=row.container.closest('dialog');
+ const top=scroll?.scrollTop;
+ const remaining=new Set(groups.map(group=>group.seq));
+ const anchor=scroll&&Array.from(existing.values()).find(element=>remaining.has(Number(element.dataset.seq))&&
+  element.getBoundingClientRect().bottom>scroll.getBoundingClientRect().top);
+ const previousTop=anchor?.getBoundingClientRect().top;
+ for(const [seq,element] of existing)if(!remaining.has(seq))element.remove();
+ let next=row.container.firstElementChild;
+ for(const {seq,lastSeq,event} of groups){
+  let element=existing.get(seq);
+  if(!element){
+   element=document.createElement('div');element.className='sessionEventRow';element.dataset.seq=seq;
+   element.innerHTML=eventMarkup(event);
+  }else if(element.dataset.lastSeq!==String(lastSeq)){
+   const paragraph=element.querySelector('.sessionMessage p');
+   if(paragraph&&event.text.startsWith(paragraph.textContent))
+    paragraph.append(event.text.slice(paragraph.textContent.length));
+   else element.innerHTML=eventMarkup(event);
+  }
+  element.dataset.lastSeq=lastSeq;
+  if(element!==next)row.container.insertBefore(element,next);
+  next=element.nextElementSibling;
+ }
+ if(scroll)scroll.scrollTop=top+(anchor?anchor.getBoundingClientRect().top-previousTop:0);
+}
+function scheduleSessionPaint(row,update){
+ row.paintUpdate=update;
+ if(row.paintFrame!==undefined)return;
+ row.paintFrame=requestAnimationFrame(()=>{
+  row.paintFrame=undefined;
+  if(!row.card.open||!row.card.isConnected)return;
+  row.paintUpdate();
+ });
 }
 function sessionLiveCurrent(panel,row,session){
  return panel===sessionPanel&&panel.showing===session&&(!panel.selected||panel.selected===session)&&
@@ -104,13 +136,16 @@ function mergeSessionLive(row,items){
 }
 function showSessionLive(row){
  if(row.cursor!==null)return;
- row.events=new Map(row.live);
- row.before=row.liveOlder?row.live.keys().next().value??null:null;
- row.older.hidden=row.before===null;
- row.latest.hidden=true;row.newer.hidden=true;
- row.note.textContent=row.gap?'有些断线期间的事件已超出保留范围，以下为仍可读取的事件。':
-  row.discarded?'较早的 '+row.discarded+' 条事件已超出单回合容量。':'';
- paintEvents(row);
+ scheduleSessionPaint(row,()=>{
+  if(row.cursor!==null)return;
+  row.events=new Map(row.live);
+  row.before=row.liveOlder?row.live.keys().next().value??null:null;
+  row.older.hidden=row.before===null;
+  row.latest.hidden=true;row.newer.hidden=true;
+  row.note.textContent=row.gap?'有些断线期间的事件已超出保留范围，以下为仍可读取的事件。':
+   row.discarded?'较早的 '+row.discarded+' 条事件已超出单回合容量。':'';
+  paintEvents(row);
+ });
 }
 async function catchUpSession(panel,id,row){
  if(row.catching||row.head===null)return;
@@ -157,7 +192,7 @@ function appendSessionEvent(panel,id,seq,event){
   row.before=Math.min(...row.events.keys());
   row.older.hidden=false;
  }
- paintEvents(row);
+ scheduleSessionPaint(row,()=>paintEvents(row));
 }
 async function loadSessionEvents(panel,id,row,cursor=null){
  const request=++row.request;
@@ -189,7 +224,7 @@ async function loadSessionEvents(panel,id,row,cursor=null){
   row.latest.hidden=cursor===null;
   row.newer.hidden=row.history.length<2;
   row.note.textContent=page.discarded?'较早的 '+page.discarded+' 条事件已超出单回合容量。':'';
-  paintEvents(row);
+  scheduleSessionPaint(row,()=>paintEvents(row));
  }catch(error){if(current())row.note.textContent=error.message}
 }
 function sessionRound(panel,id){
@@ -226,6 +261,8 @@ function sessionRound(panel,id){
    void loadSessionEvents(panel,id,row);
   }else{
    row.request++;row.liveSerial++;row.catching=false;row.head=null;row.live.clear();row.pending.clear();
+   if(row.paintFrame!==undefined)cancelAnimationFrame(row.paintFrame);
+   row.paintFrame=undefined;
    row.events.clear();row.container.replaceChildren();
    prompt.open=false;body.replaceChildren();
   }

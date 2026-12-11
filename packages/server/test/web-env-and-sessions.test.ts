@@ -79,7 +79,7 @@ test('session panel lazily pages events, shows prompt boundaries and updates tak
   web.socket.receive({type:'output',dispatchId:'dispatch-1',sessionId:'busy',seq:501,event:{kind:'message',text:'重复'}});
   web.socket.receive({type:'output',dispatchId:'dispatch-1',sessionId:'busy',seq:502,event:{kind:'message',text:'实时更新'}});
   expect(web.document.querySelectorAll('.sessionEventRow')).toHaveLength(200);
-  expect(web.select('[data-seq="502"]').textContent).toContain('实时更新');
+  await vi.waitFor(()=>expect(web.document.querySelector('[data-seq="502"]')?.textContent).toContain('实时更新'),{interval:5});
   web.select<HTMLDetailsElement>('details[open] .sessionPrompt').open=true;
   await vi.waitFor(()=>expect(web.select('details[open] .sessionPrompt').textContent).toContain('不可信上游数据'),{interval:5});
   web.select('details[open] [data-earlier]').click();
