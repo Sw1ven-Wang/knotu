@@ -1,11 +1,21 @@
 import { DatabaseSync } from 'node:sqlite';
-import { expect,test } from 'vitest';
+import { expect,test,vi } from 'vitest';
 import { api,app,agent,linear,launch,runStatus,initArtifactRepo,directory } from './server-fixture.js';
 import { hasBwrapIsolation, isWindows } from './platform-skips.js';
 
 test('paginates 1750 events through the actual CLI stream without dropping the tail',async()=>{
   const run=await launch(linear('完整日志',agent('a','codex',{prompt:'[node=a] [long-history]'})));
-  await runStatus(run.id,'done',isWindows?30000:11000);
+  // Check that the real writer keeps advancing, even on a slow CI volume.
+  let observed=0;
+  while(app.store.run(run.id).status==='running'){
+    observed=await vi.waitFor(()=>{
+      const dispatch=app.store.dispatches(run.id)[0];
+      const latest=dispatch?app.engine.sessions.sequence(dispatch.id):0;
+      expect(latest>observed||app.store.run(run.id).status!=='running').toBe(true);
+      return latest;
+    },{timeout:15000,interval:100});
+  }
+  expect(app.store.run(run.id).status).toBe('done');
   const [dispatch]=app.store.dispatches(run.id);
   const collected:number[]=[];
   let before:number|null=null,tail=true;
@@ -43,7 +53,7 @@ test('paginates 1750 events through the actual CLI stream without dropping the t
   expect(retained).toMatchObject({gap:{after:2,retainedFrom:14},discarded:13,after:18});
   expect(retained.events.map((row:{seq:number})=>row.seq)).toEqual([14,15,16,17,18]);
   expect((await api('dispatches/'+dispatch.id+'/events?tail=5&after=18')).gap).toBeUndefined();
-},isWindows?40000:18000);
+},isWindows?120000:18000);
 
 test('keeps committed legacy rows after an interrupted transaction and stores only redacted diagnostics',async()=>{
   const run=await launch(linear('脱敏',agent('a','codex',{permission:'read-only'})));

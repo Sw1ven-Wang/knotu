@@ -21,6 +21,12 @@ jobs:
         with:
           node-version: '24'
           cache: npm
+      - name: Use the runner temp volume for Windows test databases and worktrees
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+          "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
       - name: Install Linux sandbox dependencies
         if: runner.os == 'Linux'
         run: |

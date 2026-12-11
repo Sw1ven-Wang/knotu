@@ -13,14 +13,14 @@ test.each([['fresh',3],['run',1],['persistent',1]] as const)('streaming uses %s 
   const fixture = linear('会话策略',agent('a','antigravity',{delivery:'stream',sessionPolicy}));
   const {id}=await api('workflows','POST',{graph:fixture},201);
   const run=await api('workflows/'+id+'/runs','POST',undefined,201);
-  await event(update=>update.type==='run'&&update.run.id===run.id&&update.run.status==='done');
+  await event(update=>update.type==='run'&&update.run.id===run.id&&update.run.status==='done',isWindows?30000:8000);
   const sessions=await api('workflows/'+id+'/sessions/a');
   expect(sessions).toHaveLength(count);
   expect(sessions.every((item:{cli_session_id:string})=>Boolean(item.cli_session_id))).toBe(true);
   const dispatches=await api('runs/'+run.id+'/dispatches');
   expect(new Set(dispatches.map((item:{session_id:string})=>item.session_id)).size).toBe(count);
   expect(messages.some(update=>update.type==='output'&&update.event.kind==='usage')).toBe(true);
-});
+},isWindows?40000:undefined);
 
 test('serializes a persistent session across overlapping runs and isolates takeover from the workflow', async () => {
   await connect();
