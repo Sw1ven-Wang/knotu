@@ -57,6 +57,7 @@
 #planningBanner[hidden],.planGrant[hidden]{display:none}
 #planningBanner .planActions{margin:0}
 #planningBanner strong{font-size:13px;margin-right:8px}
+.planExtraControls{color:var(--return-ink);font-weight:650}
 .planLegend{display:inline-flex;gap:4px;flex-wrap:wrap}
 .planLegend span{padding:2px 6px;background:var(--chip);border-radius:6px}
 .planAdded{--plan-mark:#4a7869}

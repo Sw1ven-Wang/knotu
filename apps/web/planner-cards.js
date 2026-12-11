@@ -1,5 +1,6 @@
 const planScopes={'read-only':'只读调查','worktree':'临时隔离 worktree','result-branch':'发布结果分支','current-branch':'直接修改当前工作区'};
 const planPermissions={'read-only':'只读','workspace-write':'工作区内可写','workspace-write-no-shell':'可改工作区（禁用终端）'};
+const planApprovals={none:'不需要人工审批','before-publish':'发布前人工审批',custom:'自定义审批位置'};
 const planStageLabels={queued:'等待 CLI 槽位',running:'正在规划',failed:'规划失败',cancelled:'已取消',interrupted:'服务重启中断',conflict:'草稿需要合并'};
 const runStageLabels={running:'处理中',waiting:'等待委托',done:'已完成',failed:'失败',paused:'已暂停',interrupted:'已中断',cancelled:'已取消'};
 let intentForm,questionForm;
@@ -42,8 +43,9 @@ function restateCard(restatement,interactive,revision,completion){
  const source=restatement;
  if(interactive&&(intentForm?.revision!==revision||intentForm.sessionId!==planningSession?.id))
   intentForm={revision,sessionId:planningSession?.id,scope:source.scope,roles:structuredClone(source.roles),
-   approved:false,open:source.roles.some(role=>role.permission!=='read-only')||source.scope!=='read-only',execution:'fixed'};
- const values=completion?.values||(interactive?intentForm:{scope:source.scope,roles:source.roles,open:false});
+   approved:false,open:source.roles.some(role=>role.permission!=='read-only')||source.scope!=='read-only',execution:'fixed',
+   humanApproval:source.humanApproval??'none'};
+ const values=completion?.values||(interactive?intentForm:{scope:source.scope,roles:source.roles,open:false,humanApproval:source.humanApproval??'none'});
  const choices=role=>completion?.roles.get(role.id);
  const clis=role=>Object.fromEntries((choices(role)?.options.cli.map(option=>option.id)??readyTemplateClis())
   .map(id=>[id,cliTools[id]?.title??id]));
@@ -59,6 +61,8 @@ function restateCard(restatement,interactive,revision,completion){
   (completion?'<p role="status">'+esc(completion.error)+'</p>':short?'<p class="planGoal">'+esc(source.summary)+'</p><ul>'+source.changes.map(item=>'<li>'+esc(item)+'</li>').join('')+'</ul>':
   '<p class="planGoal">'+esc(source.goal)+'</p><dl><dt>交付物</dt><dd>'+esc(source.deliverable)+'</dd><dt>验收</dt><dd>'+esc(source.acceptance)+'</dd></dl>')+
   '<label class="planScope">读写与发布范围'+(interactive?'<select data-plan-scope>'+planOptions(scopes,values.scope)+'</select>':'<strong>'+esc(planScopes[values.scope])+'</strong>')+'</label>'+
+  '<label class="planScope">运行中人工审批'+(interactive?'<select data-plan-approval>'+
+   planOptions(planApprovals,values.humanApproval)+'</select>':'<strong>'+esc(planApprovals[values.humanApproval])+'</strong>')+'</label>'+
   (source.teamSuggestion?'<div class="planAssumptions"><b>建议：动态团队</b><p>'+esc(source.teamSuggestion.reason)+'</p>'+
     (interactive?'<label>编排方式<select data-plan-execution>'+planOptions({fixed:'固定步骤',dynamic:'动态团队'},values.execution)+'</select></label>':'')+'</div>':'')+
   (source.assumptions.length?'<div class="planAssumptions"><b>待确认的假设</b><ul>'+source.assumptions.map(p=>'<li>'+esc(p)+'</li>').join('')+'</ul></div>':'')+
@@ -76,7 +80,7 @@ function restateCard(restatement,interactive,revision,completion){
  const grant=card.querySelector('.planGrant'),submit=planButton(completion?'确认补全并生成草稿':'确认需求，生成草稿',()=>{
   const roles=values.roles.filter(role=>role.permission!=='read-only').map(({id,cli,permission})=>({id,cli,permission}));
   const teamWriter=values.execution==='dynamic'&&values.scope==='result-branch'?'supervisor':undefined;
-  planningAction('confirm-intent',{overrides:{scope:values.scope,roles:values.roles,execution:values.execution},
+  planningAction('confirm-intent',{overrides:{scope:values.scope,roles:values.roles,execution:values.execution,humanApproval:values.humanApproval},
    approval:values.scope==='read-only'?undefined:{scope:values.scope,roles,...(teamWriter?{teamWriter}:{})}});
  },true);
  const update=()=>{
@@ -96,6 +100,7 @@ function restateCard(restatement,interactive,revision,completion){
  };
  card.querySelector('details').ontoggle=e=>{values.open=e.target.open};
  card.querySelector('[data-plan-scope]').onchange=e=>{values.scope=e.target.value;values.roles.forEach((_role,i)=>updatePermissions(i));resetGrant()};
+ card.querySelector('[data-plan-approval]').onchange=e=>{values.humanApproval=e.target.value;update()};
  const execution=card.querySelector('[data-plan-execution]');
  if(execution)execution.onchange=e=>{values.execution=e.target.value;resetGrant()};
  for(const select of card.querySelectorAll('[data-role-cli]'))select.onchange=()=>{
@@ -107,6 +112,14 @@ function restateCard(restatement,interactive,revision,completion){
  grant.querySelector('input').onchange=e=>{values.approved=e.target.checked;update()};
  planActions(card,submit,...(completion?[planButton('取消补全',()=>{intentCompletion=null;paintPlannerMessages()})]:[]));
  update();return card;
+}
+function approvalCompletionCard(issue,message,apply,cancel){
+ const choices=Object.fromEntries(issue.options.map(id=>[id,planApprovals[id]]));
+ const card=planCard('补全信息','clipboard-list','<p role="status">'+esc(message)+'</p>'+
+  '<label class="planScope">审批策略<select>'+planOptions(choices,issue.recommended)+'</select></label>','approvalCompletionCard');
+ const choice=card.querySelector('select');
+ planActions(card,planButton('确认补全并生成草稿',()=>apply(choice.value),true),planButton('取消补全',cancel));
+ return card;
 }
 function outlineCard(turn,interactive){
  const { notes,walkthrough,merged }=turn.output;

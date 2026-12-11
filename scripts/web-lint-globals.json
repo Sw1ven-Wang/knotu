@@ -17,6 +17,7 @@
   "applyNodeChanges": "readonly",
   "applyRun": "readonly",
   "approvalCards": "readonly",
+  "approvalCompletionCard": "readonly",
   "approvalDraftRun": "writable",
   "approvalDrafts": "readonly",
   "area": "readonly",

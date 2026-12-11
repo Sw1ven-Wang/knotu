@@ -85,8 +85,10 @@ test('outline opens a canvas highlighting additions, changes and removals',async
   const web=await loadWeb();
   const draft=webGraph();
   draft.nodes.push({...draft.nodes[1],id:'new',name:'新增审核',x:240,y:280});
+  draft.nodes.push({id:'rework',type:'loop',name:'附加返工',x:320,y:360});
   const session={id:'plan',stage:'awaiting_structure',revision:4,draftRevision:2,draft,
-    diff:{nodes:{added:['new'],changed:['worker'],removed:['old']},
+    intent:{restatement:{humanApproval:'none',controls:[]}},
+    diff:{nodes:{added:['new','rework'],changed:['worker'],removed:['old']},
       edges:{added:[],changed:[],removed:[]},channels:{added:[],changed:[],removed:[]}},
     removed:{nodes:[{id:'old',type:'agent',name:'旧节点',x:218,y:430}]},
     turns:[{id:'outline',status:'done',inputRevision:1,input:{text:''},output:{stage:'plan',notes:'新增审核'}}]};
@@ -96,6 +98,7 @@ test('outline opens a canvas highlighting additions, changes and removals',async
   expect(web.select('#nodes .node.planAdded[data-id=new]').textContent).toContain('新增审核');
   expect(web.select('#nodes .node.planChanged[data-id=worker]').textContent).toContain('worker');
   expect(web.select('#nodes .node.planRemoved').textContent).toContain('旧节点');
+  expect(web.select('.planExtraControls').textContent).toContain('附加返工');
 });
 
 test('run card shows quota countdown and submits extra dispatches for a reserved budget',async()=>{

@@ -388,11 +388,12 @@ if(planning&&inputs.protocol===1){
   role.permission='workspace-write';
   restatement.scope='current-branch';
  }
- if(key==='human-approval-intent'){
+ if(key.startsWith('human-approval-intent')){
   data.stage='restate';
-  data.restatement={...restatement,scope:'result-branch',roles:[{...role,permission:'workspace-write'},
+  data.restatement={...restatement,scope:'result-branch',
+   humanApproval:inputs.request?.includes('不需要人工审批')?'none':'before-publish',roles:[{...role,permission:'workspace-write'},
     {...role,id:'judge',name:'静态审核',responsibility:'核对候选'}]};
- }else if(key==='human-approval-outline'&&allowed.includes('plan')){
+ }else if(key.startsWith('human-approval-outline')&&allowed.includes('plan')){
   const candidate={name:'candidate',source:'worker.artifact',type:'artifact',first:true,rework:true};
   data.stage='plan';
   data.change={reset:true,name:'带人工审批的发布',goal:'实施并核对改动',limit:40,nodes:[
@@ -408,6 +409,13 @@ if(planning&&inputs.protocol===1){
    {from:'judge',to:'human',when:{op:'equals',field:'approved',value:true}},
    {from:'human',to:'end',when:{op:'equals',field:'approved',value:true}},
    {from:'human',to:'rejected',when:{op:'equals',field:'approved',value:false}}]};
+  const omit=key.endsWith('-missing')||key.endsWith('-repair')&&inputs.repair;
+  if(omit){
+   data.change.nodes=data.change.nodes.filter(node=>!['human','rejected'].includes(node.id));
+   delete data.change.nodes.find(node=>node.id==='end').requiredHumanApproval;
+   data.change.edges=data.change.edges.filter(edge=>edge.from!=='human');
+   data.change.edges.find(edge=>edge.to==='human').to='end';
+  }
  }else if(browserExample&&allowed.includes('plan')){
   const accepted=inputs.intent.restatement.roles[0];
   data.stage='plan';

@@ -215,7 +215,7 @@ test.each([false,true])('reconciles a parallel formal edit without losing it (ov
     expect(retry.draft?.nodes.find(node => node.id === 'worker')).toMatchObject({x:89,prompt:'修订任务'});
   } else {
     expect(response.baseVersionId).toBe(saved.versionId);
-    expect(response.turns.at(-1)?.output?.merged).toBe(true);
+    expect(response.turns.at(-1)?.output).toMatchObject({stage:'plan',merged:true});
     expect(response.draft?.nodes.find(node => node.id === 'start')).toMatchObject({x:89});
     expect(response.draft?.nodes.find(node => node.id === 'worker')).toMatchObject({prompt:'修订任务'});
   }
@@ -412,6 +412,8 @@ test.each(['codex','claude','antigravity'])('sends strict schemas for each %s pl
     .toEqual(['clarify','restate']);
   expect(calls.slice(1).map(call=>call.schema.properties.stage.enum)).toEqual([['restate'],['plan']]);
   expect(calls[1].schema.properties.restatement.properties).not.toHaveProperty('execution');
+  expect(calls[1].schema.properties.restatement.properties.humanApproval.anyOf[0].enum)
+    .toEqual(['none','before-publish','custom']);
   const branches=calls[2].schema.properties.change.properties.nodes.anyOf[0].items.anyOf;
   const end=branches.find((branch:{properties:{type:{enum:string[]}}})=>branch.properties.type.enum[0]==='end');
   expect(end.properties).not.toHaveProperty('cli');
@@ -442,7 +444,7 @@ test('plans and persists a gated approval after intent and structure confirmatio
   await initArtifactRepo();
   const {workflow,url,session,versionId}=await begin();
   const stated=await say(url,session,'human-approval-intent','修改代码，静态审核和人工批准后发布');
-  expect(stated.restatement?.scope).toBe('result-branch');
+  expect(stated.restatement).toMatchObject({scope:'result-branch',humanApproval:'before-publish'});
   await api(url+'/confirm-intent','POST',{...revision(stated),requestKey:'no-human-approval-grant'},422);
   await accept(url,stated,'human-approval-outline',{
     approval:{scope:'result-branch',roles:[{id:'worker',cli:'codex',permission:'workspace-write'}]},
@@ -456,6 +458,50 @@ test('plans and persists a gated approval after intent and structure confirmatio
   expect(confirmed.versionId).not.toBe(versionId);
   expect((await api(workflow)).graph.nodes.find((node:{id:string})=>node.id==='end'))
     .toMatchObject({deliver:'worker.artifact',requiredHumanApproval:'human'});
+},12000);
+
+const releaseGrant={scope:'result-branch',roles:[{id:'worker',cli:'codex',permission:'workspace-write'}]};
+test('repairs a model-proposed approval after the user explicitly declines human approval',async()=>{
+  await initArtifactRepo();
+  const {url,session}=await begin();
+  const stated=await say(url,session,'human-approval-intent-none','发布结果分支，不需要人工审批');
+  expect(stated.restatement?.humanApproval).toBe('none');
+  await accept(url,stated,'human-approval-outline-repair',{approval:releaseGrant});
+  const result=await finished(url,'human-approval-outline-repair');
+  expect(result.turns.at(-1)?.repairCount).toBe(1);
+  expect(result.draft?.nodes.some(node=>node.type==='approval'||node.type==='end'&&node.requiredHumanApproval)).toBe(false);
+  const graph=structuredClone(result.draft!);
+  graph.nodes.push({id:'unwanted',name:'额外审批',type:'approval'});
+  const error=await api(url+'/draft','PATCH',{...revision(result),graph},422);
+  expect(error).toMatchObject({code:'incomplete-human-approval',recommended:'none'});
+  await api(url+'/confirm-structure','POST',structure(result));
+},12000);
+
+test('rejects a draft without a requested approval and lets the operator reaffirm or change that policy',async()=>{
+  await initArtifactRepo();
+  const {url,session}=await begin();
+  const stated=await say(url,session,'human-approval-intent','静态审核和人工批准后发布');
+  await accept(url,stated,'human-approval-outline-missing',{approval:releaseGrant});
+  const failed=await finished(url,'human-approval-outline-missing','failed');
+  expect(failed.draft).toBeNull();
+  expect(failed.turns.at(-1)).toMatchObject({repairCount:1,output:{stage:'completion',
+    completion:{code:'incomplete-human-approval',recommended:'before-publish'}}});
+  await api(url+'/turns','POST',{...revision(failed),requestKey:'human-approval-outline-completed-missing',humanApproval:'none'},202);
+  const rebuilt=await finished(url,'human-approval-outline-completed-missing');
+  expect(rebuilt.intent?.restatement.humanApproval).toBe('none');
+  expect(rebuilt.intent?.authorization).toEqual(releaseGrant);
+  await api(url+'/confirm-structure','POST',structure(rebuilt));
+},12000);
+
+test('keeps an already authorized legacy draft confirmable without a stored approval preference',async()=>{
+  await initArtifactRepo();
+  const {url,session}=await begin();
+  const stated=await say(url,session,'human-approval-intent','静态审核和人工批准后发布');
+  await accept(url,stated,'human-approval-outline',{approval:releaseGrant});
+  const planned=await finished(url,'human-approval-outline');
+  app.store.db.prepare("UPDATE planning_sessions SET intent_json=json_remove(intent_json,'$.restatement.humanApproval') WHERE id=?").run(planned.id);
+  expect((await api(url)).intent.restatement).not.toHaveProperty('humanApproval');
+  expect((await api(url+'/confirm-structure','POST',structure(planned))).session.stage).toBe('confirmed');
 },12000);
 
 test('preserves the opt-in for a static read-only question through both planning confirmations',async()=>{

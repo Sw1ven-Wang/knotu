@@ -6,7 +6,7 @@ import { planningExcerpt } from './cli-environment.js';
 import type { Engine, Publish } from './engine.js';
 import { graphFrom } from './graph.js';
 import { mergePlanningGraph } from './planning-merge.js';
-import { acceptIntent, assertPlanBounds, driver, parsePlanningOutput, planningInstructions, planningKeys, planningText } from './planning-protocol.js';
+import { acceptIntent, assertApprovalIntent, assertPlanBounds, driver, parsePlanningOutput, PlanningInputError, planningInstructions, planningKeys, planningText } from './planning-protocol.js';
 import type { Intent, OutputStage, PlanningOutput, Restatement } from './planning-protocol.js';
 import type { ProcessIdentity } from './execution-runner.js';
 import { adapters } from './adapters/index.js';
@@ -25,6 +25,7 @@ type Session = {
 };
 type Request = { kind: 'message' | 'intent' | 'retry-plan'; text?: string; skipClarify?: boolean; cli?: Cli | 'auto'; overrides?: unknown; approval?: unknown };
 type TurnOutput = PlanningOutput & { merged?: true };
+type StoredOutput=TurnOutput|{stage:'completion';completion:PlanningInputError['completion']};
 type Turn = {
   id: string; session_id: string; input_revision: number; request_key: string; request_json: string; cli: Cli;
   status: 'queued' | 'running' | 'done' | 'failed' | 'cancelled' | 'interrupted' | 'conflict';
@@ -71,7 +72,7 @@ export class Planning {
 
   private viewTurn(turn: Turn) {
     const { text, skipClarify, kind } = parse<Request>(turn.request_json);
-    const output = read<TurnOutput>(turn.output_json);
+    const output = read<StoredOutput>(turn.output_json);
     return {
       id: turn.id, requestKey: turn.request_key, inputRevision: turn.input_revision, cli: turn.cli,
       status: turn.status, input: { kind, text, skipClarify }, output, error: turn.error,
@@ -169,14 +170,16 @@ export class Planning {
   }
 
   async input(workflowId: string, data: Record<string,unknown>) {
-    planningKeys(data,['sessionId','expectedRevision','requestKey','text','skipClarify','cli'],'规划输入');
+    planningKeys(data,['sessionId','expectedRevision','requestKey','text','skipClarify','cli','humanApproval'],'规划输入');
     if (data.skipClarify !== undefined && typeof data.skipClarify !== 'boolean') throw new HttpError(400,'跳过澄清设置无效。');
     const request: Request = {
       kind: data.text === undefined && data.skipClarify !== true ? 'retry-plan' : 'message',
       text: data.text === undefined ? undefined : planningText(data.text,'规划输入'),
       skipClarify: data.skipClarify === true ? true : undefined,
       cli: data.cli === undefined ? undefined : driver(data.cli),
+      ...(data.humanApproval===undefined?{}:{overrides:{humanApproval:data.humanApproval}}),
     };
+    if(request.overrides&&request.kind!=='retry-plan')throw new HttpError(400,'仅重试草稿时可调整人工审批策略。');
     return this.enqueue(workflowId,data,request);
   }
 
@@ -224,6 +227,7 @@ export class Planning {
             acceptance,deliverable,maxReworks:bounds.maxReworks,
           });
           draft.uid=workflowId;
+          if(intent.restatement.humanApproval==='before-publish')this.addTeamApproval(draft);
           this.assertDraft(draft,this.store.version(baseVersion),intent,env);
           this.store.db.prepare(`UPDATE planning_sessions SET stage='awaiting_structure',revision=?,accepted_intent_rev=?,
             intent_json=?,restatement_json=?,draft_graph_json=?,draft_revision=?,updated_at=? WHERE id=?`)
@@ -240,6 +244,16 @@ export class Planning {
           .run(revision,JSON.stringify(intent),JSON.stringify(intent.restatement),session.id);
       } else if (request.kind === 'retry-plan') {
         if (session.stage !== 'drafting' || !session.intent_json) throw new HttpError(409,'当前没有可重试的草稿生成回合。');
+        if(request.overrides){
+          const latest=this.store.db.prepare('SELECT output_json FROM planning_turns WHERE session_id=? ORDER BY rowid DESC LIMIT 1').get(session.id);
+          const output=latest?.output_json?parse<StoredOutput>(String(latest.output_json)):null;
+          if(output?.stage!=='completion'||output.completion.code!=='incomplete-human-approval')
+            throw new HttpError(409,'当前草稿没有待补全的审批策略。');
+          const current=parse<Intent>(session.intent_json);
+          const intent=acceptIntent(current.restatement,request.overrides,current.authorization,env);
+          this.store.db.prepare('UPDATE planning_sessions SET accepted_intent_rev=?,intent_json=?,restatement_json=? WHERE id=?')
+            .run(revision,JSON.stringify(intent),JSON.stringify(intent.restatement),session.id);
+        }
       } else {
         if (!request.text && (session.stage !== 'collecting' || session.clarify_rounds === 0)) throw new HttpError(400,'请输入规划需求。');
       }
@@ -254,6 +268,20 @@ export class Planning {
     this.changed(session);
     this.engine.schedulePlanning();
     return { session: this.view(session), turn: this.viewTurn(turn) };
+  }
+
+  private addTeamApproval(graph:Graph){
+    const end=graph.nodes.find(node=>node.type==='end'&&node.id==='end');
+    const accepted=graph.edges.find(edge=>edge.from==='review'&&edge.to==='end');
+    if(end?.type!=='end'||!end.deliver||!accepted)return;
+    end.requiredHumanApproval='human-approval';
+    accepted.to='human-approval';
+    accepted.id='review-human-approval';
+    graph.nodes.push({id:'human-approval',name:'发布前人工审批',type:'approval',
+      inputs:[{name:'candidate',type:'artifact',source:end.deliver,first:true,rework:true}]},
+    {id:'approval-rejected',name:'人工审批未通过',type:'end',deliver:'human-approval.comment'});
+    graph.edges.push({id:'human-approval-end',from:'human-approval',to:'end',op:'equals',field:'approved',value:'true'},
+      {id:'human-approval-rejected',from:'human-approval',to:'approval-rejected',op:'equals',field:'approved',value:'false'});
   }
 
   pendingCount() {
@@ -296,7 +324,7 @@ export class Planning {
       const response = output?.stage === 'plan' ? { stage: output.stage, notes: output.notes } :
         output?.stage === 'restate' ? {
           stage: output.stage, goal: output.restatement.goal, deliverable: output.restatement.deliverable,
-          acceptance: output.restatement.acceptance, scope: output.restatement.scope,
+          acceptance: output.restatement.acceptance, scope: output.restatement.scope,humanApproval:output.restatement.humanApproval,
           assumptions: output.restatement.assumptions, bounds: output.restatement.bounds,
         } : output;
       const entry = JSON.stringify({ text, skipClarify, response });
@@ -393,7 +421,8 @@ export class Planning {
         return;
       }
     } catch (error) {
-      if (!signal.aborted) this.finishFailed(turn,detail(error));
+      if (!signal.aborted) this.finishFailed(turn,detail(error),error instanceof PlanningInputError?
+        {stage:'completion',completion:error.completion}:undefined);
     }
   }
 
@@ -404,17 +433,17 @@ export class Planning {
     return true;
   }
 
-  private finishFailed(turn: Turn, error: string) {
+  private finishFailed(turn: Turn, error: string, output?:StoredOutput) {
     const session = this.store.transaction(() => {
       const session = this.active(turn);
       if (!session) return undefined;
-      this.finish(turn,session,'failed',error);
+      this.finish(turn,session,'failed',error,output);
       return this.requireSession(session.workflow_id,session.id);
     });
     if (session) this.changed(session);
   }
 
-  private finish(turn: Turn, session: Session, status: Turn['status'], error: string | null = null, output?: TurnOutput, stash?: Graph) {
+  private finish(turn: Turn, session: Session, status: Turn['status'], error: string | null = null, output?: StoredOutput, stash?: Graph) {
     this.store.db.prepare('UPDATE planning_turns SET status=?,error=?,output_json=?,stashed_draft_json=? WHERE id=?')
       .run(status,error,output ? JSON.stringify(output) : null,stash ? JSON.stringify(stash) : null,turn.id);
     this.store.db.prepare('UPDATE planning_sessions SET active_turn_id=NULL,revision=revision+1,updated_at=? WHERE id=?')
@@ -458,6 +487,7 @@ export class Planning {
 
   private assertDraft(graph: Graph, base: Graph | undefined, intent: Intent, env: CompilePlanEnv, runnable = true) {
     try {
+      assertApprovalIntent(graph,intent,env,runnable);
       validatePlan(graph,base,{ ...env, authorization: intent.authorization, poolWorkers:intent.restatement.roles },runnable);
       assertPlanBounds(graph,intent,runnable);
       if(runnable){
@@ -468,6 +498,7 @@ export class Planning {
       for (const node of graph.nodes) if (node.type === 'agent' && roles.has(node.id) && roles.get(node.id)!.cli !== node.cli)
         throw Error(node.name+'：执行 CLI 与已确认意图不一致。');
     } catch (error) {
+      if(error instanceof PlanningInputError)throw error;
       throw new HttpError(422,detail(error));
     }
   }

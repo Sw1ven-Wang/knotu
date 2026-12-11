@@ -1,16 +1,18 @@
-import { modelRestatementKeys } from './planning-schema.js';
-import { assertPlanRole, samePlanValue } from '@knotu/core';
+import { humanApprovalPolicies, modelRestatementKeys, planningControls } from './planning-schema.js';
+import { assertPlanRole, gitDeliverySources, phaseRule, samePlanValue, schema, worktreeDefaults } from '@knotu/core';
 import type { Cli, CompilePlanEnv, Data, Graph, PlanAuthorization, PlanningRole, PlanningScope } from '@knotu/core';
 import { cliIds } from './runner.js';
 import { HttpError } from './store.js';
 
 export type Question = { category: 'access' | 'acceptance' | 'input'; text: string; options: string[] };
 type Role = PlanningRole & { name: string; responsibility: string };
+export type HumanApproval = typeof humanApprovalPolicies[number];
 export type Restatement = {
   goal: string; deliverable: string; acceptance: string;
   scope: PlanningScope; assumptions: string[]; roles: Role[];
   bounds: { limit: number; maxReworks?: number }; summary?: string; changes?: string[];
   teamSuggestion?: {reason:string}; execution?:'fixed'|'dynamic';
+  humanApproval?:HumanApproval; controls?: (typeof planningControls[number])[];
 };
 export type PlanningOutput =
   | { stage: 'clarify'; questions: Question[]; notes?: string }
@@ -31,7 +33,8 @@ function incompleteIntent(message:string, values:Restatement, env:CompilePlanEnv
   const dynamic=values.execution==='dynamic';
   const scopeOptions=scopes.filter(scope=>(env.gitWorkspace||scope!=='worktree'&&scope!=='result-branch')&&
     (!dynamic||scope==='read-only'||scope==='result-branch'));
-  const scope=scopeOptions.includes(values.scope)?values.scope:scopeOptions[0];
+  const scope=values.humanApproval==='before-publish'&&scopeOptions.includes('result-branch')?'result-branch':
+    scopeOptions.includes(values.scope)?values.scope:scopeOptions[0];
   const cli=env.enabledClis.map(id=>({id,permissions:permissions.filter(permission=>{
     try { assertPlanRole({id:'role',cli:id,permission},env);return true; }
     catch { return false; }
@@ -106,6 +109,8 @@ function restatement(value: unknown, env?: CompilePlanEnv): Restatement {
     goal: planningText(raw.goal,'目标',3000), deliverable: planningText(raw.deliverable,'交付物',1000),
     acceptance: planningText(raw.acceptance,'验收',1000), scope, roles, assumptions: stringList(raw.assumptions,12),
     bounds: { limit, ...(maxReworks === undefined ? {} : { maxReworks:integer(maxReworks,1,1000,'返工上限') }) },
+    humanApproval:select(raw.humanApproval??'none',humanApprovalPolicies,'人工审批策略'),
+    controls:[...new Set(bounded(raw.controls??[],0,3,item=>select(item,planningControls,'控制节点')))],
     ...(raw.summary === undefined ? {} : { summary: planningText(raw.summary,'改动摘要',500) }),
     ...(raw.changes === undefined ? {} : { changes: stringList(raw.changes,20) }),
     ...(suggestion?{teamSuggestion:{reason:planningText(suggestion.reason,'动态团队建议理由',500)}}:{}),
@@ -158,10 +163,16 @@ export function parsePlanningOutput(raw: Data, allowed: OutputStage[], env: Comp
 
 export function acceptIntent(current: Restatement, overrides: unknown, approval: unknown, env: CompilePlanEnv): Intent {
   const changes = overrides === undefined ? {} : planningObject(overrides,'复述调整');
-  planningKeys(changes,['scope','roles','bounds','execution'],'复述调整');
+  planningKeys(changes,['scope','roles','bounds','execution','humanApproval'],'复述调整');
   // Validate the submitted form's shape before using it to offer alternatives.
   const updated = restatement({ ...current, ...changes });
-  try { assertRestatementChoices(updated,env); }
+  if(updated.humanApproval==='before-publish'&&!env.gitWorkspace)
+    throw approvalChoice('发布前审批需要有提交的 Git 仓库。可选择不审批或自定义审批。','read-only','custom');
+  try {
+    assertRestatementChoices(updated,env);
+    if(updated.humanApproval==='before-publish'&&updated.scope!=='result-branch')
+      throw new HttpError(422,'发布前审批需要选择发布结果分支。');
+  }
   catch (error) {
     if(error instanceof HttpError&&error.status===422)throw incompleteIntent(error.message,updated,env);
     throw error;
@@ -176,6 +187,47 @@ export function acceptIntent(current: Restatement, overrides: unknown, approval:
   if (updated.scope !== 'read-only' && !samePlanValue(approval,authorization))
     throw incompleteIntent('请明确确认写入范围及获准写入的节点、CLI 和权限。',updated,env);
   return { restatement: updated, authorization };
+}
+
+export function approvalChoice(message:string,scope:PlanningScope,recommended:HumanApproval) {
+  return new PlanningInputError(message,{code:'incomplete-human-approval',
+    options:humanApprovalPolicies.filter(policy=>policy!=='before-publish'||scope==='result-branch'),recommended});
+}
+
+export function assertApprovalIntent(graph:Graph,intent:Intent,env:CompilePlanEnv,runnable:boolean) {
+  const {humanApproval,scope}=intent.restatement;
+  const approvals=graph.nodes.filter(node=>node.type==='approval');
+  const ends=graph.nodes.filter(node=>node.type==='end');
+  if(humanApproval==='none'&&(approvals.length||ends.some(node=>node.requiredHumanApproval)))
+    throw approvalChoice('已确认不需要人工审批。请移除 approval 节点和 requiredHumanApproval，并重新连接交付或返工路径。',scope,'none');
+  if(humanApproval==='before-publish'&&runnable){
+    const effective=worktreeDefaults(graph,env.gitWorkspace);
+    const publications=ends.filter(end=>gitDeliverySources(effective,end.id).length);
+    if(!publications.length||publications.some(end=>{
+      const approval=approvals.find(node=>node.id===end.requiredHumanApproval);
+      if(!approval)return true;
+      const sources=gitDeliverySources(effective,end.id).flatMap(node=>schema(node).flatMap(field=>{
+        const aliases=[node.id+'.'+field.name,...(field.publish?['var.'+field.publish]:[])];
+        return field.type==='artifact'&&aliases.includes(end.deliver??'')?aliases:[];
+      }));
+      const reviewers=new Set(graph.nodes.filter(node=>node.type==='agent'&&node.permission==='read-only'&&!node.team&&
+        schema(node).some(field=>field.name==='approved'&&field.type==='boolean')&&
+        node.inputs?.some(input=>input.type==='artifact'&&input.first&&input.rework&&sources.includes(input.source))).map(node=>node.id));
+      const visited=new Set(graph.nodes.filter(node=>node.type==='start').map(node=>node.id));
+      for(const node of visited){
+        if(node===approval.id)return true;
+        for(const edge of graph.edges){
+          if(edge.from!==node)continue;
+          if((['first','rework'] as const).some(phase=>{
+            const rule=phaseRule(edge,phase);
+            return rule.op!=='never'&&!(reviewers.has(node)&&rule.op==='equals'&&rule.field==='approved'&&rule.value==='true');
+          }))visited.add(edge.to);
+        }
+      }
+      return false;
+    }))
+      throw approvalChoice('已确认发布前人工审批。请在静态审核通过后添加绑定同一候选产物的 approval，并为每个 Git 发布 end 设置 requiredHumanApproval。',scope,'before-publish');
+  }
 }
 
 export function assertPlanBounds(graph: Graph, intent: Intent, runnable = true) {
@@ -212,7 +264,7 @@ const patchInstructions = [
   '只读任务池 pool 使用已确认的只读角色 ID 作为 worker，工人可无流程连线。显式选择上游数组 source 或静态 items（对象数组，支持 description 和业务 taskId），maxConcurrent 为 1–4，maxRetries 为 0 或 1。输出 results、failedCount、succeededCount、totalCount、allSucceeded，可以按 failedCount 分支。每次工人尝试占一个 Run 步数，另为池聚合留一步。',
   '仅在需要用户运行中补充信息时，为静态只读 Agent 或已确认的独立可写 worktree 节点显式设置 allowAskUser:true。主管、共享可写步骤和运行测试的审核不支持提问。',
   '可运行测试的候选审核使用 reviewTests:true、read-only、fresh。只有 environment.capabilities[cli].reviewTests 为 true 时启用；其他环境采用普通只读审核，并在审核任务和说明中明确只检查候选差异。',
-  '人工审批节点 approval 可声明 inputs 与说明 prompt，固定输出 approved:boolean 和 comment:string。将 approved=true 连至发布，approved=false 连至返工或报告。用于 Git 发布时，先做同一 Git 候选的静态审核，只在静态审核通过后进入绑定该产物的人工审批，并给发布 end 设置 requiredHumanApproval 为审批节点 ID。人工审批由操作者在运行中决定，不能代替写入授权、静态审核或确认流程。',
+  '严格依据 intent.restatement.humanApproval。none 时禁止 approval 和 requiredHumanApproval。before-publish 时每条 Git 发布路径须先通过同候选静态审核，再经绑定该产物的人工审批，并给发布 end 设置 requiredHumanApproval 为审批节点 ID。custom 只按已确认的具体审批要求布置。不得加入意图未要求的人工审批。approval 可声明 inputs 和 prompt，固定输出 approved:boolean、comment:string。approved=true 连至发布，approved=false 连至返工或报告。人工审批不能代替写入授权、静态审核或确认流程。',
   '字段格式 {name,type,note?,publish?}，输入格式 {name,type,source,first,rework}。类型为 string、number、boolean、object、array、artifact。输入绑定直接上游 节点ID.字段名 或 var.goal、var.material、var.round、var.incoming 及已发布变量。返工专用输入 first:false。end.deliver 是一个字符串，确切格式是 "节点ID.字段名"，例如 "review.report"。字段必须由实际可到达的上游节点声明。',
   '边为 {from,to,when?,first?,rework?,inputMap?,bindings?,fieldMap?}。when、first、rework 使用条件对象 {op,field?,value?,expr?}，禁用某轮请用 {"op":"never"}。op 为 always、never、equals、gte、lt、contains、round、custom，自定义例 out.score >= 80。fieldMap 格式 {outputs:[字段名],inputs:[字段名],links:[{source,target,key?}],messageFields?,reducers?}。publish 是字符串变量名（如 "reviewState"），不要写布尔值。',
   '通道 {id,from,to,kinds:["delegate"、"message" 或 "ask"],maxCalls}。ask 仅授予咨询权。用 knotu_ask 请求独立只读答复，答复不会推进目标节点。讨论配置 participants, moderator?, topic 或 topicSource, inputs?, maxRounds,endWhen,keepRecentRounds。joinMode 只能为 "all" 或 "any"。并行分支汇合通常用 {"type":"join","joinMode":"all","pairMode":"task"}，按同一任务编号配对。pairMode 只接受 "task"（默认）或 "arrival"（按到达顺序）。循环必须经过 loop，并配置 maxReworks。',
@@ -230,7 +282,8 @@ export function planningInstructions(allowed: OutputStage[]) {
     '本轮必须复述，用 assumptions 列出尚未解决的假设。';
   return [
     intro, clarify,
-    '其余情况返回 {"stage":"restate","restatement":{"goal":"目标","deliverable":"交付物","acceptance":"验收","scope":"read-only","assumptions":[],"roles":[{"id":"节点ID","name":"角色名称","cli":"codex","permission":"read-only","responsibility":"职责"}],"bounds":{"limit":60}}}。',
+    '其余情况返回 {"stage":"restate","restatement":{"goal":"目标","deliverable":"交付物","acceptance":"验收","scope":"read-only","humanApproval":"none","controls":[],"assumptions":[],"roles":[{"id":"节点ID","name":"角色名称","cli":"codex","permission":"read-only","responsibility":"职责"}],"bounds":{"limit":60}}}。',
+    '复述必须体现用户对运行中人工审批的要求。明确不要或未提及，一律选 humanApproval:none（发布结果分支也如此，独立静态审核仍须保留）。明确要求在 Git 发布前人工批准则用 before-publish。其他人工审批位置用 custom，并在验收或假设中写明位置和用途。controls 只列出需求已明确的 loop、discussion、pool。静态 Agent 审核、用户对规划的两次确认和运行中人工审批是三种操作。',
     'scope 选 read-only、worktree（临时隔离工作区）、result-branch（发布结果分支）或 current-branch（直接写当前工作区）。写入须用户确认。bounds 仅含 limit 和可选的 maxReworks。简短的 summary 和 changes 写在 restatement 内。外层只放 stage、restatement 和可选 notes。改工作流时保留现有角色 ID。用户尚未确认，严禁输出 change。',
     '请使用 environment 给出的工作区、Git、CLI、沙箱与提供方事实，勿对这些提问。用户可在复述后调整权限和范围。',
     '若下一步需根据发现临时分工，可在 restatement 加入 teamSuggestion:{reason:"为什么适合运行时招募"}。修改代码时使用 result-branch 范围并提及独立只读审核。由用户选择编排方式。',

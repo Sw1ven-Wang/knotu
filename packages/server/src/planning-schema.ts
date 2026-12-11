@@ -50,11 +50,14 @@ const change=object({},{
   removeNodes:array(string),removeEdges:array(object(endpoint)),removeChannels:array(string),
   channels:array(object({id:string,...endpoint,kinds:array(enumeration('delegate','message','ask')),maxCalls:integer})),
 });
+export const humanApprovalPolicies=['none','before-publish','custom'] as const;
+export const planningControls=['loop','discussion','pool'] as const;
 const restatement=object({
   goal:string,deliverable:string,acceptance:string,scope:enumeration('read-only','worktree','result-branch','current-branch'),
   assumptions:array(string),roles:array(object({id:string,name:string,cli,permission,responsibility:string})),
   bounds:object({limit:integer},{maxReworks:integer}),
-},{summary:string,changes:array(string),teamSuggestion:object({reason:string})});
+},{humanApproval:enumeration(...humanApprovalPolicies),controls:array(enumeration(...planningControls)),
+  summary:string,changes:array(string),teamSuggestion:object({reason:string})});
 export const modelRestatementKeys=Object.keys(restatement.properties as object);
 const questions=array(object({category:enumeration('access','acceptance','input'),text:string,options:array(string)}));
 

@@ -2,6 +2,7 @@ let panelView=sessionStorage.getItem('knotu.panel.'+graph.uid)||'chat';
 let planningSession=null,canvasDraft=null,plannerDriverChoice='auto',plannerText=cliStarters[graph.starterId]?.request||'';
 let plannerBusy=false,plannerError='',planningSync=0,planningDeferred=false,olderTurns=[];
 let intentCompletion=null;
+let approvalCompletion=null,dismissedApprovalCompletion=null;
 let runProgress=new Map(),runProgressTimer;
 const planPath=()=> 'workflows/'+graph.uid+'/planning';
 const planRevision=(session=planningSession)=>({sessionId:session.id,expectedRevision:session.revision});
@@ -25,7 +26,7 @@ function updatePlanningSession(session,{fromSave=false}={}){
  const last=planningSession;
  if(last?.id===session?.id&&last?.revision>session?.revision)return;
  planningSession=session;
- if(last?.id!==session?.id||last?.revision!==session?.revision)intentCompletion=null;
+ if(last?.id!==session?.id||last?.revision!==session?.revision){intentCompletion=null;approvalCompletion=null}
  if(last?.id!==session?.id){olderTurns=[];if(session?.driverCli)plannerDriverChoice=session.driverCli}
  if(fromSave){paintPlanningBanner();paintPlannerMessages();return}
  if(running||drag||(dlg.open&&dlg.querySelector('form'))){planningDeferred=true;paintPlannerMessages();return}
@@ -126,18 +127,26 @@ function planningAction(action,payload={},method='POST'){
   try{
    const result=await cliApi(planPath()+'/'+action,method,{...planRevision(session),...(method==='POST'?{requestKey:key()}:{}),...payload});
    intentCompletion=null;
+   approvalCompletion=null;
    updatePlanningSession(result.session||result);
   }catch(error){
-   if(action!=='confirm-intent'||error.status!==422||error.data?.code!=='incomplete-intent'||
-    planningSession.id!==session.id||planningSession.revision!==session.revision)throw error;
+   if(action!=='confirm-intent'||error.status!==422||
+    planningSession?.id!==session.id||planningSession.revision!==session.revision)throw error;
+   if(error.data?.code==='incomplete-human-approval'){
+    intentCompletion=null;
+    approvalCompletion={issue:error.data,message:error.message,payload};
+    return;
+   }
+   if(error.data?.code!=='incomplete-intent')throw error;
    const {missing,scope}=error.data;
    const roles=new Map(missing.map(role=>[role.roleId,role]));
-   const values={...session.restatement,...payload.overrides,scope:scope.current,approved:false,open:true};
+   const values={humanApproval:'none',...session.restatement,...payload.overrides,scope:scope.current,approved:false,open:true};
    values.roles=values.roles.map(role=>{
     const {cli,permission}=roles.get(role.id).recommended;
     return {...role,cli,permission};
    });
    intentCompletion={roles,scope,values,error:error.message};
+   approvalCompletion=null;
   }
  });
 }
@@ -282,12 +291,28 @@ function paintPlanningBanner(){
    (gates.length?'。Git 发布仍需同 SHA 静态审核，并经过 '+gates.map(end=>names.get(end.requiredHumanApproval)+' → '+end.name).join('、')+'。':'');
   banner.append(summary);
  }
+ const extra=unrequestedPlanningControls();
+ if(extra.length){
+  const summary=document.createElement('p');
+  summary.className='planExtraControls';
+  summary.textContent='意图未明确要求的新增控制节点 · '+extra.map(node=>node.name).join('、');
+  banner.append(summary);
+ }
  const confirm=planButton('确认结构',confirmPlanningStructure,true);confirm.disabled=!canConfirm;
  const actions=[planButton('放弃草稿',abandonPlanning),confirm];
  if(canvasDraft.formalConflict)actions.unshift(planButton('对照正式版本',reviewPlanningBase));
  if(canvasDraft.conflict)actions.unshift(planButton('加载对方草稿',()=>resolvePlanningEdit(false)),planButton('保留本页编辑',()=>resolvePlanningEdit(true)));
  else if(canvasDraft.unsaved)actions.unshift(planButton('重试保存',()=>save().catch(()=>{})));
  planActions(banner,...actions);
+}
+function unrequestedPlanningControls(){
+ const intent=planningSession?.intent?.restatement;
+ const additions=canvasDraft?.diff?.nodes?.added??[];
+ if(!intent)return [];
+ return graph.nodes.filter(node=>additions.includes(node.id)&&(
+  node.type==='approval'?intent.humanApproval!=='custom'&&(intent.humanApproval!=='before-publish'||
+   !graph.nodes.some(end=>end.type==='end'&&end.requiredHumanApproval===node.id)):
+   ['loop','discussion','pool'].includes(node.type)&&!intent.controls?.includes(node.type)));
 }
 function appendPlannerMessage(list,text){
  const row=document.createElement('article');row.className='chatMessage userMessage';
@@ -342,10 +367,13 @@ function paintPlannerMessages(){
   else if(output?.stage==='clarify')card=clarifyCard(turn,idle&&turn===last&&planningSession.stage==='collecting');
   else if(output?.stage==='restate'){
    const current=turn===currentRestate&&planningSession.stage==='awaiting_intent';
-   card=restateCard(current?planningSession.restatement:output.restatement,idle&&current&&!intentCompletion,planningSession.revision);
+   card=restateCard(current?planningSession.restatement:output.restatement,idle&&current&&!intentCompletion&&!approvalCompletion,planningSession.revision);
   }else if(output?.stage==='plan')card=outlineCard(turn,idle&&turn===currentOutline&&planningSession.stage==='awaiting_structure');
   if(card){card.dataset.revision=planningSession.revision;list.append(card)}
-  if(!output&&turn===last&&!['queued','running','done'].includes(turn.status)){
+  if(turn===last&&output?.stage==='completion'&&idle&&planningSession.stage==='drafting'&&turn.id!==dismissedApprovalCompletion){
+   list.append(approvalCompletionCard(output.completion,turn.error,humanApproval=>planningAction('turns',{humanApproval,cli:plannerDriverChoice}),
+    ()=>{dismissedApprovalCompletion=turn.id;paintPlannerMessages()}));
+  }else if((!output||output.stage==='completion')&&turn===last&&!['queued','running','done'].includes(turn.status)){
    const retryDraft=idle&&planningSession.stage==='drafting';
    const state=planCard(retryDraft&&turn.status==='failed'?'草稿生成失败':planStageLabels[turn.status]||'规划状态',
     'activity','<p>'+esc(turn.error||'可以继续调整规划。')+'</p>'+
@@ -357,6 +385,12 @@ function paintPlannerMessages(){
  }
  if(idle&&intentCompletion&&planningSession?.stage==='awaiting_intent')
   list.append(restateCard(planningSession.restatement,true,planningSession.revision,intentCompletion));
+ if(idle&&approvalCompletion&&planningSession?.stage==='awaiting_intent'){
+  const {issue,message,payload}=approvalCompletion;
+  list.append(approvalCompletionCard(issue,message,humanApproval=>planningAction('confirm-intent',{
+   ...payload,overrides:{...payload.overrides,humanApproval},
+  }),()=>{approvalCompletion=null;paintPlannerMessages()}));
+ }
  if(idle&&last?.status==='conflict'&&planningSession.stage==='drafting')list.append(planButton('基于正式版本重试',()=>planningAction('turns',{})));
  if(planningSession?.stage==='confirmed')list.append(planCard('结构已确认','circle-check','<p>已保存正式工作流。</p>','confirmedPlan'));
  if(plannerBusy||planningSession?.activeTurnId){
