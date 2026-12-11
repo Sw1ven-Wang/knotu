@@ -44,6 +44,7 @@ export class RunCompletion {
       this.ctx.store.db.prepare("UPDATE dispatches SET status='cancelled',ended_at=? WHERE run_id=? AND status IN ('running','waiting','interrupted','retrying')")
         .run(this.ctx.store.timestamp(), id);
       this.ctx.channelFlow.cancelChannels(id,true);
+      this.ctx.store.db.prepare("UPDATE discussions SET status='cancelled' WHERE run_id=? AND status IN ('running','interrupted')").run(id);
       this.ctx.store.cancelHumanRequests(id);
       this.ctx.pool.cancel(id);
       this.ctx.artifactFlow.logFinished(id, state, graph);

@@ -326,12 +326,7 @@ export class Engine {
     const cleanup = this.recovery.blockedProcesses(row.workflow_id)[0];
     if (cleanup) {
       if (!this.store.dispatches(id).some(item=>this.active.has(item.id))) {
-        this.store.transaction(()=>{
-          this.store.db.prepare("UPDATE dispatches SET status='interrupted',ended_at=? WHERE run_id=? AND status='waiting' AND NOT (wait_reason IN ('human','submission') AND process_clean=1 AND cleanup_error IS NULL)").run(this.store.timestamp(),id);
-          this.channelFlow.cancelChannels(id,false,true);
-          this.store.writeRun(id,this.store.restoreHumanWait(id,this.store.restorePoolWait(id,resume(state))),'paused',cleanup.reason);
-        });
-        this.changed(id);
+        this.lifecycle.pause(id,cleanup.reason);
       }
       return false;
     }
@@ -481,8 +476,14 @@ export class Engine {
     const controller = new AbortController();
     const done = Promise.resolve().then(() => operation(controller.signal)).catch(onError).finally(() => {
       this.active.delete(id);
-      if(!this.crashing&&this.store.dispatch(id)?.turn_kind==='pool_item'&&
-        this.store.transaction(()=>this.store.resumeCleanPoolItems(id)))this.changed(this.store.dispatch(id)!.run_id);
+      if(!this.crashing){
+        const dispatch=this.store.dispatch(id);
+        if(dispatch?.turn_kind==='pool_item'&&this.store.transaction(()=>this.store.resumeCleanPoolItems(id))||
+          dispatch?.turn_kind==='delegate'&&this.store.transaction(()=>this.store.resumeStaticDelegate(id))){
+          this.dispatchEvent(dispatch!,'retried');
+          this.changed(dispatch!.run_id);
+        }
+      }
       this.retryWaits.delete(id);
       if(this.sharedWriter===id)this.sharedWriter=undefined;
       if(!this.closed)this.maintenance.cleanWorktrees();

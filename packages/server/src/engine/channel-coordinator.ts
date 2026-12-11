@@ -41,7 +41,9 @@ export class Channels {
     this.ctx.changed(row.id);
   }
 
-  cancelChannels(id:string, preserveMailbox=false, preserveTeam=false){
+  cancelChannels(id:string, preserveMailbox=false, preserveTeam=false, preserveStatic=false){
+    if(preserveStatic)this.ctx.store.suspendStaticChannels(id);
+    else
     this.ctx.store.db.prepare(`UPDATE delegations SET status='cancelled',team_reserved=0 WHERE run_id=? AND status IN ('queued','running','interrupted')`+
       (preserveTeam?' AND team_id IS NULL':'')).run(id);
     if(preserveTeam)this.ctx.store.db.prepare("UPDATE delegations SET status='interrupted',team_reserved=0 WHERE run_id=? AND team_id IS NOT NULL AND status='running'").run(id);

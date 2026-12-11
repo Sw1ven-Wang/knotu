@@ -139,11 +139,11 @@ export class AgentChannels {
   }
 
   pending(dispatchId:string) {
-    return Boolean(this.store.db.prepare("SELECT 1 FROM delegations WHERE parent_dispatch_id=? AND status IN ('queued','running') LIMIT 1").get(dispatchId));
+    return Boolean(this.store.db.prepare("SELECT 1 FROM delegations WHERE parent_dispatch_id=? AND status IN ('queued','running','interrupted') LIMIT 1").get(dispatchId));
   }
 
   pendingAsk(dispatchId:string) {
-    return Boolean(this.store.db.prepare("SELECT 1 FROM delegations WHERE parent_dispatch_id=? AND mode='ask' AND status IN ('queued','running') LIMIT 1").get(dispatchId));
+    return Boolean(this.store.db.prepare("SELECT 1 FROM delegations WHERE parent_dispatch_id=? AND mode='ask' AND status IN ('queued','running','interrupted') LIMIT 1").get(dispatchId));
   }
 
   results(dispatchId:string,mode:'delegate'|'ask'='delegate') {

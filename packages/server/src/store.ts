@@ -568,6 +568,43 @@ export class Store {
     return {...state,running:state.queue.filter(token=>reserved.has(token.uid)).map(token=>token.uid)};
   }
 
+  suspendStaticChannels(runId?:string){
+    const scope=runId??null;
+    this.db.prepare(`UPDATE delegations SET status=CASE WHEN EXISTS (
+      SELECT 1 FROM dispatches p WHERE p.id=parent_dispatch_id AND p.status='waiting'
+        AND p.wait_reason IN ('ask','delegation') AND p.process_clean=1 AND p.cleanup_error IS NULL
+    ) THEN CASE WHEN status='running' THEN 'interrupted' ELSE status END ELSE 'cancelled' END
+      WHERE team_id IS NULL AND status IN ('queued','running','interrupted') AND (? IS NULL OR run_id=?)`).run(scope,scope);
+    this.db.prepare(`UPDATE dispatches SET status='interrupted' WHERE id IN (
+      SELECT child_dispatch_id FROM delegations WHERE status='interrupted' AND team_id IS NULL
+      AND (? IS NULL OR run_id=?)) AND status='cancelled'`).run(scope,scope);
+  }
+
+  staticInterruptedDelegate(id:string){
+    return this.db.prepare(`SELECT g.id,g.run_id,g.mode,g.to_node FROM delegations g JOIN dispatches d ON d.id=g.child_dispatch_id
+      JOIN dispatches p ON p.id=g.parent_dispatch_id WHERE g.team_id IS NULL AND g.status='interrupted' AND d.id=?
+      AND p.status='waiting' AND d.status='interrupted'`).get(id);
+  }
+
+  resumeStaticDelegate(id:string,explicit=false){
+    const assignment=this.staticInterruptedDelegate(id),dispatch=this.dispatch(id);
+    if(!assignment||dispatch?.process_clean!==1||dispatch.cleanup_error)return false;
+    if(!explicit&&assignment.mode!=='ask'){
+      const node=this.graphForRun(this.run(String(assignment.run_id))).nodes.find(node=>node.id===assignment.to_node);
+      if(node?.type!=='agent'||node.permission!=='read-only')return false;
+    }
+    this.db.prepare("UPDATE delegations SET status='queued',child_dispatch_id=NULL WHERE id=?").run(String(assignment.id));
+    this.db.prepare("UPDATE dispatches SET status='retried' WHERE id=?").run(id);
+    return true;
+  }
+
+  restoreChannelWait(id:string,state:RunState):RunState{
+    const waiting=new Set(this.dispatches(id).filter(d=>d.turn_kind==='workflow'&&d.status==='waiting'&&
+      (d.wait_reason==='ask'||d.wait_reason==='delegation'||d.wait_reason==='meeting')).map(d=>d.token_id));
+    const reserved=new Set([...state.running,...waiting]);
+    return {...state,running:state.queue.filter(token=>reserved.has(token.uid)).map(token=>token.uid)};
+  }
+
   resumeCleanPoolItems(dispatchId?:string){
     const rows=this.db.prepare(`SELECT d.id FROM dispatches d JOIN pool_items i ON i.current_dispatch_id=d.id
       JOIN pool_activations a ON a.id=i.activation_id WHERE a.status='active' AND i.status='interrupted'
@@ -605,14 +642,17 @@ export class Store {
       this.db.prepare(`UPDATE dispatches SET status='interrupted',ended_at=?
         WHERE status IN ('running','waiting','retrying') AND NOT (status='waiting' AND (
           (${quotaPaused} AND coalesce(wait_reason,'') IN ('delegation','meeting','ask')) OR
+          (team_id IS NULL AND wait_reason IN ('ask','delegation') AND process_clean=1 AND cleanup_error IS NULL) OR
           (wait_reason IN ('human','submission') AND process_clean=1 AND cleanup_error IS NULL)
         ))`).run(now);
       this.db.exec("UPDATE pool_items SET status='interrupted',attempts=max(0,attempts-1),interruptions=interruptions+1,error='Weave 已重启。' WHERE status='running'");
       this.resumeCleanPoolItems();
-      this.db.exec(`UPDATE delegations SET status='cancelled',team_reserved=0 WHERE team_id IS NULL AND status IN ('queued','running') AND NOT (${quotaPaused});
-        UPDATE delegations SET status='interrupted',team_reserved=0 WHERE team_id IS NOT NULL AND status='running';
+      this.suspendStaticChannels();
+      for(const {child_dispatch_id} of this.db.prepare("SELECT child_dispatch_id FROM delegations WHERE team_id IS NULL AND status='interrupted'").all())
+        if(typeof child_dispatch_id==='string')this.resumeStaticDelegate(child_dispatch_id);
+      this.db.exec(`UPDATE delegations SET status='interrupted',team_reserved=0 WHERE team_id IS NOT NULL AND status='running';
         UPDATE mailbox SET status='cancelled',team_reserved=0 WHERE status='queued' AND team_id IS NULL AND NOT (${quotaPaused});`);
-      for (const id of ids) this.writeRun(id, this.restorePoolWait(id,this.restoreHumanWait(id,reset(this.state(this.run(id))))), 'paused', this.dispatches(id).find(dispatch=>dispatch.cleanup_error)?.cleanup_error ?? 'Weave 已重启，请确认后重试。');
+      for (const id of ids) this.writeRun(id, this.restoreChannelWait(id,this.restorePoolWait(id,this.restoreHumanWait(id,reset(this.state(this.run(id)))))), 'paused', this.dispatches(id).find(dispatch=>dispatch.cleanup_error)?.cleanup_error ?? 'Weave 已重启，请确认后重试。');
     });
   }
 }

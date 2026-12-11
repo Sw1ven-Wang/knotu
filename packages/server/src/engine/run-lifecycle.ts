@@ -100,20 +100,25 @@ export class RunLifecycle {
       if (row.status !== 'running') return [];
       const dispatches = this.ctx.store.dispatches(id).filter(item =>
         (item.status==='running'||item.status==='waiting')&&
-        !(item.status==='waiting'&&(item.wait_reason==='human'||item.wait_reason==='submission')&&item.process_clean===1&&!item.cleanup_error));
+        !(item.status==='waiting'&&(item.wait_reason==='human'||item.wait_reason==='submission'||
+          !item.team_id&&(item.wait_reason==='ask'||item.wait_reason==='delegation'))&&item.process_clean===1&&!item.cleanup_error));
       const stop=this.ctx.store.db.prepare("UPDATE dispatches SET status=?,ended_at=? WHERE id=?");
       for(const dispatch of dispatches){
-        dispatch.status=this.ctx.pool.interrupt(dispatch.id)||this.ctx.humanRequests.pendingQuestion(dispatch.id)?'interrupted':'cancelled';
+        dispatch.status=this.ctx.pool.interrupt(dispatch.id)||this.ctx.humanRequests.pendingQuestion(dispatch.id)||dispatch.turn_kind==='discussion'&&!dispatch.team_id?'interrupted':'cancelled';
         stop.run(dispatch.status,this.ctx.store.timestamp(),dispatch.id);
       }
-      this.ctx.channelFlow.cancelChannels(id,false,true);
+      this.ctx.channelFlow.cancelChannels(id,false,true,true);
+      for(const dispatch of dispatches){
+        dispatch.status=this.ctx.store.dispatch(dispatch.id)!.status;
+        if(dispatch.turn_kind==='delegate'&&!this.ctx.active.has(dispatch.id))this.ctx.store.resumeStaticDelegate(dispatch.id);
+      }
       this.ctx.supervisors.suspend(id);
       for(const dispatch of dispatches)this.ctx.sessions.idle(dispatch.session_id);
       const manual=row.manual_replay||dispatches.some(dispatch=>dispatch.side_effects);
       if(manual)this.ctx.store.requireManualReplay(id);
       const pauseReason=manual&&!manualReplayRequired(reason)?reason+' '+manualReplayNotice:reason;
       const previous=this.ctx.store.state(row);
-      const state=this.ctx.store.restoreHumanWait(id,this.ctx.store.restorePoolWait(id,resume(previous)));
+      const state=this.ctx.store.restoreChannelWait(id,this.ctx.store.restoreHumanWait(id,this.ctx.store.restorePoolWait(id,resume(previous))));
       if(manual&&previous.failedNode){
         state.failedNode=previous.failedNode;
         state.failure=previous.failure;
@@ -185,10 +190,10 @@ export class RunLifecycle {
       const allDispatches = this.ctx.store.dispatches(id);
       const blocked = allDispatches.find(dispatch => dispatch.cleanup_error && (!retryId || dispatch.id === retryId));
       if (blocked) throw new HttpError(409, blocked.cleanup_error!);
-      const interrupted = allDispatches.filter(dispatch => dispatch.status === 'interrupted' && (dispatch.turn_kind === 'workflow'||dispatch.turn_kind==='pool_item'||dispatch.turn_kind==='discussion'&&!dispatch.team_id));
+      const interrupted = allDispatches.filter(dispatch => dispatch.status === 'interrupted' && (dispatch.turn_kind === 'workflow'||dispatch.turn_kind==='pool_item'||dispatch.turn_kind==='discussion'&&!dispatch.team_id||Boolean(this.ctx.store.staticInterruptedDelegate(dispatch.id))));
       if (retryId) {
-        if (!interrupted.some(dispatch => dispatch.id === retryId)) throw new HttpError(409, '此派发不可重试。');
-        if(!this.ctx.pool.retry(retryId)&&!this.ctx.humanRequests.retryQuestion(retryId))
+        if (this.ctx.active.has(retryId)||!interrupted.some(dispatch => dispatch.id === retryId&&dispatch.process_clean===1)) throw new HttpError(409, '此派发不可重试。');
+        if(!this.ctx.pool.retry(retryId)&&!this.ctx.humanRequests.retryQuestion(retryId)&&!this.ctx.store.resumeStaticDelegate(retryId,true))
           this.ctx.store.db.prepare("UPDATE dispatches SET status='retrying' WHERE id=?").run(retryId);
       } else if (interrupted.length) throw new HttpError(409, '请显式重试被中断的派发。');
       this.ctx.store.db.prepare("DELETE FROM discussions WHERE run_id=? AND status='abstained'").run(id);

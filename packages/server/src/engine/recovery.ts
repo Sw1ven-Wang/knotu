@@ -103,6 +103,7 @@ export class Recovery {
       const run=this.ctx.store.run(dispatch.run_id);
       this.ctx.store.recordCleanup(id,true);
       this.ctx.store.resumeCleanPoolItems(id);
+      this.ctx.store.resumeStaticDelegate(id);
       this.ctx.sessions.idle(dispatch.session_id);
       this.ctx.store.log(run.id,[{title:'人工确认残留进程已结束',output:JSON.stringify({dispatchId:id,node:dispatch.node_key,reason:dispatch.cleanup_error})}]);
       this.ctx.store.writeRun(run.id,this.ctx.store.state(run),run.status,run.reason===dispatch.cleanup_error?'已确认进程清理，可以重试。':run.reason);

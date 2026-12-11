@@ -164,24 +164,34 @@ test('keeps a waiting leader session reserved and queues the subordinate message
   expect(JSON.stringify(await api('runs/'+run.id+'/logs'))).toContain('创建委托');
 },14000);
 
-test('recovers a waiting leader and returns cancelled delegation budget before retry',async()=>{
-  const design=linear('Waiting crash',agent('lead','codex',{prompt:'[node=lead] '+tool('weave_delegate',{to:'sub',task:'Check'})}));
-  design.nodes.push(agent('sub','claude',{prompt:'[node=sub] [delay=1800]'}));
-  design.channels=[channel('lead','sub',['delegate'],1)];
+test.each([['ask','pause'],['ask','restart'],['delegate','pause'],['delegate','restart']] as const)(
+  'matrix %s parent × %s keeps the original waiting dispatch, session, and assignment',async(kind,reason)=>{
+  const hold=join(fixtureRoot,kind+'-'+reason);
+  const marker=kind==='ask'?tool('weave_ask',{to:'sub',question:'Check'}):tool('weave_delegate',{to:'sub',task:'Check'});
+  const design=linear('Waiting parent',agent('lead','codex',{permission:'read-only',sessionPolicy:'fresh',prompt:'[node=lead] '+marker}));
+  design.nodes.push(agent('sub','codex',{permission:'read-only',prompt:'[node=sub] '+(kind==='ask'?'[consult-hold=':'[wait-for=')+hold+']'}));
+  design.channels=[channel('lead','sub',[kind],1)];
   const run=await launch(design);
-  const dispatch=await vi.waitFor(()=>{
+  const {parent,child,assignment}=await vi.waitFor(()=>{
     const parent=app.store.dispatches(run.id).find(row=>row.status==='waiting');
-    expect(parent).toBeDefined();
-    return parent!;
-  });
-  await app.close({crash:true});
-  replaceApp(await startServer({workspace:directory,port:0,database:join(directory,'weave.sqlite')}));
-  expect((await api('runs/'+run.id)).status).toBe('paused');
-  await api('runs/'+run.id+'/retry/'+dispatch.id,'POST',{});
+    const child=app.store.dispatches(run.id).find(row=>row.turn_kind==='delegate'&&row.process_clean===0);
+    expect(parent&&child).toBeTruthy();
+    return {parent:parent!,child:child!,assignment:app.store.db.prepare('SELECT id FROM delegations WHERE run_id=?').get(run.id)!.id};
+  },{timeout:7000});
+  const native=app.engine.sessions.get(parent.session_id!).cli_session_id;
+  if(reason==='restart'){
+    await app.close({crash:true});
+    replaceApp(await startServer({workspace:directory,port:0,database:join(directory,'weave.sqlite')}));
+  }else await api('runs/'+run.id+'/pause','POST',{});
+  await vi.waitFor(()=>expect(app.store.dispatch(child.id)?.status).toBe('retried'),{timeout:6500});
+  expect(app.store.dispatch(parent.id)).toMatchObject({status:'waiting',session_id:parent.session_id});
+  await writeFile(hold,'release');
+  await api('runs/'+run.id+'/continue','POST',{});
   await runStatus(run.id,'done');
-  const rows=app.store.db.prepare('SELECT status FROM delegations WHERE run_id=? ORDER BY rowid').all(run.id);
-  expect(rows.map(row=>row.status)).toEqual(['cancelled','done']);
-},14000);
+  expect(app.store.dispatches(run.id).filter(row=>row.turn_kind==='workflow').map(row=>row.id)).toEqual([parent.id]);
+  expect(app.engine.sessions.get(parent.session_id!).cli_session_id).toBe(native);
+  expect(app.store.db.prepare('SELECT id,status,delivered FROM delegations WHERE run_id=?').all(run.id)).toEqual([{id:assignment,status:'done',delivered:1}]);
+},17000);
 
 test('resumes a leader once when both successful children finish at the same scheduling boundary',async()=>{
   const parent=agent('lead','codex',{prompt:'[node=lead] '+tool('weave_delegate',{to:'one',task:'Check'})+tool('weave_delegate',{to:'two',task:'Check'})});
@@ -386,3 +396,63 @@ test('resumes a quota-paused discussion at its unfinished speech',async()=>{
   const final=await runStatus(run.id,'done');
   expect(final.discussions[0].state.transcript.map((entry:{node:string})=>entry.node)).toEqual(['first','second']);
 },15000);
+
+test.each([['ask','terminate'],['ask','first'],['delegate','terminate'],['delegate','first']] as const)(
+  'matrix %s parent × %s closes the waiting assignment without resuming the parent',async(kind,reason)=>{
+  const hold=join(fixtureRoot,kind+'-'+reason+'-blocked');
+  const release=join(fixtureRoot,kind+'-'+reason+'-winner');
+  const marker=kind==='ask'?tool('weave_ask',{to:'sub',question:'Check'}):tool('weave_delegate',{to:'sub',task:'Check'});
+  const design=linear('等待后结束',agent('lead','codex',{permission:'read-only',prompt:marker}));
+  design.nodes.push(agent('sub','codex',{permission:'read-only',prompt:(kind==='ask'?'[consult-hold=':'[wait-for=')+hold+']'}));
+  design.channels=[channel('lead','sub',[kind],1)];
+  if(reason==='first'){
+    design.nodes.push(agent('winner','codex',{permission:'read-only',prompt:'[wait-for='+release+']'}),{...end,id:'winnerEnd',type:'end',finish:'first'});
+    design.edges.push(link('start','winner'),link('winner','winnerEnd'));
+  }
+  const run=await launch(design);
+  const parent=await vi.waitFor(()=>{
+    const turn=app.store.dispatches(run.id).find(row=>row.node_key==='lead'&&row.status==='waiting');
+    expect(turn).toBeDefined();
+    return turn!;
+  },{timeout:7000});
+  const native=app.engine.sessions.get(parent.session_id!).cli_session_id;
+  if(reason==='terminate'){
+    await api('runs/'+run.id+'/pause','POST');
+    await vi.waitFor(()=>api('runs/'+run.id+'/terminate','POST'),{timeout:7000});
+  }else await writeFile(release,'winner');
+  await runStatus(run.id,'done');
+  expect(app.store.dispatch(parent.id)?.status).toBe('cancelled');
+  expect(app.engine.sessions.get(parent.session_id!).cli_session_id).toBe(native);
+  expect(app.store.db.prepare('SELECT status,delivered FROM delegations WHERE run_id=?').get(run.id)).toEqual({status:'cancelled',delivered:0});
+},15000);
+
+test.each(['pause','terminate','first'] as const)('matrix discussion × %s preserves or closes the current speech cursor',async reason=>{
+  const hold=join(fixtureRoot,'held-discussion'),release=join(fixtureRoot,'first-discussion');
+  const design=debate([agent('one','codex',{permission:'read-only'}),
+    agent('two','codex',{permission:'read-only',prompt:'[meeting-hold='+hold+']'})],{maxRounds:1,endWhen:'maxRounds'});
+  if(reason==='first'){
+    design.nodes.push(agent('winner','codex',{permission:'read-only',prompt:'[wait-for='+release+']'}),{...end,id:'winnerEnd',type:'end',finish:'first'});
+    design.edges.push(link('start','winner'),link('winner','winnerEnd'));
+  }
+  const run=await launch(design);
+  const speech=await vi.waitFor(()=>{
+    const item=app.store.dispatches(run.id).find(row=>row.node_key==='two'&&row.status==='running');
+    expect(item).toBeDefined();return item!;
+  },{timeout:8000});
+  if(reason==='first')await writeFile(release,'winner');
+  else{
+    await api('runs/'+run.id+'/pause','POST');
+    if(reason==='terminate')await vi.waitFor(()=>api('runs/'+run.id+'/terminate','POST'),{timeout:6000});
+    else{
+      const paused=await api('runs/'+run.id);
+      expect(paused.discussions[0].state.transcript.map((entry:{node:string})=>entry.node)).toEqual(['one']);
+      await api('runs/'+run.id+'/continue','POST',{},409);
+      await writeFile(hold,'resume');
+      await vi.waitFor(()=>api('runs/'+run.id+'/retry/'+speech.id,'POST',{}),{timeout:6000});
+    }
+  }
+  const done=await runStatus(run.id,'done');
+  expect(done.discussions[0].status).toBe(reason==='pause'?'done':'cancelled');
+  expect(done.discussions[0].state.transcript.map((entry:{node:string})=>entry.node)).toEqual(reason==='pause'?['one','two']:['one']);
+  if(reason==='pause')expect(app.store.dispatch(speech.id)?.status).toBe('retried');
+},17000);
