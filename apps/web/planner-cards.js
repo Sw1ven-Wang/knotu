@@ -428,6 +428,12 @@ function runCard(run){
     (summary?'<small>'+esc(summary)+'</small>':'')+'</li>';
   }).join('')+'</ul>'+
   (run.release?'<p class="planSha">已审核产物 <code>'+esc(run.release.sha.slice(0,12))+'</code></p>':''),'planRunCard');
+ if(run.outputs?.length){
+  const delivery=document.createElement('section');
+  delivery.className='runDelivery report';
+  delivery.innerHTML='<h4>交付结果</h4>'+run.outputs.map(item=>'<article>'+reportMarkup(item)+'</article>').join('');
+  card.append(delivery);
+ }
  const config=projectConfigCard(run);
  if(config)card.append(config);
  const scheduled=autoResumeCard(run);

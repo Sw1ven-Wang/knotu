@@ -120,8 +120,26 @@ function progressView(){
   return '<div class="progressList">'+list.map(n=>'<div class="'+(active.has(n.id)?'working':badgesDone.has(n.id)?'finished':'')+'">'+roleBadge(appearance(n))+'<b>'+esc(n.name)+'</b><small>'+ (waiting.has(n.id)?waitLabel(currentRun,n.id):active.has(n.id)?'处理中':badgesDone.has(n.id)?'已完成':'等待交接')+'</small></div>').join('')+'</div>';
 }
 function reportMarkup(value){
-  const text=typeof value==='string'?value:JSON.stringify(value,null,2);
-  return text.split(/\r?\n/).map(line=>{
+  const field=(data,depth=0)=>{
+    if(data===null)return '<span class="deliveryEmpty">空值</span>';
+    if(typeof data!=='object')return '<span>'+esc(data)+'</span>';
+    if(depth>=12)return '<span>请复制交付以查看完整内容。</span>';
+    if(Array.isArray(data))return data.length?'<ol>'+data.map(item=>'<li>'+field(item,depth+1)+'</li>').join('')+'</ol>':'<span class="deliveryEmpty">空列表</span>';
+    const entries=Object.entries(data);
+    return entries.length?'<dl class="deliveryFields">'+entries.map(([name,item])=>
+      '<dt>'+esc(name)+'</dt><dd>'+field(item,depth+1)+'</dd>').join('')+'</dl>':'<span class="deliveryEmpty">无字段</span>';
+  };
+  if(typeof value!=='string')return field(value);
+  const trimmed=value.trim();
+  const fenced=/^```json\s*\r?\n([\s\S]*?)\r?\n```$/i.exec(trimmed);
+  const candidate=fenced?.[1]??trimmed;
+  if(candidate.startsWith('{')||candidate.startsWith('[')){
+    try{
+      const parsed=JSON.parse(candidate);
+      if(parsed&&typeof parsed==='object')return field(parsed);
+    }catch{/* Plain text remains a valid delivery. */}
+  }
+  return value.split(/\r?\n/).map(line=>{
     if(line.startsWith('## '))return '<h4>'+esc(line.slice(3))+'</h4>';
     if(line.startsWith('# '))return '<h3>'+esc(line.slice(2))+'</h3>';
     if(line.startsWith('- '))return '<div class="bulletLine"><i></i><span>'+esc(line.slice(2))+'</span></div>';

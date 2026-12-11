@@ -223,29 +223,34 @@ test('offers pinned installs only for missing CLI and reports the effective path
   await api('settings/clis','PUT',{cli:'codex',enabled:true});
   const missing=(await api('environment?refresh=1')).checks;
   const request=approval(missing,'codex.install','install-cli');
-  expect(missing.find((item:Item)=>item.id==='codex.install').remedy.effect).toContain('@openai/codex@0.172.0');
+  const catalog=missing.find((item:Item)=>item.id==='codex.install');
+  expect(catalog.remedy.effect).toContain('@openai/codex@latest');
+  expect(catalog.remedies).toContainEqual(expect.objectContaining({id:'install-cli-verified',
+    effect:expect.stringContaining('@openai/codex@0.172.0')}));
+  const pinned=approval(missing,'codex.install','install-cli-verified');
   vi.stubEnv('KNOTU_TEST_CLI_CODEX',fake);
   const result=await api('environment/repair','POST',request);
   expect(result.outcome).toMatchObject({status:'skipped',summary:expect.stringContaining('无需安装')});
   expect(result.outcome.next).toBeUndefined();
   expect(await api('environment/repairs')).toContainEqual(expect.objectContaining({
-    action:'install-cli',target:'@openai/codex@0.172.0',result:'skipped',
+    action:'install-cli',target:'@openai/codex@latest',result:'skipped',
   }));
   expect(result.after.summary).toContain(fake);
   expect(result.after.summary).toContain('Knotu 实际使用');
+  expect((await api('environment/repair','POST',pinned)).outcome.status).toBe('skipped');
 },15000);
 
-test('npm install invokes only the fixed user-prefix package command',async()=>{
+test('npm install defaults to latest and allows the verified user-prefix package explicitly',async()=>{
   const runner=vi.fn(async()=>({stdout:'',stderr:''}));
   const npm=join(directory,'npm-cli.js');
-  await installCli('codex',runner,Promise.resolve(npm));
+  await installCli('codex',undefined,runner,Promise.resolve(npm));
   expect(runner).toHaveBeenCalledExactlyOnceWith(process.execPath,
-    [npm,'install','--global','--prefix',expect.stringMatching(/\.local$/),'@openai/codex@0.172.0'],
+    [npm,'install','--global','--prefix',expect.stringMatching(/\.local$/),'@openai/codex@latest'],
     expect.objectContaining({shell:false,env:expect.any(Object)}));
   runner.mockRejectedValueOnce(Object.assign(Error('failed'),{code:17}));
-  await expect(installCli('claude',runner,Promise.resolve(npm))).rejects.toMatchObject({code:17});
+  await expect(installCli('claude','verified',runner,Promise.resolve(npm))).rejects.toMatchObject({code:17});
   expect(runner).toHaveBeenLastCalledWith(process.execPath,expect.arrayContaining(['@anthropic-ai/claude-code@2.1.326']),expect.any(Object));
-  await expect(installCli('claude',runner,Promise.resolve(undefined))).rejects.toMatchObject({status:422});
+  await expect(installCli('claude',undefined,runner,Promise.resolve(undefined))).rejects.toMatchObject({status:422});
 });
 
 test.skipIf(!hasDebianApt)('downloads and extracts the fixed socat package without invoking a shell or overwriting files',async()=>{

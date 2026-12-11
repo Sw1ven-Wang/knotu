@@ -7,7 +7,7 @@ import type { Cli } from '@knotu/core';
 import { localDependencies, redactSecrets } from './cli-environment.js';
 import type { Engine } from './engine.js';
 import type { Check, CheckEvent, Environment } from './environment.js';
-import { canInstallSocat, dependencyCommand, fixMode, installCli, installSocat, MissingSocatLibrary, modeMismatch, npmCommand, pinnedPackage } from './remedy-host.js';
+import { canInstallSocat, dependencyCommand, fixMode, installCli, installSocat, MissingSocatLibrary, modeMismatch, npmCommand, cliInstallPackage } from './remedy-host.js';
 import type { ModeItem } from './remedy-host.js';
 import { cliIds, resolveCommand } from './runner.js';
 import { HttpError } from './store.js';
@@ -144,16 +144,19 @@ export class Remedies {
       explain(manual('更换执行工具','在画布中编辑此节点，选择其他已启用的 CLI 并保存。'));
     }else if(cli&&checkId===cli+'.install'&&check.status==='fail'){
       if(adapters[cli].npm&&await npmCommand()){
-        const pkg=pinnedPackage(cli);
-        tasks.push(make(confirm('install-cli','安装已验证的 '+cli+' 版本',
-          'npm 将 '+pkg+' 安装到 ~/.local。若期间出现 PATH 优先级更高的安装，Knotu 会使用该路径，并在重测中显示。',
-          '在终端运行 npm uninstall -g --prefix ~/.local '+adapters[cli].npm!.name+'。'),async()=>{
-          if(resolveCommand(cli,this.engine.workspace))
-            throw new NoRepairNeeded('已找到 CLI，无需安装。');
-          await installCli(cli);
-          if(!resolveCommand(cli,this.engine.workspace))throw new HttpError(422,'npm 已运行，但仍未找到 CLI。请在终端检查 ~/.local 中的安装。');
-          return '已安装 '+pkg+'，请检查登录和版本。';
-        },cliCheck(cli),pkg));
+        for(const version of ['latest','verified'] as const){
+          const verified=version==='verified',pkg=cliInstallPackage(cli,version);
+          const id=verified?'install-cli-verified':'install-cli';
+          const title=verified?'安装已验证的 '+cli+' 版本':'安装最新版 '+cli;
+          tasks.push(make(confirm(id,title,
+            'npm 将 '+pkg+' 安装到 ~/.local，随后重新运行免费检测。若出现 PATH 优先级更高的安装，重测会显示实际使用的路径。',
+            '在终端运行 npm uninstall -g --prefix ~/.local '+adapters[cli].npm!.name+'。'),async()=>{
+            if(resolveCommand(cli,this.engine.workspace))throw new NoRepairNeeded('已找到 CLI，无需安装。');
+            await installCli(cli,version);
+            if(!resolveCommand(cli,this.engine.workspace))throw new HttpError(422,'npm 已运行，但仍未找到 CLI。请在终端检查 ~/.local 中的安装。');
+            return '已安装 '+pkg+'，正在重新检测。';
+          },cliCheck(cli),pkg));
+        }
       }
       explain(manual('打开 CLI 安装说明','按卡片上的安装说明操作，安装后再检测。'));
     }else if(cli&&checkId===cli+'.login'&&(check.status==='fail'||manualLogin&&check.status==='skip')){
@@ -213,7 +216,7 @@ export class Remedies {
 
   private deepTask(cli:Cli){
     return this.makeTask({id:cli+'.deep',label:'深度检测',status:'skip',summary:'验证 CLI 在本机的实际执行能力。',durationMs:0},
-      confirm('deep-check','运行 '+cli+' 深度检测','启动一次隔离的本机 CLI 回合并校验模型响应与提交能力。','已消耗的额度无法撤回。','消耗 1 次模型调用'),
+      confirm('deep-check','运行 '+cli+' 深度检测','启动隔离的本机 CLI 并校验模型响应与提交能力，可能需要补交回合。','已消耗的额度无法撤回。','使用模型额度'),
       async batch=>{
         this.engine.startDeep(cli,batch?undefined:result=>{
           this.audit('deep-check','confirm',result.status==='done'?'done':'failed',
@@ -345,7 +348,7 @@ export class Remedies {
       const checks=await this.environment.recheck(new Set(task.recheck),original.checks);
       const source='nodeId' in task.check?checkId.slice(String(task.check.nodeId).length+1):checkId;
       after=checks.find(check=>check.id===source);
-      if(id==='install-cli'&&after?.detail&&after.status==='ok')
+      if((id==='install-cli'||id==='install-cli-verified')&&after?.detail&&after.status==='ok')
         after={...after,summary:'Knotu 实际使用：'+after.detail.split('\n').join(' ')};
     }
     if(task.scope){
@@ -400,7 +403,8 @@ export class Remedies {
         continue;
       }
       const task=this.pullBatchTask(remedy);
-      if(!task)continue;
+      // Batch installation uses the latest version. The verified version is an individual choice.
+      if(!task||remedy.id==='install-cli-verified')continue;
       const key=JSON.stringify([remedy.id,this.taskTarget(task)]);
       if(keys.has(key))continue;
       keys.add(key);

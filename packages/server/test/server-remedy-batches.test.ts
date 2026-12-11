@@ -75,6 +75,7 @@ test('continues after a failed install but skips its dependent deep check',async
   const install=vi.spyOn(host,'installCli').mockRejectedValue(Object.assign(Error('test failed'),{code:17}));
   try{
     const all=await preview({scope:'all'});
+    expect(all.steps.some(step=>step.remedy.id==='install-cli-verified')).toBe(false);
     expect(all.steps.filter(step=>step.defaultSelected).every(step=>!step.remedy.cost)).toBe(true);
     expect(step(all,'codex.deep')).toMatchObject({defaultSelected:false,remedy:{title:'安装后验证（深度检测）',cost:expect.any(String)}});
     const batch=await preview({scope:'preflight',workflowId:flow.id,versionId:flow.versionId});
@@ -84,7 +85,7 @@ test('continues after a failed install but skips its dependent deep check',async
     expect(result.results[failing.key].status).toBe('failed');
     expect(result.results[dependent.key]).toMatchObject({status:'skipped',summary:expect.stringContaining('依赖')});
     expect(result.results[independent.key].status).toBe('done');
-    expect(install).toHaveBeenCalledExactlyOnceWith('codex');
+    expect(install).toHaveBeenCalledExactlyOnceWith('codex','latest');
     const audit=(await api('environment/repairs')).filter((row:{batch_id:string})=>row.batch_id===batch.id);
     expect(audit).toEqual(expect.arrayContaining([
       expect.objectContaining({action:'install-cli',result:'failed',trigger:'preflight'}),

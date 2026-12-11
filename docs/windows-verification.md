@@ -4,7 +4,7 @@
 
 ## CI 自动化覆盖
 
-`.github/workflows/ci.yml` 在 `ubuntu-latest` 和 `windows-latest` 上使用 Node 24，依次执行 `npm ci`、`npm run build`、`npm run typecheck`、`npm test`。测试使用假 CLI 或本机模拟服务，不消耗模型额度。
+`.github/workflows/ci.yml` 在 `ubuntu-24.04` 和 `windows-latest` 上使用 Node 24，依次执行 `npm ci`、`npm run build`、`npm run typecheck`、`npm test`。测试使用假 CLI 或本机模拟服务，不消耗模型额度。
 
 | 方面 | 双平台自动化 | 平台专用覆盖 |
 | --- | --- | --- |

@@ -132,3 +132,10 @@ dialog .providerSelect select{margin-top:0;padding-left:43px}
   white-space:nowrap;
 }
 .channelWire.dynamicWire { opacity:.55; }
+
+.report .deliveryFields{margin:8px 0}
+.report .deliveryFields dt{font-weight:600}
+.report .deliveryFields dd{margin:0 0 8px 0;white-space:pre-wrap}
+.report .deliveryFields dd dl,.report ol{padding-inline-start:18px}
+.report .deliveryEmpty{color:#59667a}
+.report.runDelivery article+article{border-top:1px solid #dce5f0;margin-top:8px;padding-top:8px}

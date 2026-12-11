@@ -65,7 +65,7 @@ function canvasBounds(){
 function fitCanvas(bounds,overview){
  const {lo,hi,top,bt,entry}=bounds,width=view.clientWidth,height=view.clientHeight;
  view.scrollTo(0,0);
- const whole=Math.min((width-48)/(hi-lo),(height-48)/(bt-top));
+ const whole=Math.min(Math.max(1,width-48)/(hi-lo),Math.max(1,height-48)/(bt-top));
  zoom=overview?Math.min(1.15,whole):Math.max(.90,Math.min(1,whole));
  pan={x:(width-(hi+lo)*zoom)/2,y:(height-(bt+top)*zoom)/2};
  if(!overview&&(hi-lo)*zoom>width-48){
@@ -77,7 +77,7 @@ function fitCanvas(bounds,overview){
  fittedView={...pan,zoom,bounds,overview};transform();
 }
 function fit(){if(view.clientWidth&&view.clientHeight)fitCanvas(canvasBounds(),true)}
-function refitViewport(){if(view.clientWidth&&view.clientHeight)fitCanvas(canvasBounds(),fittedView?.overview===true)}
+function refitViewport(){if(view.clientWidth&&view.clientHeight)fitCanvas(canvasBounds(),fittedView?.overview??true)}
 function scaleBy(by){absorbCanvasScroll();let old=zoom;zoom=Math.max(.18,Math.min(2.6,zoom*by));for(let [k,v] of [['x',view.clientWidth/2],['y',view.clientHeight/2]])pan[k]=v+(pan[k]-v)*zoom/old;transform()}
 const rule=e=>e.phases?(describe(e.phases.first)===describe(e.phases.rework)?describe(e.phases.first):'首 · '+describe(e.phases.first)+' / 返 · '+describe(e.phases.rework)):({always:'传递',equals:(e.field||'字段')+' = '+e.value,gte:(e.field||'评分')+' ≥ '+e.value,lt:(e.field||'评分')+' < '+e.value,contains:(e.field||'输出')+' 包含 '+e.value,round:'轮次 ≥ '+e.value})[e.op]
 function draw(){

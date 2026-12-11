@@ -233,3 +233,24 @@ test('shows publication retry and termination while preserving the Git diagnosti
   expect(web.select('#terminateRun').textContent).toBe('终止运行');
   expect(web.select('#status').textContent).toContain('fixture ref is locked');
 });
+
+test('renders structured delivery fields in the run card and adapts the initial canvas to its bounds',async()=>{
+  const web=await loadWeb();
+  const outputs=['```json\n'+JSON.stringify({结论:'<strong>已完成</strong>',检查:['测试通过'],可发布:false})+'\n```'];
+  web.socket.receive({type:'run',run:{...webRun('delivery','a'),outputs}});
+  const result=web.select('.runDelivery');
+  expect(Array.from(result.querySelectorAll('dt'),element=>element.textContent)).toEqual(['结论','检查','可发布']);
+  expect(result.textContent).toContain('<strong>已完成</strong>');
+  expect(result.textContent).toContain('测试通过');
+  expect(result.textContent).toContain('false');
+  expect(result.querySelector('strong')).toBeNull();
+  expect(result.textContent).not.toContain('```json');
+
+  expect(web.evaluate(`(()=>{
+    Object.defineProperties(view,{clientWidth:{value:520},clientHeight:{value:360}});
+    view.scrollTo=()=>{};
+    fittedView=null;refitViewport();
+    const {lo,hi,top,bt}=canvasBounds();
+    return lo*zoom+pan.x>=20&&hi*zoom+pan.x<=500&&top*zoom+pan.y>=20&&bt*zoom+pan.y<=340;
+  })()`)).toBe(true);
+});

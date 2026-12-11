@@ -12,7 +12,9 @@ import { HttpError } from './store.js';
 const execute=promisify(execFile);
 type RunCommand=(file:string,args:string[],options:{cwd:string;env:NodeJS.ProcessEnv;shell:false;
   timeout:number;maxBuffer:number;killSignal:'SIGKILL';windowsHide?:boolean})=>Promise<unknown>;
-export const pinnedPackage=(cli:Cli)=>adapters[cli].npm!.name+'@'+adapters[cli].verifiedVersion;
+export type CliInstallVersion='latest'|'verified';
+export const cliInstallPackage=(cli:Cli,version:CliInstallVersion)=>adapters[cli].npm!.name+'@'+
+  (version==='verified'?adapters[cli].verifiedVersion:'latest');
 
 export function distribution(){
   if(process.platform!=='linux')return undefined;
@@ -38,10 +40,11 @@ export async function npmCommand(){
   for(const path of options)if(existsSync(path))return await realpath(path);
 }
 
-export async function installCli(cli:Cli,run:RunCommand=execute,npmPath=npmCommand()){
+export async function installCli(cli:Cli,version:CliInstallVersion='latest',run:RunCommand=execute,npmPath=npmCommand()){
+  if(process.env.NODE_ENV==='test'&&run===execute)throw Error('测试中必须使用 CLI 安装替身。');
   const npm=await npmPath;
   if(!npm)throw new HttpError(422,'当前 Node.js 没有可用的 npm。请在终端按 CLI 安装说明操作。');
-  await run(process.execPath,[npm,'install','--global','--prefix',join(homedir(),'.local'),pinnedPackage(cli)],{
+  await run(process.execPath,[npm,'install','--global','--prefix',join(homedir(),'.local'),cliInstallPackage(cli,version)],{
     cwd:homedir(),env:cliEnvironment(process.env),shell:false,windowsHide:true,timeout:120000,maxBuffer:128*1024,killSignal:'SIGKILL',
   });
 }
