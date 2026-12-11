@@ -54,6 +54,7 @@ export function removeLegacyWorkspaceToken(database:string) {
 
 export class Store {
   observationSecrets:()=>string[]=()=>[];
+  projectConfigExcluded:string[]=[];
   projectConfigWorkspace='';
   projectConfigSnapshot:()=>Promise<string|null>=async()=>null;
   retentionDays(configured?:number) {

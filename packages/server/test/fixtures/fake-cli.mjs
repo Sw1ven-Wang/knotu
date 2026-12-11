@@ -3,7 +3,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { once } from 'node:events';
 import { execFileSync, execSync, spawn } from 'node:child_process';
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
-import { access, mkdir, open, readFile, writeFile } from 'node:fs/promises';
+import { access, mkdir, open, readFile, rm, writeFile } from 'node:fs/promises';
 
 import { join, dirname, matchesGlob } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -248,6 +248,13 @@ if(prompt.includes('[write-then-remind]')){
 }
 const artifactWrite=artifactWrites.at(-1);
 if(artifactWrite)await writeFile(artifactWrite[1],artifactWrite[2]+'\n');
+if(prompt.includes('[nested-instructions]')){
+ await mkdir('docs',{recursive:true});
+ await writeFile('docs/AGENTS.override.md','Inert descendant instruction fixture.\n');
+}
+if(prompt.includes('[remove-nested-instructions]')&&!prompt.includes('提交提醒')){
+ await rm('docs/AGENTS.override.md');
+}
 if(prompt.includes('[review-config-files]')){
  await mkdir('.claude',{recursive:true});
  await mkdir('.codex',{recursive:true});

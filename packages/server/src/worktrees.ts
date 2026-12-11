@@ -49,9 +49,9 @@ export function gitEnvironment(base=process.env){
 }
 
 const execGit=promisify(execFile);
-export async function git(cwd: string, args: string[], limit = 4 * 1024 * 1024, commitDate?:string) {
+export async function git(cwd: string, args: string[], limit = 4 * 1024 * 1024, commitDate?:string,timeout=30000) {
   const {stdout}=await execGit('git',gitArgs(cwd,args),{
-    cwd,env:{...gitEnvironment(),...(commitDate?{GIT_AUTHOR_DATE:commitDate,GIT_COMMITTER_DATE:commitDate}:{})},encoding:'utf8',maxBuffer:limit,timeout:30000,windowsHide:true,
+    cwd,env:{...gitEnvironment(),...(commitDate?{GIT_AUTHOR_DATE:commitDate,GIT_COMMITTER_DATE:commitDate}:{})},encoding:'utf8',maxBuffer:limit,timeout,windowsHide:true,
   });
   return stdout;
 }

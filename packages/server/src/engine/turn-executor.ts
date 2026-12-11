@@ -254,9 +254,9 @@ export class TurnExecutor {
       const takeoverConfig=dispatch?.turn_kind==='takeover'&&session?
         this.ctx.store.db.prepare('SELECT mode,snapshot FROM session_config_decisions WHERE session_id=? AND cwd=? ORDER BY id DESC LIMIT 1')
           .get(session.id,cwd):undefined;
-      const observed=watchConfig||takeoverConfig?.mode==='trusted'?await snapshotProjectConfig(cwd):undefined;
+      const observed=watchConfig||takeoverConfig?.mode==='trusted'?await snapshotProjectConfig(cwd,this.ctx.store.projectConfigExcluded):undefined;
       const configured=row&&await projectConfigStatus(cwd,configBase,
-        savedConfig??this.ctx.store.projectConfigForVersion(row.workflow_version_id),this.ctx.workspace,config?.mode==='trusted',observed);
+        savedConfig??this.ctx.store.projectConfigForVersion(row.workflow_version_id),this.ctx.workspace,config?.mode==='trusted',observed,this.ctx.store.projectConfigExcluded);
       const writerOpen=cwd===this.ctx.workspace&&configWriteWindows(this.ctx.store).some(window=>window.dispatch_id!==dispatch?.id);
       const forcedRestriction=config?.mode==='restricted'&&(!takeoverConfig||row?.status!=='done');
       const projectConfigRestricted=writerOpen||forcedRestriction||(takeoverConfig?
@@ -473,7 +473,7 @@ export class TurnExecutor {
     assertConfigRecovery(this.ctx.store,this.ctx.active);
     const row=this.ctx.store.run(session.run_id);
     const workspace=session.cwd===this.ctx.workspace?await configLaunchReview(this.ctx.store,this.ctx.active):undefined;
-    const current=workspace?.snapshot??await snapshotProjectConfig(session.cwd);
+    const current=workspace?.snapshot??await snapshotProjectConfig(session.cwd,this.ctx.store.projectConfigExcluded);
     const review={...configReview(this.ctx.store,runProjectConfig(row).snapshot,current),inFlight:Boolean(workspace?.review.inFlight)};
     return {session,current,review};
   }
@@ -508,7 +508,7 @@ export class TurnExecutor {
       const canOverride=previousRun.status==='done'||configured.mode!=='restricted';
       const usable=decision?canOverride&&decision.mode==='trusted'&&decision.revision===preview.review.revision:
         configured.mode!=='restricted'&&await projectConfigMatches(preview.session.cwd!,checkout?previousRun.base_sha:null,
-          configured.snapshot,this.ctx.workspace,configured.mode==='trusted');
+          configured.snapshot,this.ctx.workspace,configured.mode==='trusted',undefined,this.ctx.store.projectConfigExcluded);
       if(!usable)throw new HttpError(409,'此 CLI 无法以受限模式续接可写回合。请查看差异并信任当前配置后续接原会话。');
     }
     const { dispatch, node, writer } = this.ctx.store.transaction(() => {

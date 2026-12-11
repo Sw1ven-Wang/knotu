@@ -4,13 +4,16 @@ import { lstat, open, opendir, readlink, realpath } from 'node:fs/promises';
 import { performance } from 'node:perf_hooks';
 import type { BigIntStats } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { git } from './worktrees.js';
 
 const locations = [
   '.claude', '.codex', '.gemini', '.agents', '.agent', '.antigravity', '.mcp.json',
   'CLAUDE.md', 'CLAUDE.local.md', 'AGENTS.md', 'AGENTS.override.md', 'GEMINI.md',
 ];
+const instructionNames=new Set(locations.filter(name=>name.endsWith('.md')));
+const scope='descendant-instructions-v1';
+const maxDirectories=2048, maxDiscoveryEntries=32000, maxGitTreeBytes=4*1024*1024;
 const maxFiles=1024, largeFile=16*1024*1024, textLimit=1024*1024, snapshotTextLimit=4*textLimit;
 type Format='sha1'|'sha256';
 type Entry=[name:string,mode:boolean|'link',hash:string,info?:{size?:number;target?:string;kind?:'internal'|'external'|'broken'; external?:string;externalTarget?:string;text?:string}];
@@ -77,7 +80,9 @@ async function sharedConfigRoot(workspace:string){
 
 async function fileDigest(path:string,info:BigIntStats,format:Format,budget:ReturnType<typeof scanBudget>,withText=false){
   const identity=signature(info),key=[format,identity,withText].join('/');
-  const cached=digestCache.get(key);
+  // A recent rewrite can share the same timestamp on filesystems with coarse clocks.
+  const cacheable=Date.now()-Number(info.ctimeMs)>2000;
+  const cached=cacheable?digestCache.get(key):undefined;
   const size=Number(info.size);
   budget(cached?0:size);
   const file=await open(path,constants.O_RDONLY|(process.platform==='win32'?0:constants.O_NOFOLLOW|constants.O_NONBLOCK));
@@ -106,14 +111,16 @@ async function fileDigest(path:string,info:BigIntStats,format:Format,budget:Retu
       try{text=new TextDecoder('utf-8',{fatal:true}).decode(content);}catch{ /* Binary configuration. */ }
     }
     const digest={hash:hash.digest('hex'),text};
-    cacheDigest(key,digest);
+    if(cacheable)cacheDigest(key,digest);
     return digest;
   }finally{await file.close();}
 }
 
-async function externalFingerprint(path:string,format:Format,budget:ReturnType<typeof scanBudget>,remainingText:number){
+async function externalFingerprint(path:string,format:Format,budget:ReturnType<typeof scanBudget>,remainingText:number,canRead:(path:string)=>boolean){
+  if(!canRead(path))throw Error('项目配置链接指向私有状态。');
   try{
     const resolved=await realpath(path);
+    if(!canRead(resolved))throw Error('项目配置链接指向私有状态。');
     const info=await lstat(resolved,{bigint:true});
     if(info.isFile()&&info.size<=textLimit){
       const {hash,text}=await fileDigest(resolved,info,format,budget,info.size<=remainingText);
@@ -127,10 +134,44 @@ async function externalFingerprint(path:string,format:Format,budget:ReturnType<t
   }
 }
 
-async function fingerprint(root:string,paths:string[],format:Format):Promise<Scan>{
+function excludedPath(path:string,cwd:string,excluded:readonly string[]){
+  return excluded.some(location=>inside(location,path)&&(!inside(location,cwd)||!inside(cwd,path)));
+}
+
+function normalizedExclusions(excluded:readonly string[]){
+  return [...new Set(excluded.map(path=>resolve(path)))].sort();
+}
+
+async function discoverInstructions(root:string,cwd:string,excluded:readonly string[],budget:ReturnType<typeof scanBudget>){
+  const pending=[cwd],found:string[]=[];
+  let directories=0,entries=0;
+  while(pending.length){
+    budget();
+    if(++directories>maxDirectories)throw new ScanLimit('后代指令扫描超过 '+maxDirectories+' 个目录。');
+    const directory=pending.pop()!;
+    const before=await optionalStat(directory);
+    if(!before?.isDirectory()||await realpath(directory)!==directory)throw Error('后代指令目录在扫描期间已变化。');
+    const children=await opendir(directory);
+    for await(const child of children){
+      budget();
+      if(++entries>maxDiscoveryEntries)throw new ScanLimit('后代指令扫描超过 '+maxDiscoveryEntries+' 个条目。');
+      if(child.name==='.git')continue;
+      const path=join(directory,child.name);
+      if(excludedPath(path,cwd,excluded))continue;
+      if(child.isDirectory())pending.push(path);
+      else if(instructionNames.has(child.name))found.push(portable(relative(root,path)));
+    }
+    const after=await optionalStat(directory);
+    if(!after||signature(before)!==signature(after))throw Error('后代指令目录在扫描期间已变化。');
+  }
+  return found.sort();
+}
+
+async function fingerprint(root:string,cwd:string,excluded:readonly string[],format:Format):Promise<Scan>{
   const entries:Entry[]=[],seen=new Set<string>(),targets=new Set<string>();
   let issue:string|undefined,textBytes=0,incomplete=false;
   const budget=scanBudget();
+  const canRead=(path:string)=>!excludedPath(path,cwd,excluded)&&!portable(relative(root,path)).split('/').includes('.git');
   const hitLimit=()=>new ScanLimit('项目配置超过 '+maxFiles+' 个条目。');
   async function visit(name:string){
     budget();
@@ -139,8 +180,10 @@ async function fingerprint(root:string,paths:string[],format:Format):Promise<Sca
     seen.add(name);
     const path=join(root,name);
     try{
+      if(!canRead(path))return;
       const info=await optionalStat(path);
       if(!info)return;
+      if(await realpath(dirname(path))!==dirname(path))throw Error('重定向目录');
       if(info.isSymbolicLink()){
         const target=await readlink(path);
         let dest=resolve(dirname(path),target),kind:NonNullable<Entry[3]>['kind']='external';
@@ -150,9 +193,13 @@ async function fingerprint(root:string,paths:string[],format:Format):Promise<Sca
             if(inside(root,dest)){
               kind='internal';
               const relativeTarget=portable(relative(root,dest));
-              if(relativeTarget&&relativeTarget!=='.git'&&!relativeTarget.startsWith('.git/')){
+              if(!relativeTarget||!canRead(dest)){
+                incomplete=true;issue??='项目配置链接目标超出可扫描范围：'+name;
+              }else if(instructionNames.has(basename(name))&&(await optionalStat(dest))?.isDirectory()){
+                incomplete=true;issue??='指令文件链接指向目录：'+name;
+              }else{
                 targets.add(relativeTarget);await visit(relativeTarget);
-              }else{incomplete=true;issue??='项目配置链接目标超出可扫描范围：'+name;}
+              }
             }
           }catch(error){
             if(error instanceof ScanLimit)throw error;
@@ -161,7 +208,7 @@ async function fingerprint(root:string,paths:string[],format:Format):Promise<Sca
           }
         }
         if(kind==='external')issue??='存在指向项目之外的配置链接：'+name;
-        const metadata=kind==='external'?await externalFingerprint(dest,format,budget,snapshotTextLimit-textBytes):undefined;
+        const metadata=kind==='external'?await externalFingerprint(dest,format,budget,snapshotTextLimit-textBytes,canRead):undefined;
         if(metadata?.text!==undefined)textBytes+=Buffer.byteLength(metadata.text);
         entries.push([name,'link',hashBlob(format,Buffer.from(target)),{target,kind,...metadata}]);
       }else if(info.isDirectory()){
@@ -188,10 +235,11 @@ async function fingerprint(root:string,paths:string[],format:Format):Promise<Sca
       issue??='无法读取项目配置：'+name;
     }
   }
-  try{for(const name of paths)await visit(name);}
-  catch(error){
-    if(!(error instanceof ScanLimit))throw error;
-    issue=error.message;
+  try{
+    for(const name of configPaths(root,cwd))await visit(name);
+    for(const name of await discoverInstructions(root,cwd,excluded,budget))await visit(name);
+  }catch(error){
+    issue=error instanceof Error?error.message:'无法扫描后代指令。';
     incomplete=true;
   }
   entries.sort(([a],[b])=>a<b?-1:a>b?1:0);
@@ -199,37 +247,38 @@ async function fingerprint(root:string,paths:string[],format:Format):Promise<Sca
 }
 
 function encode({entries,issue,incomplete}:Scan){
-  return JSON.stringify(issue?{entries,issue,...(incomplete?{incomplete:true}:{})}:entries);
+  return JSON.stringify({scope,entries,...(issue?{issue}:{}),...(incomplete?{incomplete:true}:{})});
 }
-function withinScanDeadline<T>(run:Promise<T>,fallback:T){
+function withinScanDeadline<T>(run:Promise<T>,fallback:T,timeout=maxScanMs){
   let timer:NodeJS.Timeout|undefined;
   const overdue=new Promise<T>(resolve=>{
-    timer=setTimeout(()=>resolve(fallback),maxScanMs);
+    timer=setTimeout(()=>resolve(fallback),timeout);
     timer.unref();
   });
   return Promise.race([run,overdue]).finally(()=>clearTimeout(timer));
 }
 const scanTimedOut={entries:[],targets:[],issue:'项目配置扫描超过时间上限。',incomplete:true};
 const scans=new Map<string,Promise<Scan>>();
-function sharedScan(root:string,cwd:string,format:Format){
-  const key=JSON.stringify([root,cwd,format]);
+function sharedScan(root:string,cwd:string,format:Format,excluded:readonly string[]){
+  const key=JSON.stringify([root,cwd,format,excluded]);
   let scan=scans.get(key);
   if(!scan){
-    const operation=fingerprint(root,configPaths(root,cwd),format).finally(()=>{scans.delete(key);});
+    const operation=fingerprint(root,cwd,excluded,format).finally(()=>{scans.delete(key);});
     scan=withinScanDeadline(operation,scanTimedOut);
     scans.set(key,scan);
   }
   return scan;
 }
 const snapshots=new Map<string,Promise<string>>();
-export function snapshotProjectConfig(workspace:string){
-  let snapshot=snapshots.get(workspace);
+export function snapshotProjectConfig(workspace:string,excluded:readonly string[]=[]){
+  const paths=normalizedExclusions(excluded),key=JSON.stringify([workspace,paths]);
+  let snapshot=snapshots.get(key);
   if(!snapshot){
-    const operation=sharedConfigRoot(workspace).then(async root=>encode(await sharedScan(root,workspace,'sha256')))
+    const operation=realpath(workspace).then(async cwd=>encode(await sharedScan(await sharedConfigRoot(cwd),cwd,'sha256',paths)))
       .catch(()=>JSON.stringify({entries:[],issue:'无法检查项目配置根目录。',incomplete:true}))
-      .finally(()=>{snapshots.delete(workspace);});
+      .finally(()=>{snapshots.delete(key);});
     snapshot=withinScanDeadline(operation,encode(scanTimedOut));
-    snapshots.set(workspace,snapshot);
+    snapshots.set(key,snapshot);
   }
   return snapshot;
 }
@@ -239,11 +288,18 @@ export function configSnapshotIncomplete(snapshot:string|null|undefined){
   const value=snapshot.startsWith(explicitTrust)?snapshot.slice(explicitTrust.length):snapshot;
   return JSON.parse(value)?.incomplete===true;
 }
+export function hasProjectConfigScope(snapshot:string|null|undefined){
+  if(!snapshot||snapshot===restrictedProjectConfig)return false;
+  const value=snapshot.startsWith(explicitTrust)?snapshot.slice(explicitTrust.length):snapshot;
+  return JSON.parse(value)?.scope===scope;
+}
+export const legacyProjectConfigIssue='旧项目配置快照未覆盖后代指令，请查看并确认当前配置。';
+
 export function configSnapshotIssue(snapshot:string|null|undefined){
   if(!snapshot)return '无法读取项目配置快照。';
   if(snapshot===restrictedProjectConfig||snapshot.startsWith(explicitTrust))return undefined;
   const parsed=JSON.parse(snapshot);
-  return Array.isArray(parsed)?undefined:parsed?.issue??'无法读取项目配置快照。';
+  return Array.isArray(parsed)||Array.isArray(parsed?.entries)?parsed?.issue:parsed?.issue??'无法读取项目配置快照。';
 }
 export function trustProjectSnapshot(snapshot:string){
   return configSnapshotIssue(snapshot)?explicitTrust+snapshot:snapshot;
@@ -280,40 +336,81 @@ export function configChanges(previous:string|null|undefined,current:string|null
   });
 }
 export function configRevision(snapshot:string|null){
-  return createHash('sha256').update(JSON.stringify([configSnapshotIssue(snapshot),configSnapshotIncomplete(snapshot),
+  return createHash('sha256').update(JSON.stringify([hasProjectConfigScope(snapshot),configSnapshotIssue(snapshot),configSnapshotIncomplete(snapshot),
     [...configEntries(snapshot).values()].map(configEntryIdentity)])).digest('hex');
 }
 export function sharedProjectConfigMatches(current:string|null,initial:string|null|undefined,allowIssue=false){
-  if(initial===restrictedProjectConfig||configSnapshotIncomplete(current))return false;
+  if(!hasProjectConfigScope(initial)||configSnapshotIncomplete(current))return false;
   if(initial?.startsWith(explicitTrust))return configRevision(current)===configRevision(initial.slice(explicitTrust.length));
   return (allowIssue||!configSnapshotIssue(current))&&configRevision(current)===configRevision(initial??'[]');
 }
 
+async function snapshotSubproject(workspace:string,cwd:string,excluded:readonly string[]){
+  return encode(await sharedScan(await sharedConfigRoot(await realpath(workspace)),await realpath(cwd),'sha256',normalizedExclusions(excluded)));
+}
+
 export async function projectConfigStatus(cwd:string,base:string|null|undefined,initial:string|null|undefined,workspace:string,allowIssue=false,
-  sharedSnapshot?:string){
-  try{
+  sharedSnapshot?:string,excluded:readonly string[]=[]){
+  const deadline=performance.now()+maxScanMs;
+  const remaining=()=>{
+    const ms=Math.floor(deadline-performance.now());
+    if(ms<=0)throw new ScanLimit(scanTimedOut.issue);
+    return ms;
+  };
+  const operation=async()=>{
     if(!base){
-      const current=sharedSnapshot??(cwd===workspace?await snapshotProjectConfig(workspace):
-        encode(await sharedScan(await sharedConfigRoot(workspace),cwd,'sha256')));
+      const current=sharedSnapshot??(cwd===workspace?await snapshotProjectConfig(workspace,excluded):
+        await snapshotSubproject(workspace,cwd,excluded));
+      const legacy=initial&&initial!==restrictedProjectConfig&&!hasProjectConfigScope(initial);
       return {matches:sharedProjectConfigMatches(current,initial,allowIssue),paths:configChanges(initial,current).map(item=>item.path),
-        issue:configSnapshotIssue(current),externalTargets:externalTargets(configEntries(current).values())};
+        issue:configSnapshotIssue(current)??(legacy?legacyProjectConfigIssue:undefined),
+        externalTargets:externalTargets(configEntries(current).values()),incomplete:configSnapshotIncomplete(current)};
     }
     if(!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(base))throw Error('Invalid config baseline');
-    const root=await realpath((await git(cwd,['rev-parse','--show-toplevel'])).trim());
+    cwd=await realpath(cwd);
+    const root=await realpath((await git(cwd,['rev-parse','--show-toplevel'],undefined,undefined,remaining())).trim());
     const paths=configPaths(root,cwd);
-    const scan=await sharedScan(root,cwd,base.length===40?'sha1':'sha256');
-    const tree=await git(cwd,['--literal-pathspecs','ls-tree','-rz','--full-tree',base,'--',...new Set([...paths,...scan.targets])]);
-    const expected=tree.split('\0').filter(Boolean).map(line=>{
+    const skip=normalizedExclusions(excluded);
+    const scan=await withinScanDeadline(sharedScan(root,cwd,base.length===40?'sha1':'sha256',skip),scanTimedOut,remaining());
+    const result={matches:false,paths:[] as string[],issue:scan.issue,externalTargets:externalTargets(scan.entries),incomplete:scan.incomplete};
+    if(scan.incomplete)return result;
+    const prefix=portable(relative(root,cwd));
+    let baseline:string;
+    try{
+      baseline=await git(cwd,['--literal-pathspecs','ls-tree','-rz','--full-tree',base,...(prefix?['--',prefix]:[])],
+        maxGitTreeBytes,undefined,remaining());
+    }catch{return {...result,incomplete:true,issue:'无法在扫描预算内读取 Git 指令基线。'};}
+    const lines=baseline.split('\0').filter(Boolean);
+    if(lines.length>maxDiscoveryEntries)return {...result,incomplete:true,issue:'Git 指令基线超过 '+maxDiscoveryEntries+' 个条目。'};
+    const descendants=lines.filter(line=>{
+      const name=line.slice(line.indexOf('\t')+1);
+      return instructionNames.has(basename(name))&&!name.split('/').includes('.git')&&!excludedPath(join(root,name),cwd,skip);
+    });
+    if(descendants.length>maxFiles)return {...result,incomplete:true,issue:'Git 指令基线超过 '+maxFiles+' 个指令文件。'};
+    const remainingBytes=maxGitTreeBytes-Buffer.byteLength(baseline);
+    let ancestors:string;
+    try{
+      if(remainingBytes<=0)throw new ScanLimit('Git 指令基线超过大小上限。');
+      ancestors=await git(cwd,['--literal-pathspecs','ls-tree','-rz','--full-tree',base,'--',...new Set([...paths,...scan.targets])],
+        remainingBytes,undefined,remaining());
+    }catch{return {...result,incomplete:true,issue:'无法在扫描预算内读取 Git 配置基线。'};}
+    const expected=[...new Set([...ancestors.split('\0').filter(Boolean),...descendants])].map(line=>{
       const tab=line.indexOf('\t'),name=line.slice(tab+1);
       const [mode,type,hash]=line.slice(0,tab).split(' ');
       if(type!=='blob'||!['100644','100755','120000'].includes(mode))throw Error('Unsupported baseline config');
       return [name,mode==='120000'?'link':process.platform!=='win32'&&mode==='100755',hash];
-    }).sort(([a],[b])=>String(a)<String(b)?-1:String(a)>String(b)?1:0);
+    }).filter(([name])=>!excludedPath(join(root,String(name)),cwd,skip))
+      .sort(([a],[b])=>String(a)<String(b)?-1:String(a)>String(b)?1:0);
+    if(expected.length>maxFiles)return {...result,incomplete:true,issue:'Git 配置基线超过 '+maxFiles+' 个条目。'};
     const before=new Map(expected.map(entry=>[String(entry[0]),JSON.stringify(entry)]));
     const after=new Map(scan.entries.map(entry=>[entry[0],JSON.stringify(entry.slice(0,3))]));
     const changed=[...new Set([...before.keys(),...after.keys()])].filter(name=>before.get(name)!==after.get(name)).sort();
-    return {matches:!scan.issue&&!changed.length,paths:changed,issue:scan.issue,externalTargets:externalTargets(scan.entries)};
-  }catch{return {matches:false,paths:[],issue:'无法检查执行目录的项目配置。'};}
+    remaining();
+    return {...result,matches:!scan.issue&&!changed.length,paths:changed};
+  };
+  const failed={matches:false,paths:[],incomplete:true,externalTargets:[]};
+  return withinScanDeadline(operation().catch((error:unknown)=>({...failed,
+    issue:error instanceof ScanLimit?error.message:'无法检查执行目录的项目配置。'})),{...failed,issue:scanTimedOut.issue});
 }
 
 export async function projectConfigMatches(...args:Parameters<typeof projectConfigStatus>){

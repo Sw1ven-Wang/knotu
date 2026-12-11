@@ -1,8 +1,8 @@
-import { mkdtemp, mkdir, rm, symlink, truncate, utimes, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, realpath, rename, rm, symlink, truncate, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
-import { configSnapshotIssue, projectConfigMatches, snapshotProjectConfig, trustProjectSnapshot } from '../src/project-config.js';
+import { configChanges, configEntries, configRevision, configSnapshotIncomplete, configSnapshotIssue, hasProjectConfigScope, projectConfigMatches, projectConfigStatus, snapshotProjectConfig, trustProjectSnapshot } from '../src/project-config.js';
 
 test('includes repository-root and subproject config in a shared subdirectory snapshot',async()=>{
   const root=await mkdtemp(join(tmpdir(),'weave-subproject-config-'));
@@ -87,3 +87,91 @@ test.skipIf(process.platform==='win32')('uses metadata for large external files 
     expect(await snapshotProjectConfig(workspace)).toBe(stable);
   }finally{await rm(root,{recursive:true,force:true});}
 });
+
+test('detects shared descendants, including untracked changes, moves and legacy scope',async()=>{
+  const root=await mkdtemp(join(tmpdir(),'weave-descendant-config-'));
+  try{
+    const docs=join(root,'docs'),guide=join(docs,'guide');
+    await mkdir(guide,{recursive:true});
+    await writeFile(join(docs,'AGENTS.override.md'),'before');
+    await writeFile(join(guide,'CLAUDE.md'),'move me');
+    const before=await snapshotProjectConfig(root);
+    const legacy=JSON.stringify([...configEntries(before).values()]);
+    expect(hasProjectConfigScope(before)).toBe(true);
+    expect(configRevision(legacy)).not.toBe(configRevision(before));
+    expect(await projectConfigStatus(root,null,legacy,root)).toMatchObject({matches:false,incomplete:false,issue:expect.stringContaining('旧项目配置')});
+    await writeFile(join(docs,'AGENTS.override.md'),'after!');
+    await rename(join(guide,'CLAUDE.md'),join(docs,'CLAUDE.md'));
+    await writeFile(join(guide,'GEMINI.md'),'untracked');
+    const after=await snapshotProjectConfig(root);
+    expect(configChanges(before,after).map(({path,change})=>[path,change])).toEqual([
+      ['docs/AGENTS.override.md','modified'],['docs/CLAUDE.md','added'],
+      ['docs/guide/CLAUDE.md','removed'],['docs/guide/GEMINI.md','added'],
+    ]);
+    expect(configRevision(after)).not.toBe(configRevision(before));
+  }finally{await rm(root,{recursive:true,force:true});}
+});
+
+test.skipIf(process.platform==='win32')('handles descendant file links while excluding private paths and directory aliases',async()=>{
+  const root=await realpath(await mkdtemp(join(tmpdir(),'weave-descendant-links-')));
+  try{
+    const workspace=join(root,'root'),docs=join(workspace,'docs'),control=join(root,'state');
+    await mkdir(docs,{recursive:true});
+    await mkdir(control);
+    await mkdir(join(workspace,'.git','nested'),{recursive:true});
+    await writeFile(join(workspace,'.git','nested','AGENTS.md'),'git');
+    await writeFile(join(control,'GEMINI.md'),'private');
+    await writeFile(join(root,'external'),'outside');
+    await writeFile(join(workspace,'rules'),'internal');
+    await symlink('../rules',join(docs,'AGENTS.override.md'));
+    await symlink('missing',join(docs,'CLAUDE.local.md'));
+    await symlink(join(root,'external'),join(docs,'GEMINI.md'));
+    await symlink(control,join(docs,'alias'),'dir');
+    let snapshot=await snapshotProjectConfig(workspace,[control]);
+    expect([...configEntries(snapshot).keys()]).toEqual(['docs/AGENTS.override.md','docs/CLAUDE.local.md','docs/GEMINI.md','rules']);
+    expect(configEntries(snapshot).get('docs/CLAUDE.local.md')?.[3]?.kind).toBe('broken');
+    expect(configSnapshotIncomplete(snapshot)).toBe(false);
+    await symlink(join(control,'GEMINI.md'),join(docs,'CLAUDE.md'));
+    snapshot=await snapshotProjectConfig(workspace,[control]);
+    expect(configSnapshotIncomplete(snapshot)).toBe(true);
+    expect(snapshot).not.toContain('"text":"private"');
+    expect(await projectConfigMatches(workspace,null,trustProjectSnapshot(snapshot),workspace,true,undefined,[control])).toBe(false);
+  }finally{await rm(root,{recursive:true,force:true});}
+});
+
+test('detects a deleted Git instruction in the execution subtree and ignores siblings',async()=>{
+  const {git}=await import('../src/worktrees.js');
+  const root=await mkdtemp(join(tmpdir(),'weave-git-descendant-config-'));
+  try{
+    await git(root,['init','-q']);
+    const cwd=join(root,'product'),deep=join(cwd,'docs'),sibling=join(root,'sibling');
+    await mkdir(deep,{recursive:true});
+    await mkdir(sibling);
+    await writeFile(join(deep,'AGENTS.override.md'),'tracked descendant');
+    await writeFile(join(sibling,'CLAUDE.md'),'sibling instructions');
+    await writeFile(join(root,'AGENTS.md'),'root instructions');
+    await git(root,['add','.']);
+    await git(root,['-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','baseline']);
+    const base=(await git(root,['rev-parse','HEAD'])).trim();
+    await writeFile(join(sibling,'CLAUDE.md'),'different sibling');
+    expect(await projectConfigStatus(cwd,base,null,cwd)).toMatchObject({matches:true,paths:[],incomplete:false});
+    await rm(join(deep,'AGENTS.override.md'));
+    await writeFile(join(deep,'GEMINI.md'),'untracked');
+    expect(await projectConfigStatus(cwd,base,null,cwd)).toMatchObject({
+      matches:false,paths:['product/docs/AGENTS.override.md','product/docs/GEMINI.md'],incomplete:false,
+    });
+  }finally{await rm(root,{recursive:true,force:true});}
+});
+
+test('fails closed when discovery exceeds the directory budget',async()=>{
+  const root=await mkdtemp(join(tmpdir(),'weave-broad-config-'));
+  try{
+    for(let start=0;start<2050;start+=50){
+      await Promise.all(Array.from({length:50},(_,i)=>mkdir(join(root,String(start+i)))));
+    }
+    const snapshot=await snapshotProjectConfig(root);
+    expect(configSnapshotIncomplete(snapshot)).toBe(true);
+    expect(configSnapshotIssue(snapshot)).toMatch(/2048|时间上限/);
+    expect(await projectConfigMatches(root,null,trustProjectSnapshot(snapshot),root,true)).toBe(false);
+  }finally{await rm(root,{recursive:true,force:true});}
+},12000);

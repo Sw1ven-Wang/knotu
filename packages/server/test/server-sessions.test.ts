@@ -1,4 +1,4 @@
-import { readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -274,3 +274,18 @@ test.each(['run','persistent'] as const)('retains context on the next %s activat
     expect(events).toContainEqual(expect.objectContaining({event:expect.objectContaining({kind:'session',cliSessionId:first.cli_session_id})}));
   }
 },16000);
+
+test('rechecks a legacy project snapshot on takeover without losing the native session',async()=>{
+  const run=await launch(linear('旧配置会话',agent('a','codex',{permission:'read-only',sessionPolicy:'run'})));
+  await runStatus(run.id,'done');
+  const dispatch=app.store.dispatches(run.id).find(item=>item.node_key==='a')!;
+  const session=app.engine.sessions.get(dispatch.session_id!);
+  app.store.db.prepare("UPDATE runs SET project_config='[]',project_config_mode='trusted' WHERE id=?").run(run.id);
+  await mkdir(join(directory,'docs'));
+  await writeFile(join(directory,'docs','AGENTS.md'),'descendant absent from old scope');
+  const takeover=await api('sessions/'+session.id+'/takeover','POST',{prompt:'[assert-untrusted-config]'},202);
+  await vi.waitFor(()=>expect(app.store.dispatch(takeover.id)?.status).toBe('done'),{timeout:7000});
+  const events=await api('dispatches/'+takeover.id+'/events');
+  expect(events).toContainEqual(expect.objectContaining({event:expect.objectContaining({kind:'session',cliSessionId:session.cli_session_id})}));
+  expect(events).toContainEqual(expect.objectContaining({event:expect.objectContaining({kind:'message',text:expect.stringContaining('docs/AGENTS.md')})}));
+},14000);

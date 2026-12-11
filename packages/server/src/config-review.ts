@@ -1,4 +1,4 @@
-import { configChanges, configEntries, configEntryIdentity, configRevision, configSnapshotIncomplete, configSnapshotIssue } from './project-config.js';
+import { configChanges, configEntries, configEntryIdentity, configRevision, configSnapshotIncomplete, configSnapshotIssue, hasProjectConfigScope, legacyProjectConfigIssue, restrictedProjectConfig } from './project-config.js';
 import { HttpError } from './store.js';
 import type { Store } from './store.js';
 
@@ -85,7 +85,9 @@ export function configReview(store:Store,previous:string|null|undefined,snapshot
   const saved=store.db.prepare("SELECT value FROM workspace_settings WHERE key='trustedProjectConfig'").get()?.value;
   const changes=new Map(configChanges(previous??(typeof saved==='string'?saved:snapshot),snapshot).map(item=>[item.path,item]));
   for(const item of pending)changes.set(item.path,item);
-  const revision=configRevision(snapshot),issue=configSnapshotIssue(snapshot);
+  const reference=previous??(typeof saved==='string'?saved:null);
+  const legacy=reference&&reference!==restrictedProjectConfig&&!hasProjectConfigScope(reference);
+  const revision=configRevision(snapshot),issue=configSnapshotIssue(snapshot)??(legacy?legacyProjectConfigIssue:undefined);
   const confirmed=Boolean(store.db.prepare('SELECT 1 FROM project_config_confirmations WHERE workspace=? AND revision=?')
     .get(store.projectConfigWorkspace,revision));
   return {changes:[...changes.values()],pending:pending.length,issue,revision,confirmed,incomplete:configSnapshotIncomplete(snapshot),
