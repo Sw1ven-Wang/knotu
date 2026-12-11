@@ -1,7 +1,7 @@
 import { poolTool } from './pool.js';
 import { consultationNotice } from '../consultation.js';
 import { adapters } from '../adapters/index.js';
-import { configSnapshotIssue, projectConfigMatches, restrictedProjectConfig } from '../project-config.js';
+import { configSnapshotIssue, projectConfigMatches, runProjectConfig } from '../project-config.js';
 import { openConfigWrite, reconcileConfigWrites } from '../config-review.js';
 import { buildPromptSections, promptText, type PromptSection } from '../turn-prompt.js';
 import { setImmediate as yieldIO } from 'node:timers/promises';
@@ -245,16 +245,17 @@ export class TurnExecutor {
       signal.throwIfAborted();
       if(dispatch&&node&&dispatch.turn_kind!=='takeover'&&this.pauseForDisabledCli(dispatch.run_id,node))
         throw new HttpError(422,'CLI 已停用（'+cli+'）。');
-      const savedConfig=row?.project_config;
+      const config=row&&runProjectConfig(row);
+      const savedConfig=config?.snapshot;
       const configBase=effectiveCheckout||savedConfig==null?row?.base_sha:null;
-      const projectConfigRestricted=Boolean(row&&!await projectConfigMatches(cwd,configBase,
-        savedConfig??this.ctx.store.projectConfigForVersion(row.workflow_version_id),this.ctx.workspace));
+      const projectConfigRestricted=Boolean(row&&(config?.mode==='restricted'||!await projectConfigMatches(cwd,configBase,
+        savedConfig??this.ctx.store.projectConfigForVersion(row.workflow_version_id),this.ctx.workspace,config?.mode==='trusted')));
       if(projectConfigRestricted&&dispatch){
         const blocked=adapters[cli].restrictedProject==='read-only'&&(node?.reviewTests||node?.permission!=='read-only');
         const warning=(blocked
           ?'项目级 CLI 配置与运行基线不一致。当前 CLI 缺少安全的可写启动开关，已阻止此回合。'
           :'项目级 CLI 配置与运行基线不一致。此回合已限制项目设置、hooks 和 MCP。')+
-          (!effectiveCheckout&&savedConfig&&savedConfig!==restrictedProjectConfig?configSnapshotIssue(this.ctx.store.projectConfigSnapshot())??'':'');
+          (!effectiveCheckout&&savedConfig&&config?.mode!=='restricted'?configSnapshotIssue(this.ctx.store.projectConfigSnapshot())??'':'');
         this.ctx.store.log(dispatch.run_id,[{title:'项目配置警告',nodeId:dispatch.node_key,output:warning}]);
         this.emitTurnEvent(dispatch,this.ctx.sessions.sequence(dispatch.id)+1,{kind:'message',text:warning});
         this.ctx.changed(dispatch.run_id);
@@ -262,7 +263,7 @@ export class TurnExecutor {
       }
       turnSignal.throwIfAborted();
       const neutralRestriction=projectConfigRestricted&&adapters[cli].restrictedProject!=='settings'&&
-        savedConfig!==restrictedProjectConfig;
+        config?.mode!=='restricted';
       const resumedSession=node?.reviewTests||neutralRestriction||knownCwd&&knownCwd!==cwd?undefined:session?.cli_session_id??undefined;
       if(options.requireResume&&!resumedSession)throw Error('无法恢复原会话来补交结果。'+manualReplayNotice);
       if(dispatch&&!resumedSession&&this.ctx.humanRequests.resumeData(dispatch.id))

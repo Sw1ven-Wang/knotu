@@ -12,7 +12,7 @@ import type { Cli, Data, Field } from '@weave/core';
 import { Providers } from './providers.js';
 import { TurnFiles } from './turn-files.js';
 import { Engine } from './engine.js';
-import { configRevision, configSnapshotIssue, restrictedProjectConfig, trustProjectSnapshot } from './project-config.js';
+import { configRevision, configSnapshotIssue } from './project-config.js';
 import { configReview, confirmConfigChanges } from './config-review.js';
 import { asObject, fields, graphFrom } from './graph.js';
 import { cliIds } from './runner.js';
@@ -411,8 +411,8 @@ export async function startServer(options: ServerOptions) {
         if(!snapshot||mode===undefined&&configSnapshotIssue(snapshot))
           throw new HttpError(422,(configSnapshotIssue(snapshot)??'无法读取当前项目配置。')+'请选择受限模式或明确确认当前状态。');
         store.transaction(()=>{
-          store.db.prepare('UPDATE runs SET project_config=? WHERE id=?')
-            .run(mode==='restricted'?restrictedProjectConfig:trustProjectSnapshot(snapshot),id);
+          store.db.prepare('UPDATE runs SET project_config=?,project_config_mode=? WHERE id=?')
+            .run(snapshot,mode==='restricted'?'restricted':'trusted',id);
           if(mode!=='restricted')confirmConfigChanges(store,snapshot);
           store.log(id,[{title:'用户重新信任项目配置',output:mode==='restricted'?'用户选择本次运行使用受限模式。':
             ['用户确认了本次运行的共享工作区配置。',configSnapshotIssue(snapshot)].filter(Boolean).join(' ')}]);

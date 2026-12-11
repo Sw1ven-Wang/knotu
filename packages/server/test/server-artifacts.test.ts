@@ -733,3 +733,24 @@ test('reconciles a crashed shared writer before another workflow can trust its c
   expect(projectConfig.changes).toContainEqual(expect.objectContaining({path:'.claude/settings.json',runId:run.id}));
   await api(path+'/runs','POST',undefined,409);
 },14000);
+
+test('uses explicit restricted Claude flags on initial and resumed ordinary writable worktree turns',async()=>{
+  await initArtifactRepo();
+  await mkdir(join(directory,'.claude'));
+  await writeFile(join(directory,'.claude','settings.json'),'{"hooks":{}}');
+  git(directory,['add','.claude/settings.json']);
+  git(directory,['commit','-m','tracked Claude configuration']);
+  const writer=agent('writer','claude',{workspace:'worktree',permission:'workspace-write',
+    prompt:'[assert-untrusted-config] [remind]'});
+  const saved=await api('workflows','POST',{graph:linear('受限写入',writer)},201);
+  const path='workflows/'+saved.id;
+  const {projectConfig}=await api(path+'/preflight','POST');
+  const run=await api(path+'/runs','POST',{projectConfigRevision:projectConfig.revision,projectConfigMode:'restricted'},201);
+  const result=await runStatus(run.id,'done');
+  expect(result.records).toContainEqual(expect.objectContaining({title:'提交提醒'}));
+  const dispatch=app.store.dispatches(run.id).find(item=>item.node_key==='writer')!;
+  const events=await api('dispatches/'+dispatch.id+'/events');
+  const ids=events.flatMap((item:{event:{kind:string;cliSessionId?:string}})=>item.event.kind==='session'?[item.event.cliSessionId]:[]);
+  expect(ids).toHaveLength(2);
+  expect(ids[0]).toBe(ids[1]);
+},14000);

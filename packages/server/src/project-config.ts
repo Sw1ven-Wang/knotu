@@ -131,6 +131,14 @@ export function configSnapshotIssue(snapshot:string|null|undefined){
 export function trustProjectSnapshot(snapshot:string){
   return configSnapshotIssue(snapshot)?explicitTrust+snapshot:snapshot;
 }
+export function runProjectConfig(row:{project_config?:string|null;project_config_mode?:'trusted'|'restricted'|'pending'|null}){
+  const value=row.project_config??null;
+  if(row.project_config_mode)return {mode:row.project_config_mode,snapshot:value};
+  if(value===restrictedProjectConfig)return {mode:'restricted' as const,snapshot:null};
+  if(value?.startsWith(explicitTrust))return {mode:'trusted' as const,snapshot:value.slice(explicitTrust.length)};
+  return {mode:value&&configSnapshotIssue(value)?'pending' as const:'trusted' as const,snapshot:value};
+}
+
 export function configEntries(snapshot:string|null|undefined){
   const value=snapshot?.startsWith(explicitTrust)?snapshot.slice(explicitTrust.length):snapshot;
   if(!value||value===restrictedProjectConfig)return new Map<string,Entry>();
@@ -147,14 +155,14 @@ export function configChanges(previous:string|null|undefined,current:string|null
 export function configRevision(snapshot:string|null){
   return createHash('sha256').update(snapshot??'null').digest('hex');
 }
-export async function projectConfigMatches(cwd:string,base:string|null|undefined,initial:string|null|undefined,workspace:string){
+export async function projectConfigMatches(cwd:string,base:string|null|undefined,initial:string|null|undefined,workspace:string,allowIssue=false){
   try{
     if(!base){
       if(initial===restrictedProjectConfig)return false;
       const root=sharedConfigRoot(workspace);
       const scan=fingerprint(root,configPaths(root,cwd),'sha256');
       if(initial?.startsWith(explicitTrust))return encode(scan)===initial.slice(explicitTrust.length);
-      return !scan.issue&&encode(scan)===(initial??'[]');
+      return (allowIssue||!scan.issue)&&encode(scan)===(initial??'[]');
     }
     if(!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(base))return false;
     const root=realpathSync((await git(cwd,['rev-parse','--show-toplevel'])).trim());

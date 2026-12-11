@@ -9,7 +9,7 @@ import type { Graph, RunLog, RunState } from '@weave/core';
 import { redactObservability } from './cli-environment.js';
 
 export type RunStatus = 'running' | 'paused' | 'done';
-export type RunRow = { id: string; workflow_id: string; workflow_version_id: string; status: RunStatus; state_json: string; reason: string | null; revision: number; base_sha?:string|null; workspace_defaults?:number; manual_replay?:number; terminated_at?:string|null; project_config?:string|null };
+export type RunRow = { id: string; workflow_id: string; workflow_version_id: string; status: RunStatus; state_json: string; reason: string | null; revision: number; base_sha?:string|null; workspace_defaults?:number; manual_replay?:number; terminated_at?:string|null; project_config?:string|null; project_config_mode?:'trusted'|'restricted'|'pending'|null };
 export type DispatchRow = {
   id: string; run_id: string; token_id: string; node_key: string; attempt: number; session_id: string | null; turn_kind: 'workflow' | 'takeover' | 'delegate' | 'message' | 'discussion' | 'pool_item';
   process_json: string | null; process_clean: number; cleanup_error: string | null;
@@ -75,7 +75,7 @@ export class Store {
     try {
       this.db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
       const version = Number(this.db.prepare('PRAGMA user_version').get()?.user_version);
-      if (version > 35) throw Error('此工作区数据库需要更新版本的 Weave。');
+      if (version > 36) throw Error('此工作区数据库需要更新版本的 Weave。');
       if (version === 0) this.db.exec('PRAGMA auto_vacuum=INCREMENTAL');
       if (version === 0) this.transaction(() => this.db.exec(
         'CREATE TABLE workflows (id TEXT PRIMARY KEY, name TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);' +
@@ -358,6 +358,8 @@ export class Store {
         dispatch_id TEXT PRIMARY KEY REFERENCES dispatches(id) ON DELETE RESTRICT,
         before_snapshot TEXT, opened_at TEXT NOT NULL
       ); PRAGMA user_version=35;`));
+      if(version<36)this.transaction(()=>this.db.exec(`ALTER TABLE runs ADD COLUMN project_config_mode TEXT
+        CHECK(project_config_mode IN ('trusted','restricted','pending')); PRAGMA user_version=36;`));
     } catch (error) { this.db.close(); throw error; }
   }
   transaction<T>(fn: () => T): T {
