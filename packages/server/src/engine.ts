@@ -91,7 +91,7 @@ export class Engine {
   readonly usage:UsageLedger;
 
   constructor(readonly store: Store, readonly workspace: string, readonly maxCli: number,
-    private readonly publish: Publish, readonly providers: Providers, readonly turnFiles: LocalExecutionRunnerOptions['turnFiles'], timeoutOverride?: number, stateRoot = turnFiles.root+'.state', protectedPaths:string[]=[], managementSecrets:()=>string[]=()=>[], retry={turnTimeoutMs:1800000,idleTimeoutMs:300000,rateRetries:2,retryDelayMs:1000,quotaProbes:4,quotaDelayMs:60_000}, worktreeRetentionDays=7, runner?:ExecutionRunner, runnerProcess=false,private readonly publishRunChange?:(id:string)=>void) {
+    private readonly publish: Publish, readonly providers: Providers, readonly turnFiles: LocalExecutionRunnerOptions['turnFiles'], timeoutOverride?: number, stateRoot = turnFiles.root+'.state', protectedPaths:string[]=[], managementSecrets:()=>string[]=()=>[], retry={turnTimeoutMs:1800000,idleTimeoutMs:300000,rateRetries:2,retryDelayMs:1000,quotaProbes:4,quotaDelayMs:60_000}, worktreeRetentionDays=7, runner?:ExecutionRunner, runnerProcess=false,private readonly publishRunChange?:(id:string)=>void,runnerEnv:readonly string[]=[]) {
     store.projectConfigWorkspace=workspace;
     store.projectConfigExcluded=[stateRoot,providers.directory,turnFiles.root,...protectedPaths,...store.databasePaths()];
     store.projectConfigSnapshot=()=>snapshotProjectConfig(workspace,store.projectConfigExcluded);
@@ -109,7 +109,7 @@ export class Engine {
       store.db.prepare("SELECT 1 FROM dispatches WHERE process_clean=0 OR cleanup_error IS NOT NULL LIMIT 1").get()||
       store.db.prepare("SELECT 1 FROM environment_deep WHERE process_json IS NOT NULL LIMIT 1").get()||
       store.db.prepare("SELECT 1 FROM planning_turns WHERE process_json IS NOT NULL LIMIT 1").get()
-    )):new LocalExecutionRunner(runnerOptions));
+    ),runnerEnv):new LocalExecutionRunner(runnerOptions));
     this.supervisors = new Supervisor(store,cli=>this.clis.enabled.includes(cli)&&this.runner.available(cli),node=>this.assertPermission(node));
     this.meetings=new TeamMeetings(store,this.supervisors);
     this.channels = new AgentChannels(store,this.supervisors,this.artifacts);

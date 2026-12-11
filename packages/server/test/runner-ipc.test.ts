@@ -1,3 +1,4 @@
+import { RunnerDiagnostics, runnerLogLimit } from '../src/runner-diagnostics.js';
 import { access, readFile, readdir, writeFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -15,11 +16,24 @@ import { agent, api, app, channel, directory, end, fixtureRoot, initArtifactRepo
 
 test('forwards only explicitly allowed Runner environment and fails closed without test CLI configuration',()=>{
   const filtered=runnerEnvironment({HOME:'/fixture',PATH:'/fixture/bin',OPENAI_API_KEY:'ambient',NODE_OPTIONS:'--inspect',
-    HTTP_PROXY:'secret',KNOTU_TEST_UNKNOWN:'bad',ORCA_SECRET:'secret',VITEST:'1',NODE_ENV:'test',KNOTU_TEST_CLI_CODEX:'/fixture/codex'});
-  expect(filtered).toEqual({HOME:'/fixture',PATH:'/fixture/bin',NODE_ENV:'test',KNOTU_TEST_CLI_CODEX:'/fixture/codex'});
+    HTTP_PROXY:'secret',https_proxy:'lower',NODE_EXTRA_CA_CERTS:'/fixture/ca',KNOTU_TEST_UNKNOWN:'bad',ORCA_SECRET:'secret',VITEST:'1',NODE_ENV:'test',KNOTU_TEST_CLI_CODEX:'/fixture/codex'},['OPENAI_API_KEY']);
+  expect(filtered).toEqual({HOME:'/fixture',PATH:'/fixture/bin',NODE_ENV:'test',KNOTU_TEST_CLI_CODEX:'/fixture/codex',
+    HTTP_PROXY:'secret',https_proxy:'lower',OPENAI_API_KEY:'ambient',NODE_EXTRA_CA_CERTS:'/fixture/ca'});
+  expect(()=>runnerEnvironment({},['NODE_OPTIONS'])).toThrow('保留');
   expect(()=>runnerEnvironment({NODE_ENV:'test'})).toThrow('显式提供假 CLI');
   expect(()=>runnerEnvironment({VITEST:'1',KNOTU_TEST_CLI_CODEX:'/fixture/codex'})).toThrow('显式提供假 CLI');
   expect(()=>runnerEnvironment({KNOTU_TEST_UNKNOWN:'fake'})).not.toThrow();
+});
+
+test('writes private bounded redacted Runner diagnostics',async()=>{
+  const file=join(fixtureRoot,'runner.stderr.log');
+  const log=new RunnerDiagnostics(file,['fixture-proxy-secret']);
+  log.write(Buffer.from('x'.repeat(runnerLogLimit)+'\nnetwork: fixture-proxy-'));
+  log.write(Buffer.from('secret\n'));
+  const result=await readFile(file);
+  expect(result.length).toBeLessThanOrEqual(runnerLogLimit);
+  expect(result.toString()).toContain('network: [已隐藏]');
+  expect(result.toString()).not.toContain('fixture-proxy-secret');
 });
 
 test.each([false,true])('starts a read-only workflow and records its native session (process Runner %s)',async remote=>{

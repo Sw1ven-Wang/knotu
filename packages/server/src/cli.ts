@@ -52,9 +52,9 @@ async function main() {
     }finally{try{unlock();}finally{unlockProject();}}
     return;
   }
-  if (command !== 'start') throw Error('用法：knotu start --workspace <目录> [--port 4777] [--max-cli 2] [--runner-process]，或 knotu gc --workspace <目录> [--workflow ID] [--preview] [--include-results] [--worktree-retention-days 天数]');
+  if (command !== 'start') throw Error('用法：knotu start --workspace <目录> [--port 4777] [--max-cli 2] [--runner-process] [--runner-env NAME]，或 knotu gc --workspace <目录> [--workflow ID] [--preview] [--include-results] [--worktree-retention-days 天数]');
   const { values } = parseArgs({ args, options: {
-    workspace: { type: 'string' }, port: { type: 'string', default: '4777' }, 'max-cli': { type: 'string', default: '2' }, 'runner-process':{type:'boolean'},
+    workspace: { type: 'string' }, port: { type: 'string', default: '4777' }, 'max-cli': { type: 'string', default: '2' }, 'runner-process':{type:'boolean'},'runner-env':{type:'string',multiple:true},
     'turn-timeout':{type:'string',default:'1800'},'idle-timeout':{type:'string',default:'300'},
     'rate-retries':{type:'string',default:'2'},
     'quota-probes':{type:'string',default:'4'},
@@ -64,7 +64,7 @@ async function main() {
   const port = Number(values.port), maxCli = Number(values['max-cli']);
   if (!values.workspace) throw Error('请通过 --workspace 指定项目目录。');
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw Error('端口必须是 1 到 65535。');
-  const server = await startServer({ workspace: values.workspace, port, maxCli,runnerProcess:values['runner-process'],turnTimeoutSeconds:Number(values['turn-timeout']),
+  const server = await startServer({ workspace: values.workspace, port, maxCli,runnerProcess:values['runner-process'],runnerEnv:values['runner-env'],turnTimeoutSeconds:Number(values['turn-timeout']),
     idleTimeoutSeconds:Number(values['idle-timeout']),rateRetries:Number(values['rate-retries']),
     quotaProbes:Number(values['quota-probes']),quotaDelayMs:Number(values['quota-delay-seconds'])*1000,
     worktreeRetentionDays:values['worktree-retention-days']===undefined?undefined:Number(values['worktree-retention-days']) });

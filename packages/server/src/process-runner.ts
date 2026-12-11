@@ -1,3 +1,4 @@
+import { RunnerDiagnostics } from './runner-diagnostics.js';
 import { spawn } from 'node:child_process';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -66,16 +67,21 @@ export class ProcessExecutionRunner extends LocalExecutionRunner implements Remo
   readonly id:string;
   private readonly startup:RunnerStartup;
   private readonly env:NodeJS.ProcessEnv;
+  private readonly diagnostics:RunnerDiagnostics;
   private readonly remoteTools=new Map<string,RegisteredTool>();
   private live?:Connected;
   private draining?:Promise<void>;
   private closing=false;
-  constructor(options:LocalExecutionRunnerOptions,private readonly blocked:()=>boolean){
+  constructor(options:LocalExecutionRunnerOptions,private readonly blocked:()=>boolean,extraEnv:readonly string[]=[]){
     super(options);
     const {workspace,worktreeRoot,providerDirectory,turnFiles,timeoutOverride,idleTimeoutMs,turnTimeoutMs}=options;
     this.startup={workspace,worktreeRoot,providerDirectory,turnFilesRoot:turnFiles.root,timeoutOverride,idleTimeoutMs,turnTimeoutMs};
     this.id=localRunnerId(workspace);
-    this.env=runnerEnvironment(process.env);
+    this.env=runnerEnvironment(process.env,extraEnv);
+    const requested=new Set(extraEnv.map(name=>name.toUpperCase()));
+    const secrets=Object.entries(this.env).flatMap(([name,value])=>value&&
+      (requested.has(name.toUpperCase())||/^(?:HTTP|HTTPS|ALL)_PROXY$/i.test(name))?[value]:[]);
+    this.diagnostics=new RunnerDiagnostics(worktreeRoot+'.runner.stderr.log',secrets);
     this.currentProtectedPaths=options.protectedPaths;
   }
 
@@ -98,7 +104,7 @@ export class ProcessExecutionRunner extends LocalExecutionRunner implements Remo
     if(this.closing)throw Error('Runner 已关闭。');
     if(this.live){await this.live.hello.promise;return this.live;}
     const child=spawn(process.execPath,[processEntry()],{stdio:['pipe','pipe','pipe'],env:this.env,windowsHide:true});
-    child.stderr.resume(); // Native output is never bridged through the process stderr.
+    child.stderr.on('data',(chunk:Buffer)=>this.diagnostics.write(chunk));
     const hello=Promise.withResolvers<void>();
     const peer:Connected={child,hello,resolveStops:new Map(),
       link:new StdioLink(child.stdin,child.stdout,record=>this.receive(peer,record),()=>this.lost(peer))};
