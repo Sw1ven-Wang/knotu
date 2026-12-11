@@ -37,7 +37,12 @@ jobs:
         run: node packages/server/test/report-isolation.mjs
       - run: npm run typecheck
       - name: Check Web lint and formatting, then run tests
-        run: npm test
+        env:
+          NODE_ENV: test
+        run: npm test -- --reporter=default --reporter=json --outputFile.json=vitest-ci.json
+      - name: Summarize test failures
+        if: failure()
+        run: node scripts/ci-test-summary.mjs vitest-ci.json
 
   linux-default-isolation:
     runs-on: ubuntu-24.04

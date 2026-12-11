@@ -1,8 +1,28 @@
-import { access, mkdir, mkdtemp, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, rm, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
-import { cleanOrphanTurnTemps } from '../src/turn-temp.js';
+import { cleanOrphanTurnTemps, createTurnTemp, registerTurnTempChild } from '../src/turn-temp.js';
+
+test('updates the temporary lease with the launched child identity',async()=>{
+  const path=await createTurnTemp();
+  try{
+    await registerTurnTempChild(path,1234);
+    expect(JSON.parse(await readFile(join(path,'.owner.json'),'utf8'))).toEqual({parent:process.pid,child:1234});
+  }finally{await rm(path,{recursive:true,force:true});}
+});
+
+test.skipIf(process.platform==='win32')('refuses a redirected lease marker without changing its target',async()=>{
+  const path=await createTurnTemp();
+  try{
+    const marker=join(path,'.owner.json'),sentinel=join(path,'sentinel');
+    await writeFile(sentinel,'keep');
+    await unlink(marker);
+    await symlink(sentinel,marker);
+    await expect(registerTurnTempChild(path,1234)).rejects.toMatchObject({code:'ELOOP'});
+    expect(await readFile(sentinel,'utf8')).toBe('keep');
+  }finally{await rm(path,{recursive:true,force:true});}
+});
 
 test.skipIf(process.platform==='win32')('cleans old and ownerless private turn directories while retaining active and legacy paths',async()=>{
   const root=await mkdtemp(join(tmpdir(),'knotu-sweep-fixture-'));

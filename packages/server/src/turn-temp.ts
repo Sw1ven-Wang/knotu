@@ -1,5 +1,6 @@
 import { constants } from 'node:fs';
-import { lstat, mkdtemp, open, readdir, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdtemp, open, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -16,8 +17,17 @@ export async function createTurnTemp(){
 }
 
 export async function registerTurnTempChild(path:string,child:number){
-  const file=await open(join(path,marker),constants.O_WRONLY|constants.O_TRUNC|(constants.O_NOFOLLOW??0));
-  try{await file.writeFile(JSON.stringify({parent:process.pid,child}));}
+  const target=join(path,marker), payload=JSON.stringify({parent:process.pid,child});
+  if(process.platform==='win32'){
+    if(!(await lstat(target)).isFile())throw Error('回合所有者记录无效。');
+    const staged=join(path,marker+'.'+randomUUID());
+    await writeFile(staged,payload,{mode:0o600,flag:'wx'});
+    try{await rename(staged,target);}
+    finally{await rm(staged,{force:true});}
+    return;
+  }
+  const file=await open(target,constants.O_WRONLY|constants.O_TRUNC|constants.O_NOFOLLOW);
+  try{await file.writeFile(payload);}
   finally{await file.close();}
 }
 

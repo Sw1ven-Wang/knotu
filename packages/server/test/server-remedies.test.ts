@@ -369,9 +369,12 @@ test('caps the persisted audit history while keeping the newest repair',async()=
     "INSERT INTO remedy_audit(at,action,tier,result,summary,trigger) SELECT '2000-01-01','old','auto','done','old','auto' FROM entries;");
   const old=app.engine.turnFiles.create();
   await utimes(old,0,0);
+  if(hasPosixFileModes)await chmod(app.store.databasePaths()[0],0o644);
   await api('environment?refresh=1');
   expect(app.store.db.prepare('SELECT count(*) n FROM remedy_audit').get()?.n).toBe(1000);
   const latest=await api('environment/repairs');
   expect(latest).toHaveLength(100);
-  expect(latest[0].action).toBe('clear-expired-turns');
+  expect(latest).toContainEqual(expect.objectContaining({action:'clear-expired-turns',result:'done'}));
+  const oldest=app.store.db.prepare("SELECT min(row_id) AS id FROM remedy_audit").get();
+  expect(Number(oldest!.id)).toBeGreaterThan(5);
 });

@@ -138,11 +138,16 @@ export async function startServer(options: ServerOptions) {
     /^[a-f0-9]{64}\.sqlite\.work$/.test(relative(stateDirectory, path).split(sep)[0]))) {
     throw Error(unsafeWebRoot);
   }
-  const database = options.database ?? defaultDatabase;
+  let database = options.database ?? defaultDatabase;
   const unlockProject=lockProject(workspace);
   let unlockDatabase:()=>void;
   try{
-    if(database!==':memory:')prepareDatabase(database);
+    if(database!==':memory:'){
+      prepareDatabase(database);
+      // Windows TEMP and explicit DB paths can use an 8.3 alias. The Runner grants
+      // private directories by their canonical spelling.
+      if(process.platform==='win32')database=await realpath(database);
+    }
     unlockDatabase=lockWorkspace(database);
   }catch(error){unlockProject();throw error;}
   const release=()=>{try{unlockDatabase();}finally{unlockProject();}};
@@ -169,7 +174,7 @@ export async function startServer(options: ServerOptions) {
   const sockets = new WebSocketServer({ noServer: true, maxPayload: 1024,
     handleProtocols: protocols => protocols.has('knotu') ? 'knotu' : false });
   const providers = new Providers(store, database === ':memory:' ? join(workspace,'.knotu-secrets') : database+'.secrets');
-  const turnFiles = new TurnFiles(database===':memory:'?join(dirname(defaultDatabase),randomUUID()+'.turns'):database+'.turns');
+  const turnFiles = new TurnFiles(database===':memory:'?join(stateDirectory,randomUUID()+'.turns'):database+'.turns');
   const protectedPaths:string[]=[];
   if(database!==':memory:'&&resolve(database)!==defaultDatabase)
     protectedPaths.push(...['','.token','.owner*','-journal','-wal','-shm'].map(suffix=>resolve(database+suffix)));
