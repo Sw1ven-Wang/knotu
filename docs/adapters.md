@@ -24,7 +24,7 @@ Claude 自定义提供方必须填写密钥。端点与模型使用 `ANTHROPIC_B
 
 `fresh` 每次派发新会话，`run` 按运行和节点复用，`persistent` 按工作流、节点、CLI、提供方和有效模型跨运行复用。更换提供方、端点或模型会开启新会话。复用的会话同时只有一个在途回合。续接失败时报告错误并保留原会话 ID。旧工作流的续接失败回退设置仍可读取，执行器会保留原会话。只有已结束或暂停且没有在途派发的会话可以接管。同一工作流运行期间禁止接管 persistent 会话。终端命令会切换至工作区，提供方会话在终端使用本机登录。
 
-Linux 派发记录 PID、进程组、启动时间、内核启动标识与进程启动 tick。运行器确认身份并持久化后才启动 CLI。程序退出后会收尾进程组。服务重启在允许重试前尝试终止残留树。Windows 实现使用进程创建时间与 `taskkill /T /F`，此路径未在 Windows 上实测，无法验证身份时会暂停派发并禁用重试。
+Linux 派发记录 PID、进程组、启动时间、内核启动标识与进程启动 tick。运行器确认身份并持久化后才启动 CLI。程序退出后会收尾进程组。服务重启在允许重试前尝试终止残留树。Windows 用创建时间识别派发进程，并在启动 CLI 前绑定 Job Object。根进程退出时系统终止其作业成员。旧记录继续核验创建时间并用 `taskkill /T /F` 回收，无法确认清理时保留重试门禁。
 
 
 ## M4 逐回合注入和权限
@@ -39,7 +39,7 @@ CLI 适配器把同样的节点权限应用于原生续接和 Knotu 面板内接
 
 Codex 通过 `-c mcp_servers.knotu.command`、`args` 及 `default_tools_approval_mode="approve"` 注入 stdio MCP。Claude Code 用回合私有目录下的 `--mcp-config` 和 `--allowedTools mcp__knotu__*`，保留原生 MCP 配置。Linux 真实工作流验证了 Codex 的委托与提交、Claude Code 的提交及两者在临时工作区创建文件。
 
-Antigravity 没有使用全局或项目级的 MCP 配置注入。运行时用同一个回合能力文件，通过 `knotu tool <name> --json <args>` 调用。Linux 安全路径下的回合专用启动器只预批准当前工具清单中指定形式的单条命令。真实 Antigravity 回合验证了通过该启动器提交，也验证了工具被 CLI 拒绝时的最终 JSON 和提醒路径。Windows 的启动器授权、CLI 沙箱和工具接线需要实机验证。
+Antigravity 没有使用全局或项目级的 MCP 配置注入。运行时用同一个回合能力文件，通过 `knotu tool <name> --json <args>` 调用。Linux 安全路径下的回合专用启动器只预批准当前工具清单中指定形式的单条命令。真实 Antigravity 回合验证了通过该启动器提交，也验证了工具被 CLI 拒绝时的最终 JSON 和提醒路径。Windows 的 PowerShell 命令以绝对路径启动 Node 和回合专用脚本，参数使用 base64url，命令授权由 CLI 的权限策略决定。真实 CLI 的授权交互和终端沙箱仍需实机验证。
 
 回合能力目录与提供方密钥目录均由锁定工作区状态管理。能力文件和 Claude 的 helper 密钥文件使用 0600 权限。运行期间，同一操作系统用户的 Agent 可读取该密钥文件。
 

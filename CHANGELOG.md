@@ -1,5 +1,12 @@
 # 变更日志
 
+## 0.1.2
+
+- Windows 在启动 CLI 前将派发进程加入 Job Object，取消和崩溃恢复能回收后代进程。旧记录继续按 PID 与创建时间核实。
+- 修复 Git for Windows 工作树登记、产物引用、占用统计和保留回收，以及短临时路径下的状态审计。
+- Antigravity 可从 PowerShell 调用回合专用的 Node 工具，支持包含空格和单引号的路径及 Unicode 参数。
+- Windows 的完整假 CLI 测试成为 CI 必过项，与两个 Ubuntu 作业共同验证变更。
+
 ## 0.1.1
 
 - 修正 Windows 临时回合文件和同机 Runner 工作路径的兼容性。

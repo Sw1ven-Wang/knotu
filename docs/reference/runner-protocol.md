@@ -26,7 +26,7 @@ Engine 负责运行轮转、令牌预留、全局 CLI 槽、共享写锁与异�
 
 `knotu start --workspace "/path/to/project" --runner-process` 启用双进程，保留一个 CLI 回合槽。父端启动独立本机 Runner，握手确认协议、能力和本机归属，实例 epoch 隔离前一次 Runner 状态。工具只绑定本机并按子端的在途回合授权。
 
-stdio 将 UTF-8 JSON 加上 4 字节大端长度，单个传输记录最多 9 MiB。CLI 输出使用四帧信用窗口，控制帧独立处理，保证取消、进程确认和清理可及时交付。任一端断开都会中断回合，无法证实清理的记录和目录保留。恢复先用本机信息核验登记的进程身份。Linux 使用进程组，并在沙箱场景追踪实际 CLI 树。Windows 使用绝对 PATH 目录及受支持的已知安装位置寻找 CLI。可识别的 npm `.cmd` 垫片转换为直接启动 Node 和 CLI 入口。Windows 核对 PID 和创建时间才用 `taskkill /T /F` 终止进程树，复用按需启动的 PowerShell CIM 查询，管道异常后重新建立。
+stdio 将 UTF-8 JSON 加上 4 字节大端长度，单个传输记录最多 9 MiB。CLI 输出使用四帧信用窗口，控制帧独立处理，保证取消、进程确认和清理可及时交付。任一端断开都会中断回合，无法证实清理的记录和目录保留。恢复先用本机信息核验登记的进程身份。Linux 使用进程组，并在沙箱场景追踪实际 CLI 树。Windows 使用绝对 PATH 目录及受支持的已知安装位置寻找 CLI。可识别的 npm `.cmd` 垫片转换为直接启动 Node 和 CLI 入口。Windows 复用 PowerShell 管道读取原生进程创建时间。启动门打开前，将根进程加入关闭即终止成员的 Job Object，由根进程持有唯一的不可继承句柄。取消时核对创建时间并结束根进程。恢复旧记录时仍用 `taskkill /T /F`，身份不明时保留确认门禁。
 
 子端环境只继承发现命令、平台、语言、临时目录、授权的 HOME 和部分 CLI 路径环境。常见代理（`HTTP_PROXY`、`HTTPS_PROXY`、`NO_PROXY`、`ALL_PROXY`）和额外 CA（`NODE_EXTRA_CA_CERTS`、`SSL_CERT_FILE`）在默认允许集合。其他变量可重复指定 `--runner-env NAME`。运行时注入和测试等保留变量不能透传。测试模式要求显式假 CLI 路径。Runner stderr 在私有状态目录以 `<数据库名>.work.runner.stderr.log` 保存脱敏的末尾，最多 64 KiB。当前传输仅用于本机。
 

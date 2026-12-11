@@ -26,7 +26,7 @@ Knotu 把多个本机 CLI Agent 的任务、交付和审核连成可运行的流
 
 ## 平台与前提
 
-- **Linux** 是 v0.1 的实测平台。Windows 和 macOS 为实验性，尚未完成实机验证。Windows CI 有已知失败项，仍运行完整测试，结果不阻止发布。详见 [Windows 验证清单](docs/windows-verification.md#v011-ci-已知失败项)。
+- **Linux** 是 v0.1 的实测平台。Windows 和 macOS 为实验性平台。Windows 的假 CLI 全量测试已纳入必过 CI，真实 CLI 登录、NTFS 权限及宿主策略仍需实机验证。详见 [Windows 验证清单](docs/windows-verification.md)。
 - 安装 Node.js 24、Git，以及至少一个已在终端成功登录的 CLI。隔离 Git worktree 和结果分支需要项目已有首次提交。
 - Linux 外层可写隔离依赖 Bubblewrap 和可用的非特权 user namespace。Claude 的终端沙箱还需要 socat。Ubuntu/Debian 可从系统软件包安装 `bubblewrap` 与 `socat`。
 - Ubuntu 23.10 引入 AppArmor 对非特权 user namespace 的限制，24.04 LTS 默认启用。即使安装了 Bubblewrap，环境检测也可能提示外层隔离不可用。可先跑只读工作流；需要可写团队时，让管理员为受信任的 Bubblewrap 安装路径配置适用的 AppArmor 策略并重新检测。系统级放宽限制会扩大其他应用可接触的内核攻击面。[Ubuntu 的 user namespace 安全说明](https://documentation.ubuntu.com/security/security-features/privilege-restriction/apparmor/)
