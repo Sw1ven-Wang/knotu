@@ -288,20 +288,23 @@ test('shares context with the immediate downstream and keeps default prompts unc
 },14000);
 
 test('discussion recovers the next speaker after restart and reaches the maximum round count',async()=>{
-  const design=debate([agent('one','codex',{prompt:'[node=one] [disagree]'}),agent('two','claude',{prompt:'[node=two] [delay=850]'})],
+  const gate=join(fixtureRoot,'recover-next-speaker');
+  const design=debate([agent('one','codex',{prompt:'[node=one] [disagree]'}),
+    agent('two','claude',{prompt:'[node=two] [meeting-hold='+gate+']'})],
     {maxRounds:2,endWhen:'maxRounds',keepRecentRounds:0});
   const run=await launch(design);
   await vi.waitFor(()=>{
     const row=app.store.db.prepare('SELECT transcript_json FROM discussions WHERE run_id=?').get(run.id);
     expect(row&&JSON.parse(String(row.transcript_json)).transcript).toHaveLength(1);
     expect(app.store.dispatches(run.id).some(item=>item.node_key==='two'&&item.status==='running')).toBe(true);
-  });
+  },{timeout:8000});
   await app.close({crash:true});
   replaceApp(await startServer({workspace:directory,port:0,database:join(directory,'knotu.sqlite')}));
   const paused=await api('runs/'+run.id);
   expect(paused.status).toBe('paused');
   expect(paused.interrupted[0].node_key).toBe('two');
   await api('runs/'+run.id+'/continue','POST',{},409);
+  await writeFile(gate,'resume');
   await api('runs/'+run.id+'/retry/'+paused.interrupted[0].id,'POST',{});
   const result=await runStatus(run.id,'done');
   const state=result.discussions[0].state;
